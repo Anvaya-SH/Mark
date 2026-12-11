@@ -1,7 +1,8 @@
 import React from 'react';
-import { motion } from 'framer-motion';
 import type { ChatMessage } from '@shared/types';
-import { Clock } from 'lucide-react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { Clock01Icon } from '@hugeicons/core-free-icons';
+import { GlassButton } from '../liquid-glass/glass-button';
 import { ProductCards } from './ProductCards';
 import { CalendarCard, CodeCard, FlightListCard, TableCard } from './DataCards';
 import { ChartCard, MetricsGridCard, TimelineCard } from './MetricAndVisualCards';
@@ -53,16 +54,18 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
   if (!p) return null;
 
   const scheduledOrnament = p.ornament?.scheduledTaskName && (
-    <motion.button
-      type="button"
-      whileTap={{ scale: 0.97 }}
-      onClick={() => p.ornament?.scheduledTaskId && onOpenScheduledTask?.(p.ornament.scheduledTaskId)}
-      data-testid="scheduled-task-pill"
-      className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors duration-150 cursor-pointer"
-    >
-      <Clock className="h-3 w-3" />
-      <span>{p.ornament.scheduledTaskName}</span>
-    </motion.button>
+    <div className="mb-2">
+      <GlassButton
+        type="button"
+        size="sm"
+        material="clear"
+        icon={<HugeiconsIcon icon={Clock01Icon} />}
+        onClick={() => p.ornament?.scheduledTaskId && onOpenScheduledTask?.(p.ornament.scheduledTaskId)}
+        data-testid="scheduled-task-pill"
+      >
+        {p.ornament.scheduledTaskName}
+      </GlassButton>
+    </div>
   );
 
   let cardNode: React.ReactNode = null;
@@ -133,9 +136,37 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
           <TextTemplateCard
             title={p.title}
             body={p.body}
-            onSendDraft={(draft) => onSendMessage(draft)}
+            onSendDraft={(txt) => onSendMessage(txt)}
           />
         );
+      }
+      break;
+    case 'website_hero':
+      if (p.site) {
+        cardNode = <WebsiteHeroCard site={p.site} onOpenSite={onOpenSite} />;
+      }
+      break;
+    case 'site_comments':
+      if (p.siteComments) {
+        cardNode = (
+          <SiteCommentsCard
+            projectId={p.siteComments.projectId}
+            threads={p.siteComments.threads}
+            onOpenSite={onOpenSite}
+          />
+        );
+      }
+      break;
+    case 'links':
+      if (p.site) {
+        cardNode = <WebsiteHeroCard site={p.site} onOpenSite={onOpenSite} />;
+      } else if (p.links) {
+        cardNode = <LinkUnfurlCard links={p.links} />;
+      }
+      break;
+    case 'images':
+      if (p.images) {
+        cardNode = <ImagesGalleryCard images={p.images} />;
       }
       break;
     case 'order_summary':
@@ -164,34 +195,10 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
         cardNode = (
           <ChoicesCard
             data={p.choices}
-            onSubmit={(answers, summary) => onSubmitChoices(message.id, answers, summary)}
+            onSubmit={(answers, summaryText) => onSubmitChoices(message.id, answers, summaryText)}
           />
         );
       }
-      break;
-    case 'website_hero':
-      if (p.site) cardNode = <WebsiteHeroCard site={p.site} onOpenSite={onOpenSite} />;
-      break;
-    case 'site_comments':
-      if (p.siteComments) {
-        cardNode = (
-          <SiteCommentsCard
-            projectId={p.siteComments.projectId}
-            threads={p.siteComments.threads}
-            onOpenSite={onOpenSite}
-          />
-        );
-      }
-      break;
-    case 'links':
-      if (p.site) {
-        cardNode = <WebsiteHeroCard site={p.site} onOpenSite={onOpenSite} />;
-      } else if (p.links) {
-        cardNode = <LinkUnfurlCard links={p.links} />;
-      }
-      break;
-    case 'images':
-      if (p.images) cardNode = <ImagesGalleryCard images={p.images} />;
       break;
     case 'connect_connector':
       if (p.connector) {
@@ -202,20 +209,15 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
       cardNode = <DeclinedCard reason={p.declined?.reason} />;
       break;
     default:
-      break;
+      cardNode = null;
   }
 
   if (!cardNode && !scheduledOrnament) return null;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6, scale: 0.985 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ duration: 0.24, ease: [0.2, 0.9, 0.3, 1.08] }}
-      className="flex flex-col items-start"
-    >
+    <div className="flex flex-col items-start">
       {scheduledOrnament}
       {cardNode}
-    </motion.div>
+    </div>
   );
 };

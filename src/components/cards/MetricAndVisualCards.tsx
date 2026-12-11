@@ -1,8 +1,18 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import type { ChartSeriesPoint, MetricTileItem, TimelineEntry } from '@shared/types';
-import { BarChart3, Check, Clock, Copy, Maximize2, TrendingDown, TrendingUp } from 'lucide-react';
-import { Squircle } from '../Squircle';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  Analytics01Icon,
+  Clock01Icon,
+  Copy01Icon,
+  Maximize01Icon,
+  Tick01Icon,
+  TrendingDownIcon,
+  TrendingUpIcon,
+} from '@hugeicons/core-free-icons';
+import { GlassButton } from '../liquid-glass/glass-button';
+import { GlassCard } from '../liquid-glass/glass-card';
 import { HarkReaderOverlay } from './HarkReaderOverlay';
 
 export const MetricsGridCard: React.FC<{
@@ -12,7 +22,10 @@ export const MetricsGridCard: React.FC<{
 }> = ({ title, subtitle, metrics }) => {
   const cols = metrics.length === 2 ? 'grid-cols-2' : metrics.length >= 4 ? 'grid-cols-2' : 'grid-cols-3';
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[512px] p-4" data-testid="metrics-card">
+    <div
+      className="mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      data-testid="metrics-card"
+    >
       {(title || subtitle) && (
         <div className="mb-3 flex items-baseline justify-between gap-2">
           <span className="truncate text-[14.5px] font-medium tracking-[-0.014em] text-[var(--text-primary)]">
@@ -21,15 +34,9 @@ export const MetricsGridCard: React.FC<{
           {subtitle && <span className="truncate text-[12px] text-[var(--text-secondary)]">{subtitle}</span>}
         </div>
       )}
-      <div className={`grid gap-[8px] ${cols}`}>
+      <div className={`grid gap-2 ${cols}`}>
         {metrics.map((m, idx) => (
-          <motion.div
-            key={`${m.label}-${idx}`}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.22, delay: idx * 0.04 }}
-            className="rounded-[14px] bg-[var(--cell-bg)] border border-[var(--stroke-secondary)] px-3 py-2.5 flex flex-col justify-between gap-1 hover:bg-[var(--hover-wash)] transition-colors"
-          >
+          <GlassCard key={`${m.label}-${idx}`} className="rounded-[16px] px-3 py-2.5 flex flex-col justify-between gap-1">
             <div className="flex items-center justify-between gap-1.5">
               <span className="truncate text-[12px] text-[var(--text-secondary)]">{m.label}</span>
               {m.delta && (
@@ -42,8 +49,8 @@ export const MetricsGridCard: React.FC<{
                         : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  {m.trend === 'up' && <TrendingUp className="h-3 w-3" />}
-                  {m.trend === 'down' && <TrendingDown className="h-3 w-3" />}
+                  {m.trend === 'up' && <HugeiconsIcon icon={TrendingUpIcon} className="size-3" />}
+                  {m.trend === 'down' && <HugeiconsIcon icon={TrendingDownIcon} className="size-3" />}
                   {m.delta}
                 </span>
               )}
@@ -52,10 +59,10 @@ export const MetricsGridCard: React.FC<{
               {m.value}
             </div>
             {m.detail && <div className="truncate text-[11px] text-[var(--text-tertiary)]">{m.detail}</div>}
-          </motion.div>
+          </GlassCard>
         ))}
       </div>
-    </Squircle>
+    </div>
   );
 };
 
@@ -64,10 +71,13 @@ export const TimelineCard: React.FC<{
   subtitle?: string;
   timeline: TimelineEntry[];
 }> = ({ title, subtitle, timeline }) => (
-  <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[512px] p-4" data-testid="timeline-card">
+  <div
+    className="mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+    data-testid="timeline-card"
+  >
     <div className="mb-3 flex items-center justify-between gap-2">
       <div className="flex items-center gap-2 min-w-0">
-        <Clock className="h-3.5 w-3.5 text-[var(--text-secondary)] shrink-0" />
+        <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-[var(--text-secondary)] shrink-0" />
         <span className="truncate text-[14.5px] font-medium tracking-[-0.014em] text-[var(--text-primary)]">
           {title || 'Timeline'}
         </span>
@@ -79,7 +89,7 @@ export const TimelineCard: React.FC<{
         <div key={`${item.time}-${idx}`} className="relative flex gap-3">
           <div className="flex flex-col items-center pt-1.5">
             <span
-              className={`h-2 w-2 rounded-full shrink-0 ${
+              className={`size-2 rounded-full shrink-0 ${
                 item.status === 'done'
                   ? 'bg-[var(--system-green)]'
                   : item.status === 'active'
@@ -101,7 +111,7 @@ export const TimelineCard: React.FC<{
         </div>
       ))}
     </div>
-  </Squircle>
+  </div>
 );
 
 export const ChartCard: React.FC<{
@@ -149,26 +159,30 @@ export const ChartCard: React.FC<{
 
   return (
     <>
-      <Squircle radius={22} className="glass-solid modeT group/card mt-1.5 w-full max-w-[512px]" data-testid="chart-card">
-        <div className="flex h-[51px] items-center justify-between border-b border-[var(--stroke-secondary)] px-4">
+      <div
+        className="group/card mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] backdrop-blur-xl"
+        data-testid="chart-card"
+      >
+        <div className="flex h-[51px] items-center justify-between gap-2 border-b border-[var(--stroke-secondary)] px-4">
           <div className="flex items-center gap-2 min-w-0">
-            <BarChart3 className="h-3.5 w-3.5 text-[var(--text-secondary)] shrink-0" />
+            <HugeiconsIcon icon={Analytics01Icon} className="size-3.5 text-[var(--text-secondary)] shrink-0" />
             <span className="truncate text-[14.5px] font-medium tracking-[-0.014em] text-[var(--text-primary)]">
               {title || 'Breakdown'}
             </span>
             {subtitle && <span className="truncate text-[12px] text-[var(--text-secondary)]">{subtitle}</span>}
           </div>
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="clear"
+            className="w-8 !px-0"
             onClick={() => setReaderOpen(true)}
             aria-label="Expand chart"
-            className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] opacity-75 group-hover/card:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-          >
-            <Maximize2 className="h-3.5 w-3.5" />
-          </button>
+            icon={<HugeiconsIcon icon={Maximize01Icon} />}
+          />
         </div>
         {renderBars(true)}
-      </Squircle>
+      </div>
 
       <HarkReaderOverlay
         open={readerOpen}
@@ -178,14 +192,15 @@ export const ChartCard: React.FC<{
         maxWidthClass="max-w-[760px]"
         testId="chart-reader"
         actions={
-          <button
+          <GlassButton
             type="button"
+            size="lg"
+            material="clear"
+            icon={<HugeiconsIcon icon={copied ? Tick01Icon : Copy01Icon} />}
             onClick={handleCopyCsv}
-            className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-[var(--system-green)]" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? 'Copied' : 'CSV'}</span>
-          </button>
+            {copied ? 'Copied' : 'CSV'}
+          </GlassButton>
         }
       >
         {renderBars(false)}

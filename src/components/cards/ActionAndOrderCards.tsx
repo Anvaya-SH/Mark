@@ -1,37 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ActionItemEntry, CallPlanData, ChoicesData, OrderSummaryData } from '@shared/types';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Check,
-  CreditCard,
-  Pause,
-  Phone,
-  PhoneOff,
-  Play,
-  Plug,
-  Square,
-  CheckSquare,
-  AlertCircle,
-} from 'lucide-react';
-import { Squircle } from '../Squircle';
+  AlertCircleIcon,
+  CallEnd01Icon,
+  CallIcon,
+  CreditCardIcon,
+  PauseIcon,
+  PlayIcon,
+  Plug01Icon,
+  Tick01Icon,
+} from '@hugeicons/core-free-icons';
+import { GlassBadge } from '../liquid-glass/glass-badge';
+import { GlassButton } from '../liquid-glass/glass-button';
+import { GlassInput } from '../liquid-glass/glass-input';
+import { GlassSlideToConfirm } from '../liquid-glass/glass-slide-to-confirm';
+import { Checkbox } from '../liquid-glass/controls/Checkbox';
 
 export const OrderSummaryCard: React.FC<{
   order: OrderSummaryData;
   onPayOrder: () => Promise<void>;
 }> = ({ order, onPayOrder }) => {
-  const [paying, setPaying] = useState(false);
   const isPaid = order.status === 'paid';
-
-  const handlePay = async () => {
-    setPaying(true);
-    try {
-      await onPayOrder();
-    } finally {
-      setPaying(false);
-    }
-  };
+  const last4 = order.payment?.larkCard?.last4 || '4829';
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[460px] p-4" data-testid="table-order">
+    <div
+      className="mt-1.5 w-full max-w-[460px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      data-testid="table-order"
+    >
       <div className="flex items-center justify-between pb-3 border-b border-[var(--stroke-secondary)]">
         <div>
           <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{order.merchant}</div>
@@ -39,24 +36,26 @@ export const OrderSummaryCard: React.FC<{
             {order.site} {order.orderNumber ? `· ${order.orderNumber}` : ''}
           </div>
         </div>
-        {isPaid && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11.5px] font-medium text-emerald-400">
-            <Check className="h-3 w-3" /> Paid
-          </span>
-        )}
+        {isPaid && <GlassBadge dotColor="#10b981">Paid</GlassBadge>}
       </div>
 
       <div className="my-3 space-y-2.5">
         {order.items.map((item, idx) => (
           <div key={idx} className="flex items-center gap-3">
             {item.imageUrl && (
-              <img src={item.imageUrl} alt={item.name} className="h-10 w-10 rounded-[10px] object-cover shrink-0 bg-[var(--cell-bg)]" />
+              <img
+                src={item.imageUrl}
+                alt={item.name}
+                className="h-10 w-10 rounded-[10px] object-cover shrink-0 bg-[var(--cell-bg)]"
+              />
             )}
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
                 {item.quantity} × {item.name}
               </div>
-              {item.description && <div className="truncate text-[12px] text-[var(--text-secondary)]">{item.description}</div>}
+              {item.description && (
+                <div className="truncate text-[12px] text-[var(--text-secondary)]">{item.description}</div>
+              )}
             </div>
             <div className="text-[13.5px] font-medium tabular-nums text-[var(--text-primary)]">{item.price}</div>
           </div>
@@ -77,22 +76,20 @@ export const OrderSummaryCard: React.FC<{
       </div>
 
       {!isPaid && !order.cancelled && (
-        <button
-          type="button"
-          onClick={handlePay}
-          disabled={paying}
-          data-testid="pay-lark-card-btn"
-          className="mt-3.5 flex w-full items-center justify-center gap-2 rounded-full bg-[var(--fill-primary)] py-2.5 text-[13px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer disabled:opacity-50"
-        >
-          <CreditCard className="h-4 w-4" />
-          <span>
-            {paying
-              ? 'Authorizing Lark Card…'
-              : `Pay with Lark Card •••• ${order.payment?.larkCard?.last4 || '4829'}`}
-          </span>
-        </button>
+        <div className="mt-3.5" data-testid="pay-lark-card-btn">
+          <GlassSlideToConfirm
+            size="sm"
+            fillClassName="bg-[#3291FF] text-white"
+            pendingLabel="Authorizing…"
+            successLabel="Authorized"
+            icon={<HugeiconsIcon icon={CreditCardIcon} />}
+            onConfirm={onPayOrder}
+          >
+            {`Slide to pay •••• ${last4}`}
+          </GlassSlideToConfirm>
+        </div>
       )}
-    </Squircle>
+    </div>
   );
 };
 
@@ -156,17 +153,20 @@ export const CallPlanCard: React.FC<{
   const progressRatio = durationMs > 0 ? posMs / durationMs : 0;
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[480px] p-4" data-testid="call-plan-card">
-      <div className="flex items-center justify-between">
+    <div
+      className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      data-testid="call-plan-card"
+    >
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <span
-            className={`flex h-9 w-9 items-center justify-center rounded-full ${
+            className={`flex size-9 items-center justify-center rounded-full ${
               plan.phase === 'ringing' || plan.phase === 'connected'
                 ? 'bg-emerald-500/20 text-emerald-400 animate-pulse'
                 : 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]'
             }`}
           >
-            <Phone className="h-4 w-4" />
+            <HugeiconsIcon icon={CallIcon} className="size-4" />
           </span>
           <div>
             <div className="text-[14px] font-medium text-[var(--text-primary)]">{plan.callee}</div>
@@ -184,19 +184,20 @@ export const CallPlanCard: React.FC<{
         </div>
 
         {(plan.phase === 'ringing' || plan.phase === 'connected') && (
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="tinted"
+            className="bg-rose-600 text-white"
+            icon={<HugeiconsIcon icon={CallEnd01Icon} />}
             onClick={onEndCall}
             data-testid="call-end"
-            className="inline-flex items-center gap-1 rounded-full bg-rose-500 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-rose-600 cursor-pointer"
           >
-            <PhoneOff className="h-3.5 w-3.5" />
-            <span>End</span>
-          </button>
+            End
+          </GlassButton>
         )}
       </div>
 
-      {/* Transcript */}
       {plan.transcript.length > 0 && (
         <ol
           data-testid="call-transcript"
@@ -213,19 +214,20 @@ export const CallPlanCard: React.FC<{
         </ol>
       )}
 
-      {/* Recording player */}
       {plan.hasRecording && (
         <div
           data-testid="call-recording-player"
-          className="mt-3 flex items-center gap-3 rounded-[14px] bg-[var(--fill-tertiary)] px-3 py-2.5"
+          className="mt-3 flex items-center gap-3 rounded-[14px] bg-[var(--fill-tertiary)] px-3 py-2"
         >
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="tinted"
+            className="w-8 !px-0 shrink-0 bg-[#3291FF] text-white"
             onClick={togglePlay}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] cursor-pointer"
-          >
-            {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 ml-0.5" />}
-          </button>
+            aria-label={playing ? 'Pause recording' : 'Play recording'}
+            icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
+          />
           <div className="flex flex-1 items-center gap-[3px] h-7">
             {bars.map((h, idx) => {
               const active = idx / bars.length <= progressRatio;
@@ -249,7 +251,7 @@ export const CallPlanCard: React.FC<{
       {plan.summary && (
         <div className="mt-2.5 text-[12.5px] text-[var(--text-secondary)]">{plan.summary}</div>
       )}
-    </Squircle>
+    </div>
   );
 };
 
@@ -258,35 +260,25 @@ export const ActionItemsCard: React.FC<{
   items: ActionItemEntry[];
   onToggle: (itemId: string) => void;
 }> = ({ title, items, onToggle }) => (
-  <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[480px] p-4" data-testid="action-items-card">
+  <div
+    className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+    data-testid="action-items-card"
+  >
     <div className="mb-2.5 text-[13px] font-medium text-[var(--text-secondary)]">{title || 'Action Items'}</div>
-    <div className="space-y-1.5">
+    <div className="space-y-2.5">
       {items.map((it) => (
-        <button
-          key={it.id}
-          type="button"
-          onClick={() => onToggle(it.id)}
-          className="flex w-full items-start gap-2.5 rounded-[12px] p-2 text-left hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
-        >
-          {it.done ? (
-            <CheckSquare className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
-          ) : (
-            <Square className="h-4 w-4 shrink-0 mt-0.5 text-[var(--text-secondary)]" />
-          )}
-          <div className="min-w-0 flex-1">
-            <div className={`text-[13.5px] ${it.done ? 'line-through text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'}`}>
-              {it.title}
-            </div>
-            {(it.due || it.source) && (
-              <div className="mt-0.5 text-[11.5px] text-[var(--text-tertiary)]">
-                {[it.due, it.source].filter(Boolean).join(' · ')}
-              </div>
-            )}
-          </div>
-        </button>
+        <div key={it.id} className="rounded-[12px] p-1.5 hover:bg-[var(--hover-wash)] transition-colors">
+          <Checkbox
+            checked={Boolean(it.done)}
+            onChange={() => onToggle(it.id)}
+            size="md"
+            label={it.title}
+            description={[it.due, it.source].filter(Boolean).join(' · ') || undefined}
+          />
+        </div>
       ))}
     </div>
-  </Squircle>
+  </div>
 );
 
 export const ChoicesCard: React.FC<{
@@ -322,47 +314,45 @@ export const ChoicesCard: React.FC<{
   };
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[480px] p-4" data-testid="choices-card">
+    <div
+      className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      data-testid="choices-card"
+    >
       {data.questions.map((q, qIdx) => (
-        <div key={qIdx} className="space-y-2">
+        <div key={qIdx} className="space-y-2.5">
           <div className="text-[13.5px] font-medium text-[var(--text-primary)]">{q.question}</div>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             {q.choices.map((c) => {
               const active = (selected[qIdx] || []).includes(c.label);
               return (
-                <button
+                <div
                   key={c.label}
-                  type="button"
-                  disabled={isAnswered}
-                  onClick={() => toggle(qIdx, c.label, q.multi_select)}
-                  className={`flex w-full items-start justify-between gap-2 rounded-[14px] border p-2.5 text-left transition-colors ${
+                  className={`rounded-[14px] border p-2.5 transition-colors ${
                     active
-                      ? 'border-[var(--text-primary)] bg-[var(--fill-tertiary)]'
+                      ? 'border-[#3291FF]/50 bg-[var(--fill-tertiary)]'
                       : 'border-[var(--stroke-secondary)] hover:bg-[var(--hover-wash)]'
-                  } ${isAnswered ? 'cursor-default opacity-80' : 'cursor-pointer'}`}
+                  }`}
                 >
-                  <div>
-                    <div className="text-[13px] font-medium text-[var(--text-primary)]">{c.label}</div>
-                    {c.detail && <div className="text-[12px] text-[var(--text-secondary)]">{c.detail}</div>}
-                  </div>
-                  <div
-                    className={`mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border ${
-                      active ? 'border-transparent bg-[var(--fill-primary)] text-[var(--fill-primary-on)]' : 'border-[var(--stroke-primary)]'
-                    }`}
-                  >
-                    {active && <Check className="h-3 w-3" />}
-                  </div>
-                </button>
+                  <Checkbox
+                    checked={active}
+                    disabled={isAnswered}
+                    shape={q.multi_select ? 'rounded' : 'circle'}
+                    size="sm"
+                    label={c.label}
+                    description={c.detail}
+                    onChange={() => toggle(qIdx, c.label, q.multi_select)}
+                  />
+                </div>
               );
             })}
           </div>
           {q.other && !isAnswered && (
-            <input
-              type="text"
+            <GlassInput
+              size="md"
               value={otherText}
-              onChange={(e) => setOtherText(e.target.value)}
+              onValueChange={(next) => setOtherText(next)}
               placeholder={q.other.label}
-              className="w-full rounded-[12px] border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-2 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
+              aria-label={q.other.label}
             />
           )}
         </div>
@@ -370,16 +360,19 @@ export const ChoicesCard: React.FC<{
 
       {!isAnswered && (
         <div className="mt-3 flex justify-end">
-          <button
+          <GlassButton
             type="button"
+            size="md"
+            material="tinted"
+            className="bg-[#3291FF] text-white"
+            icon={<HugeiconsIcon icon={Tick01Icon} />}
             onClick={handleConfirm}
-            className="rounded-full bg-[var(--fill-primary)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer"
           >
             Continue
-          </button>
+          </GlassButton>
         </div>
       )}
-    </Squircle>
+    </div>
   );
 };
 
@@ -387,33 +380,38 @@ export const ConnectConnectorCard: React.FC<{
   connector: { id: string; name: string; reason: string; connected?: boolean };
   onConnect: (id: string) => void;
 }> = ({ connector, onConnect }) => (
-  <Squircle radius={20} className="glass-solid modeT mt-1.5 w-full max-w-[420px] p-4">
+  <div className="mt-1.5 w-full max-w-[420px] rounded-[20px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl">
     <div className="flex items-center justify-between gap-3">
       <div className="flex items-center gap-2.5">
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--fill-tertiary)]">
-          <Plug className="h-4 w-4 text-[var(--text-primary)]" />
+        <span className="flex size-9 items-center justify-center rounded-xl bg-[var(--fill-tertiary)]">
+          <HugeiconsIcon icon={Plug01Icon} className="size-4 text-[var(--text-primary)]" />
         </span>
         <div>
           <div className="text-[13.5px] font-medium text-[var(--text-primary)]">{connector.name}</div>
           <div className="text-[12px] text-[var(--text-secondary)]">{connector.reason}</div>
         </div>
       </div>
-      <button
+      <GlassButton
         type="button"
+        size="sm"
+        material={connector.connected ? 'clear' : 'tinted'}
+        className={connector.connected ? '' : 'bg-[#3291FF] text-white'}
         onClick={() => onConnect(connector.id)}
-        className="rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
       >
         {connector.connected ? 'Connected' : 'Connect'}
-      </button>
+      </GlassButton>
     </div>
-  </Squircle>
+  </div>
 );
 
 export const DeclinedCard: React.FC<{ reason?: string }> = ({ reason }) => (
-  <Squircle radius={18} className="glass-regular modeT mt-1.5 w-full max-w-[420px] p-3.5" data-testid="declined-card">
+  <div
+    className="mt-1.5 w-full max-w-[420px] rounded-[18px] border border-[var(--stroke-primary)] bg-[var(--regular-bg)] p-3.5 backdrop-blur-xl"
+    data-testid="declined-card"
+  >
     <div className="flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
-      <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
+      <HugeiconsIcon icon={AlertCircleIcon} className="size-4 text-rose-400 shrink-0" />
       <span>{reason || 'This request could not be completed.'}</span>
     </div>
-  </Squircle>
+  </div>
 );

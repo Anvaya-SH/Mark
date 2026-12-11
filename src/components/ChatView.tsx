@@ -3,30 +3,46 @@ import { motion, AnimatePresence } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { AttachmentItem, ChatMessage, ToolRunStep } from '@shared/types';
-import { toast } from 'sonner';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  ArrowDown,
-  ArrowUp,
-  Camera,
-  Check,
-  ChevronRight,
-  Copy,
-  FilePlus,
-  FolderPlus,
-  LayoutGrid,
-  Loader2,
-  Mic,
-  MicOff,
-  Paperclip,
-  Plug,
-  Plus,
-  Reply,
-  Sparkles,
-  Terminal,
-  X,
-} from 'lucide-react';
+  ArrowDown01Icon,
+  Attachment01Icon,
+  Camera01Icon,
+  Cancel01Icon,
+  ComputerTerminal01Icon,
+  Copy01Icon,
+  File01Icon,
+  FolderAddIcon,
+  LayoutGridIcon,
+  MailReply01Icon,
+  Mic01Icon,
+  MicOff01Icon,
+  Plug01Icon,
+  PlusSignIcon,
+  SparklesIcon,
+  Tick01Icon,
+} from '@hugeicons/core-free-icons';
 import { api } from '../lib/api';
-import { Squircle } from './Squircle';
+import { GlassActionButton } from './liquid-glass/glass-action-button';
+import { GlassBadge } from './liquid-glass/glass-badge';
+import { GlassButton } from './liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
+import { GlassCard } from './liquid-glass/glass-card';
+import {
+  GlassDialog,
+  GlassDialogClose,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogFooter,
+  GlassDialogTitle,
+} from './liquid-glass/glass-dialog';
+import {
+  GlassDropdownMenu,
+  GlassDropdownMenuContent,
+  GlassDropdownMenuItem,
+  GlassDropdownMenuTrigger,
+} from './liquid-glass/glass-dropdown-menu';
+import { toast } from './liquid-glass/glass-toast';
 import { MessageCardDispatcher } from './cards/MessageCardDispatcher';
 
 export interface LiveRunState {
@@ -261,7 +277,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           toast.error('Add a Groq API key in Settings → API Keys for Whisper mic transcription.', {
             action: {
               label: 'Settings',
-              onClick: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
+              onAction: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
             },
           });
         } else {
@@ -277,7 +293,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ? {
               action: {
                 label: 'Settings',
-                onClick: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
+                onAction: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
               },
             }
           : undefined
@@ -467,16 +483,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       : ''
                 }`}
               >
-                <Squircle
-                  radius={24}
+                <div
                   data-testid="message-bubble"
-                  strokeColor={isUser ? 'var(--stroke-secondary)' : 'var(--stroke-primary)'}
-                  className={`modeT max-w-[424px] min-h-[48px] px-[16px] py-[14.5px] text-[14.5px] leading-[19px] tracking-[-0.012em] select-text ${
-                    isUser
-                      ? 'glass-regular text-[var(--text-primary)]'
-                      : 'glass-solid text-[var(--text-primary)]'
-                  }`}
+                  className="max-w-[424px] min-h-[48px] rounded-[24px] border px-4 py-[14.5px] text-[14.5px] leading-[19px] tracking-[-0.012em] select-text text-[var(--text-primary)] backdrop-blur-xl"
                   style={{
+                    borderColor: isUser ? 'var(--stroke-secondary)' : 'var(--stroke-primary)',
                     backgroundColor: isUser
                       ? 'var(--bubble-user-bg)'
                       : hasDockedOverlay
@@ -492,13 +503,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           if (href?.startsWith('#lark:') || href?.startsWith('#hark:')) {
                             const prompt = decodeURIComponent(href.replace(/^#(lark|hark):/, ''));
                             return (
-                              <button
+                              <GlassButton
                                 type="button"
+                                size="sm"
+                                material="clear"
                                 onClick={() => onSendMessage(prompt)}
-                                className="font-medium underline cursor-pointer"
                               >
                                 {children}
-                              </button>
+                              </GlassButton>
                             );
                           }
                           return (
@@ -515,58 +527,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   {/* Onboarding prompt pills */}
                   {msg.prompts && msg.prompts.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5">
+                    <div className="mt-3 flex flex-wrap gap-2">
                       {msg.prompts.map((pr, pIdx) => (
-                        <button
+                        <GlassButton
                           key={pIdx}
                           type="button"
+                          size="sm"
+                          material="clear"
                           onClick={() => onSendMessage(pr)}
-                          className="rounded-full border border-[var(--stroke-primary)] bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer text-left"
                         >
                           {pr}
-                        </button>
+                        </GlassButton>
                       ))}
                     </div>
                   )}
-                </Squircle>
+                </div>
 
-                {/* Hover timestamp & action buttons (Hark exact 75ms hover delay) */}
-                <div className="opacity-0 group-hover:opacity-100 transition-opacity duration-100 delay-75 flex items-center gap-1 pb-1">
+                {/* Hover timestamp & Liquid Glass ButtonGroup actions */}
+                <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-100 delay-75 flex items-center gap-2 pb-1">
                   {formatMessageTime(msg.createdAt) && (
                     <span className="whitespace-nowrap shrink-0 px-1 text-[10.5px] tabular-nums text-[var(--text-tertiary)] select-none">
                       {formatMessageTime(msg.createdAt)}
                     </span>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setReplyTo(msg)}
-                    title="Reply"
-                    className="pressable flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    <Reply className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(msg.content);
-                      setCopiedId(msg.id);
-                      setTimeout(() => setCopiedId(null), 1400);
-                    }}
-                    title="Copy"
-                    className="pressable flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    {copiedId === msg.id ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                  </button>
-                  {!isUser && msg.toolRuns && msg.toolRuns.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setInspectedRuns(msg.toolRuns || null)}
-                      title={`Inspect ${msg.toolRuns.length} tool run(s)`}
-                      className="pressable flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  <GlassButtonGroup size="sm" material="clear" aria-label="Message actions">
+                    <GlassButtonGroupItem onClick={() => setReplyTo(msg)} aria-label="Reply">
+                      <HugeiconsIcon icon={MailReply01Icon} />
+                    </GlassButtonGroupItem>
+                    <GlassButtonGroupItem
+                      onClick={() => {
+                        navigator.clipboard.writeText(msg.content);
+                        setCopiedId(msg.id);
+                        setTimeout(() => setCopiedId(null), 1400);
+                      }}
+                      aria-label={copiedId === msg.id ? 'Copied' : 'Copy message'}
                     >
-                      <Terminal className="h-3 w-3" />
-                    </button>
-                  )}
+                      <HugeiconsIcon icon={copiedId === msg.id ? Tick01Icon : Copy01Icon} />
+                    </GlassButtonGroupItem>
+                    {!isUser && msg.toolRuns && msg.toolRuns.length > 0 && (
+                      <GlassButtonGroupItem
+                        onClick={() => setInspectedRuns(msg.toolRuns || null)}
+                        aria-label={`Inspect ${msg.toolRuns.length} tool run(s)`}
+                      >
+                        <HugeiconsIcon icon={ComputerTerminal01Icon} />
+                      </GlassButtonGroupItem>
+                    )}
+                  </GlassButtonGroup>
                 </div>
               </motion.div>
             ) : null;
@@ -605,7 +611,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       data-testid="reply-chain"
                       className="mb-1 flex items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1 text-[11.5px] text-[var(--text-secondary)] max-w-[82%]"
                     >
-                      <Reply className="h-3 w-3 shrink-0" />
+                      <HugeiconsIcon icon={MailReply01Icon} className="size-3 shrink-0" />
                       <span className="truncate">{quoted.content}</span>
                     </div>
                   )}
@@ -629,7 +635,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             rel="noreferrer"
                             className="glass-regular flex items-center gap-2 rounded-xl border border-[var(--stroke-primary)] px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
                           >
-                            <Paperclip className="h-3.5 w-3.5" />
+                            <HugeiconsIcon icon={Attachment01Icon} className="size-3.5" />
                             <span>{att.name}</span>
                           </a>
                         )
@@ -639,16 +645,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   {!isUser && msg.presentation?.intro && (
                     <div className="mb-1.5 flex items-end max-w-[88%]">
-                      <Squircle
-                        radius={24}
-                        strokeColor="var(--stroke-primary)"
-                        className="modeT glass-solid max-w-[424px] min-h-[48px] px-[16px] py-[14.5px] text-[14.5px] leading-[19px] tracking-[-0.012em] text-[var(--text-primary)] select-text"
+                      <div
+                        className="max-w-[424px] min-h-[48px] rounded-[24px] border border-[var(--stroke-primary)] px-4 py-[14.5px] text-[14.5px] leading-[19px] tracking-[-0.012em] select-text text-[var(--text-primary)] backdrop-blur-xl"
                         style={{ backgroundColor: 'var(--bubble-agent-bg)' }}
                       >
                         <div className="hark-prose prose prose-sm max-w-none [&_p]:m-0 [&_p+p]:mt-2">
                           <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.presentation.intro}</ReactMarkdown>
                         </div>
-                      </Squircle>
+                      </div>
                     </div>
                   )}
 
@@ -719,10 +723,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           </div>
                         )}
                         {meta.computerUseScreenshot && (
-                          <Squircle radius={18} className="glass-regular modeT overflow-hidden p-1.5">
-                            <button
-                              type="button"
+                          <GlassCard className="rounded-[18px] p-1.5">
+                            <div
+                              role="button"
+                              tabIndex={0}
                               onClick={() => setScreenshotLightbox(meta.computerUseScreenshot || null)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setScreenshotLightbox(meta.computerUseScreenshot || null);
+                                }
+                              }}
+                              aria-label="Preview Computer Use capture"
                               className="group/shot relative block w-full overflow-hidden rounded-[13px] bg-[var(--cell-bg)] cursor-zoom-in"
                             >
                               <img
@@ -731,11 +743,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 className="max-h-[220px] w-full object-cover transition-transform duration-200 group-hover/shot:scale-[1.02]"
                                 loading="lazy"
                               />
-                              <span className="glass-thin absolute top-2 left-2 rounded-full border border-[var(--stroke-primary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
-                                Computer Use
-                              </span>
-                            </button>
-                          </Squircle>
+                              <div className="absolute top-2 left-2">
+                                <GlassBadge>Screen</GlassBadge>
+                              </div>
+                            </div>
+                          </GlassCard>
                         )}
                         {meta.toolEvents && meta.toolEvents.length > 0 && (
                           <div className="flex flex-col gap-1">
@@ -816,8 +828,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             </div>
                           )}
                           {msg.presentation.ctaButton && (
-                            <button
+                            <GlassButton
                               type="button"
+                              size="md"
+                              material="tinted"
+                              className="bg-[#3291FF] text-white"
                               data-testid="presentation-cta-btn"
                               onClick={() => {
                                 const cta = msg.presentation?.ctaButton;
@@ -830,10 +845,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   onOpenConnectors();
                                 }
                               }}
-                              className="press-scale inline-flex h-[34px] items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-4 text-[13px] font-medium text-[var(--fill-primary-on)] shadow-xs hover:opacity-90 transition-opacity cursor-pointer"
                             >
-                              <span>{msg.presentation.ctaButton.label}</span>
-                            </button>
+                              {msg.presentation.ctaButton.label}
+                            </GlassButton>
                           )}
                         </div>
                       )}
@@ -893,157 +907,83 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                 className="flex items-start pl-1"
               >
-                <button
+                <GlassButton
                   type="button"
+                  size="sm"
+                  material="clear"
+                  disabled={liveRun.steps.length === 0}
                   onClick={() => liveRun.steps.length > 0 && setInspectedRuns(liveRun.steps)}
-                  className="group/whisper pressable inline-flex items-center gap-2.5 rounded-full px-2.5 py-1.5 text-[13px] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
                 >
                   <span className="flex items-end gap-[2.5px] h-3" aria-hidden="true">
                     <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
                     <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
                     <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
                   </span>
-                  <div className="overflow-hidden">
-                    <AnimatePresence mode="wait">
-                      <motion.span
-                        key={liveRun.narrative}
-                        initial={{ opacity: 0, y: 4, filter: 'blur(4px)' }}
-                        animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                        exit={{ opacity: 0, y: -4, filter: 'blur(4px)' }}
-                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                        className="lark-thinking-shimmer inline-block font-medium"
-                      >
-                        {liveRun.narrative}
-                      </motion.span>
-                    </AnimatePresence>
-                  </div>
-                </button>
+                  <span className="lark-thinking-shimmer font-medium">{liveRun.narrative}</span>
+                </GlassButton>
               </motion.div>
             )}
           </AnimatePresence>
         </div>
       </div>
 
-      {/* Scroll to bottom floating pill */}
+      {/* Scroll to bottom floating button */}
       {!atBottom && (
-        <button
-          type="button"
-          onClick={() => scrollToBottom('smooth')}
-          data-testid="scroll-to-bottom"
-          aria-label="Scroll to latest"
-          className="glass-regular absolute bottom-[78px] left-1/2 z-30 -translate-x-1/2 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] shadow-md hover:scale-105 transition-transform cursor-pointer"
-        >
-          <ArrowDown className="h-4 w-4" />
-        </button>
+        <div className="pointer-events-auto absolute bottom-[82px] left-1/2 z-30 -translate-x-1/2">
+          <GlassButton
+            type="button"
+            size="md"
+            material="clear"
+            className="w-10 !px-0"
+            onClick={() => scrollToBottom('smooth')}
+            data-testid="scroll-to-bottom"
+            aria-label="Scroll to latest"
+            icon={<HugeiconsIcon icon={ArrowDown01Icon} />}
+          />
+        </div>
       )}
 
-      {/* Composer Bar pinned cleanly at bottom of flex column (width 512px, height 48px, bottomMargin 32px) */}
-      <div className="relative z-30 shrink-0 px-4 pb-[32px] pt-2">
-        <div className="pointer-events-auto mx-auto w-full max-w-[512px] relative">
+      {/* Composer Bar pinned cleanly at bottom of flex column */}
+      <div className="relative z-30 shrink-0 px-4 pb-8 pt-2">
+        <div className="pointer-events-auto mx-auto w-full max-w-[540px] relative">
           {/* Pending reply / attachments pills */}
           {(replyTo || attachments.length > 0) && (
             <div className="mb-2 flex flex-wrap items-center gap-2">
               {replyTo && (
-                <div className="glass-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] px-3 py-1 text-[12px] text-[var(--text-primary)]">
-                  <Reply className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <div className="glass-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] pl-3 pr-1 py-1 text-[12px] text-[var(--text-primary)]">
+                  <HugeiconsIcon icon={MailReply01Icon} className="size-3.5 text-[var(--text-secondary)]" />
                   <span className="max-w-[260px] truncate">{replyTo.content}</span>
-                  <button type="button" onClick={() => setReplyTo(null)} className="cursor-pointer opacity-70 hover:opacity-100">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                  <GlassButton
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    className="w-8 !px-0"
+                    onClick={() => setReplyTo(null)}
+                    aria-label="Clear reply"
+                    icon={<HugeiconsIcon icon={Cancel01Icon} />}
+                  />
                 </div>
               )}
               {attachments.map((att) => (
                 <div
                   key={att.id}
-                  className="glass-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] px-3 py-1 text-[12px] text-[var(--text-primary)]"
+                  className="glass-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] pl-3 pr-1 py-1 text-[12px] text-[var(--text-primary)]"
                 >
-                  <Paperclip className="h-3 w-3" />
+                  <HugeiconsIcon icon={Attachment01Icon} className="size-3.5" />
                   <span className="max-w-[160px] truncate">{att.name}</span>
-                  <button
+                  <GlassButton
                     type="button"
+                    size="sm"
+                    material="clear"
+                    className="w-8 !px-0"
                     onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
-                    className="cursor-pointer opacity-70 hover:opacity-100"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                    aria-label={`Remove ${att.name}`}
+                    icon={<HugeiconsIcon icon={Cancel01Icon} />}
+                  />
                 </div>
               ))}
             </div>
           )}
-
-          {/* `+` Menu Popover (Hark upward spring reveal) */}
-          <AnimatePresence>
-            {plusOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: 24, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 12, scale: 0.97 }}
-                transition={{ duration: 0.42, ease: [0.2, 0.9, 0.3, 1.08] }}
-                className="absolute right-12 bottom-[58px] z-40 w-52"
-              >
-                <Squircle radius={18} className="glass-solid modeT p-1.5 shadow-xl">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <FilePlus className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Upload file</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      if (fileInputRef.current) {
-                        fileInputRef.current.accept = 'image/*';
-                        fileInputRef.current.click();
-                      }
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <Camera className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Take or add photo</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      onOpenCreatePanel();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <LayoutGrid className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Create Home panel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      onOpenNewProject();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <FolderPlus className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>New project</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      onOpenConnectors();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <Plug className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Connectors</span>
-                  </button>
-                </Squircle>
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           <input
             ref={fileInputRef}
@@ -1053,9 +993,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onChange={(e) => handleFilesSelected(e.target.files)}
           />
 
-          {/* Main Composer Capsule (height 48px, radius 24px, smooth height + handoff inner glow) */}
+          {/* Main Composer Capsule (40px md action row spaced by gap-2 >= 8px) */}
           <div
-            className="glass-regular modeT flex min-h-[48px] items-center gap-2 rounded-[24px] border border-[var(--stroke-composer)] px-[16px] py-[7px] transition-[height,box-shadow] duration-300 shadow-lg"
+            className="glass-regular modeT flex min-h-[54px] items-center gap-2 rounded-[26px] border border-[var(--stroke-composer)] px-3 py-1.5 transition-[height,box-shadow] duration-300 shadow-lg"
             style={{
               backgroundColor: 'var(--composer-bg)',
               boxShadow: composerFocused || liveRun.active ? 'var(--handoff-inner-glow)' : undefined,
@@ -1070,144 +1010,146 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
-                  handleSubmit();
+                  void handleSubmit();
                 }
               }}
               rows={1}
               placeholder={placeholder}
               data-testid="chat-input"
-              className="lark-scroll max-h-[140px] flex-1 resize-none bg-transparent py-0.5 text-[14.5px] leading-[19px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] transition-[height] duration-700 focus:outline-none"
+              className="lark-scroll max-h-[140px] flex-1 resize-none bg-transparent pl-1.5 py-0.5 text-[14.5px] leading-[19px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] transition-[height] duration-700 focus:outline-none"
             />
 
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => setPlusOpen((o) => !o)}
-                aria-label="Add attachment or tool"
-                data-testid="composer-plus-btn"
-                className="press-scale hover-wash flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-              >
-                <Plus className={`h-4.5 w-4.5 transition-transform duration-200 ${plusOpen ? 'rotate-45' : ''}`} />
-              </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <GlassDropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
+                <GlassDropdownMenuTrigger asChild>
+                  <GlassButton
+                    type="button"
+                    size="md"
+                    material="clear"
+                    className="w-10 !px-0"
+                    aria-label="Add attachment or tool"
+                    data-testid="composer-plus-btn"
+                    icon={<HugeiconsIcon icon={PlusSignIcon} />}
+                  />
+                </GlassDropdownMenuTrigger>
+                <GlassDropdownMenuContent align="end" side="top">
+                  <GlassDropdownMenuItem
+                    onSelect={() => {
+                      if (fileInputRef.current) {
+                        fileInputRef.current.accept = '';
+                        fileInputRef.current.click();
+                      }
+                    }}
+                  >
+                    <HugeiconsIcon icon={File01Icon} />
+                    <span>Upload file</span>
+                  </GlassDropdownMenuItem>
+                  <GlassDropdownMenuItem
+                    onSelect={() => {
+                      if (fileInputRef.current) {
+                        fileInputRef.current.accept = 'image/*';
+                        fileInputRef.current.click();
+                      }
+                    }}
+                  >
+                    <HugeiconsIcon icon={Camera01Icon} />
+                    <span>Take or add photo</span>
+                  </GlassDropdownMenuItem>
+                  <GlassDropdownMenuItem onSelect={onOpenCreatePanel}>
+                    <HugeiconsIcon icon={LayoutGridIcon} />
+                    <span>Create Home panel</span>
+                  </GlassDropdownMenuItem>
+                  <GlassDropdownMenuItem onSelect={onOpenNewProject}>
+                    <HugeiconsIcon icon={FolderAddIcon} />
+                    <span>New project</span>
+                  </GlassDropdownMenuItem>
+                  <GlassDropdownMenuItem onSelect={onOpenConnectors}>
+                    <HugeiconsIcon icon={Plug01Icon} />
+                    <span>Connectors</span>
+                  </GlassDropdownMenuItem>
+                </GlassDropdownMenuContent>
+              </GlassDropdownMenu>
 
-              <AnimatePresence mode="popLayout" initial={false}>
-                {!input.trim() && attachments.length === 0 ? (
-                  <motion.button
-                    key="composer-mic"
-                    type="button"
-                    onClick={toggleDictation}
-                    disabled={transcribing}
-                    aria-label={transcribing ? 'Transcribing audio' : recording ? 'Stop recording' : 'Voice dictation'}
-                    data-testid="composer-mic-btn"
-                    initial={{ opacity: 0, scale: 0.72 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.72 }}
-                    transition={{ duration: 0.16, ease: [0.2, 0.9, 0.3, 1.08] }}
-                    className={`press-scale flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
-                      recording
-                        ? 'bg-rose-500 text-white animate-pulse'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {transcribing ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : recording ? (
-                      <MicOff className="h-4 w-4" />
-                    ) : (
-                      <Mic className="h-4 w-4" />
-                    )}
-                  </motion.button>
-                ) : (
-                  <motion.button
-                    key="composer-send"
-                    type="button"
-                    onClick={handleSubmit}
-                    disabled={sending}
-                    aria-label="Send message"
-                    data-testid="composer-send-btn"
-                    initial={{ opacity: 0, scale: 0.72 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.72 }}
-                    transition={{ duration: 0.16, ease: [0.2, 0.9, 0.3, 1.08] }}
-                    className="press-scale flex h-8 w-8 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40"
-                  >
-                    <ArrowUp className="h-4 w-4" />
-                  </motion.button>
-                )}
-              </AnimatePresence>
+              {!input.trim() && attachments.length === 0 ? (
+                <GlassButton
+                  type="button"
+                  size="md"
+                  material={recording ? 'tinted' : 'clear'}
+                  className={`w-10 !px-0 ${recording ? 'bg-rose-500 text-white animate-pulse' : ''}`}
+                  disabled={transcribing}
+                  onClick={toggleDictation}
+                  aria-label={transcribing ? 'Transcribing audio' : recording ? 'Stop recording' : 'Voice dictation'}
+                  data-testid="composer-mic-btn"
+                  icon={<HugeiconsIcon icon={recording ? MicOff01Icon : Mic01Icon} />}
+                />
+              ) : (
+                <GlassActionButton
+                  size="md"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white"
+                  pendingLabel="Sending"
+                  successLabel="Sent"
+                  resetAfter={600}
+                  onAction={handleSubmit}
+                  disabled={sending}
+                  data-testid="composer-send-btn"
+                >
+                  Send
+                </GlassActionButton>
+              )}
             </div>
           </div>
         </div>
       </div>
 
       {/* Expanded Agent Activity Workspace Drawer (`expanded-aaw-footprint`) */}
-      <AnimatePresence>
-        {inspectedRuns && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setInspectedRuns(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md"
-          >
-            <div onClick={(e) => e.stopPropagation()} className="w-full max-w-[540px]" data-testid="expanded-aaw-footprint">
-              <Squircle radius={24} className="glass-solid modeT p-5 shadow-2xl">
-                <div className="flex items-center justify-between border-b border-[var(--stroke-secondary)] pb-3 mb-3">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-[var(--color-info)]" />
-                    <span className="text-[14px] font-semibold text-[var(--text-primary)]">
-                      Lark Agent Activity ({inspectedRuns.length} steps)
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setInspectedRuns(null)}
-                    className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+      <GlassDialog open={Boolean(inspectedRuns)} onOpenChange={(next) => !next && setInspectedRuns(null)}>
+        <GlassDialogContent
+          className="w-[min(92vw,560px)] !max-w-none max-h-[80dvh] flex flex-col"
+          data-testid="expanded-aaw-footprint"
+        >
+          <div className="flex items-center gap-2">
+            <HugeiconsIcon icon={SparklesIcon} className="size-4 text-[var(--color-info)]" />
+            <GlassDialogTitle>
+              Lark Agent Activity ({inspectedRuns?.length || 0} steps)
+            </GlassDialogTitle>
+          </div>
+          <GlassDialogDescription className="sr-only">
+            Detailed tool execution trace for this turn.
+          </GlassDialogDescription>
+          <div className="mt-3 min-h-0 flex-1 space-y-2.5 overflow-y-auto lark-scroll">
+            {(inspectedRuns || []).map((st) => (
+              <div key={st.id} className="rounded-[14px] bg-[var(--cell-bg)] p-3 border border-[var(--stroke-secondary)]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[var(--text-primary)]">{st.label}</span>
+                  <span className="text-[11px] font-mono text-[var(--text-secondary)]">
+                    {st.durationMs ? `${st.durationMs}ms` : st.status}
+                  </span>
                 </div>
-                <div className="space-y-2.5 max-h-[60vh] overflow-y-auto lark-scroll">
-                  {inspectedRuns.map((st) => (
-                    <div key={st.id} className="rounded-[14px] bg-[var(--cell-bg)] p-3 border border-[var(--stroke-secondary)]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium text-[var(--text-primary)]">{st.label}</span>
-                        <span className="text-[11px] font-mono text-[var(--text-secondary)]">
-                          {st.durationMs ? `${st.durationMs}ms` : st.status}
-                        </span>
-                      </div>
-                      {st.output && <div className="mt-1 text-[12px] text-[var(--text-secondary)]">{st.output}</div>}
-                    </div>
-                  ))}
-                </div>
-              </Squircle>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                {st.output && <div className="mt-1 text-[12px] text-[var(--text-secondary)]">{st.output}</div>}
+              </div>
+            ))}
+          </div>
+          <GlassDialogFooter>
+            <GlassDialogClose variant="quiet">Close</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
 
       {/* Computer-Use Screenshot Lightbox */}
-      <AnimatePresence>
-        {screenshotLightbox && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setScreenshotLightbox(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md cursor-zoom-out"
-          >
-            <motion.img
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.24, ease: [0.2, 0.9, 0.3, 1.08] }}
+      <GlassDialog open={Boolean(screenshotLightbox)} onOpenChange={(next) => !next && setScreenshotLightbox(null)}>
+        <GlassDialogContent className="w-[min(92vw,960px)] !max-w-none !p-3">
+          <GlassDialogTitle className="sr-only">Computer Use full capture</GlassDialogTitle>
+          <GlassDialogDescription className="sr-only">Full resolution screenshot from agent run</GlassDialogDescription>
+          {screenshotLightbox && (
+            <img
               src={screenshotLightbox}
               alt="Computer Use full capture"
-              className="max-h-[85vh] max-w-[90vw] rounded-2xl shadow-2xl object-contain"
+              className="max-h-[82vh] w-full rounded-2xl object-contain"
             />
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+        </GlassDialogContent>
+      </GlassDialog>
     </div>
   );
 };

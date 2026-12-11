@@ -2,19 +2,28 @@ import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { SiteCommentThread, SiteReference, LinkUnfurl } from '@shared/types';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Check,
-  Copy,
-  Edit3,
-  ExternalLink,
-  FileDown,
-  FileText,
-  Globe,
-  Maximize2,
-  MessageSquare,
-  Send,
-} from 'lucide-react';
-import { Squircle } from '../Squircle';
+  ArrowUpRight01Icon,
+  Copy01Icon,
+  Download01Icon,
+  Edit02Icon,
+  File01Icon,
+  Globe02Icon,
+  MailReply01Icon,
+  Maximize01Icon,
+  Message01Icon,
+  SentIcon,
+  Tick01Icon,
+} from '@hugeicons/core-free-icons';
+import { GlassButton } from '../liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from '../liquid-glass/glass-button-group';
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+} from '../liquid-glass/glass-dialog';
 import { HarkReaderOverlay } from './HarkReaderOverlay';
 
 export const SummaryCard: React.FC<{
@@ -39,8 +48,7 @@ export const SummaryCard: React.FC<{
             ? 'Note'
             : 'Summary';
 
-  const handleCopy = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleCopy = () => {
     navigator.clipboard.writeText(markdown);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
@@ -48,16 +56,15 @@ export const SummaryCard: React.FC<{
 
   return (
     <>
-      <Squircle
-        radius={24}
+      <div
         onClick={() => setReaderOpen(true)}
-        className="glass-solid modeT group/card mt-1.5 w-full max-w-[424px] min-h-[181px] cursor-pointer p-4 hover:bg-[var(--hover-wash)] transition-colors duration-150 active:scale-[0.985]"
+        className="group/card mt-1.5 w-full max-w-[424px] min-h-[181px] cursor-pointer rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl hover:bg-[var(--hover-wash)] transition-colors duration-150"
         data-testid="summary-card"
       >
         <div className="mb-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--fill-tertiary)]">
-              <FileText className="h-3.5 w-3.5 text-[var(--text-primary)]" />
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-[var(--fill-tertiary)]">
+              <HugeiconsIcon icon={File01Icon} className="size-3.5 text-[var(--text-primary)]" />
             </span>
             <div className="min-w-0">
               <div
@@ -69,9 +76,18 @@ export const SummaryCard: React.FC<{
               {origin && <div className="truncate text-[11px] text-[var(--text-secondary)]">{origin}</div>}
             </div>
           </div>
-          <span className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] opacity-75 group-hover/card:opacity-100 group-hover/card:text-[var(--text-primary)] transition-opacity">
-            <Maximize2 className="h-3.5 w-3.5" />
-          </span>
+          <GlassButton
+            type="button"
+            size="sm"
+            material="clear"
+            className="w-8 !px-0 shrink-0"
+            onClick={(e) => {
+              e.stopPropagation();
+              setReaderOpen(true);
+            }}
+            aria-label="Open summary reader"
+            icon={<HugeiconsIcon icon={Maximize01Icon} />}
+          />
         </div>
 
         <div
@@ -89,7 +105,7 @@ export const SummaryCard: React.FC<{
             />
           )}
         </div>
-      </Squircle>
+      </div>
 
       <HarkReaderOverlay
         open={readerOpen}
@@ -99,39 +115,31 @@ export const SummaryCard: React.FC<{
         maxWidthClass="max-w-[720px]"
         testId="summary-reader"
         actions={
-          <>
+          <GlassButtonGroup size="lg" material="clear" aria-label="Summary actions">
             {onReply && (
-              <button
-                type="button"
+              <GlassButtonGroupItem
                 onClick={() => {
                   setReaderOpen(false);
                   onReply();
                 }}
                 aria-label="Reply to summary"
-                className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
               >
-                <MessageSquare className="h-[16px] w-[16px]" />
+                <HugeiconsIcon icon={MailReply01Icon} />
                 <span>Reply</span>
-              </button>
+              </GlassButtonGroupItem>
             )}
-            <button
-              type="button"
+            <GlassButtonGroupItem
               onClick={handleCopy}
               aria-label={copied ? 'Copied' : 'Copy markdown'}
-              className="glass-regular modeT press-scale hover-wash flex h-[48px] w-[48px] items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] cursor-pointer"
             >
-              {copied ? <Check className="h-[18px] w-[18px] text-[var(--system-green)]" /> : <Copy className="h-[18px] w-[18px]" />}
-            </button>
-            <a
-              href={`/api/messages/${encodeURIComponent(messageId)}/pdf`}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="Export PDF"
-              className="glass-regular modeT press-scale hover-wash flex h-[48px] w-[48px] items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)]"
-            >
-              <FileDown className="h-[18px] w-[18px]" />
-            </a>
-          </>
+              <HugeiconsIcon icon={copied ? Tick01Icon : Copy01Icon} />
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem asChild aria-label="Export PDF">
+              <a href={`/api/messages/${encodeURIComponent(messageId)}/pdf`} target="_blank" rel="noreferrer">
+                <HugeiconsIcon icon={Download01Icon} />
+              </a>
+            </GlassButtonGroupItem>
+          </GlassButtonGroup>
         }
       >
         <div className="lark-scroll overflow-y-auto px-8 pt-10 pb-9 text-[var(--text-primary)]">
@@ -160,32 +168,28 @@ export const TextTemplateCard: React.FC<{
   const [copied, setCopied] = useState(false);
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[520px] p-4" data-testid="text-template-card">
-      <div className="mb-2.5 flex items-center justify-between">
+    <div
+      className="mt-1.5 w-full max-w-[520px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      data-testid="text-template-card"
+    >
+      <div className="mb-2.5 flex items-center justify-between gap-2">
         <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">{title || 'Message Draft'}</span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setEditing((e) => !e)}
-            data-testid="card-edit"
-            className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-          >
-            <Edit3 className="h-3 w-3" />
+        <GlassButtonGroup size="sm" material="clear" aria-label="Draft actions">
+          <GlassButtonGroupItem onClick={() => setEditing((e) => !e)} data-testid="card-edit">
+            <HugeiconsIcon icon={Edit02Icon} />
             <span>{editing ? 'Done' : 'Edit'}</span>
-          </button>
-          <button
-            type="button"
+          </GlassButtonGroupItem>
+          <GlassButtonGroupItem
             onClick={() => {
               navigator.clipboard.writeText(text);
               setCopied(true);
               setTimeout(() => setCopied(false), 1600);
             }}
-            className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
           >
-            {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            <HugeiconsIcon icon={copied ? Tick01Icon : Copy01Icon} />
             <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
-        </div>
+          </GlassButtonGroupItem>
+        </GlassButtonGroup>
       </div>
 
       {editing ? (
@@ -206,90 +210,96 @@ export const TextTemplateCard: React.FC<{
 
       {onSendDraft && (
         <div className="mt-3 flex justify-end border-t border-[var(--stroke-secondary)] pt-2.5">
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="tinted"
+            className="bg-[#3291FF] text-white"
+            icon={<HugeiconsIcon icon={SentIcon} />}
             onClick={() => onSendDraft(text)}
             data-testid="card-send"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer"
           >
-            <Send className="h-3 w-3" />
-            <span>Send message</span>
-          </button>
+            Send message
+          </GlassButton>
         </div>
       )}
-    </Squircle>
+    </div>
   );
 };
 
 export const WebsiteHeroCard: React.FC<{
   site: SiteReference;
   onOpenSite: (projectId: string) => void;
-}> = ({ site, onOpenSite }) => {
-  return (
-    <Squircle
-      radius={22}
-      className="glass-solid modeT mt-1.5 w-full max-w-[460px] overflow-hidden cursor-pointer hover:opacity-95 transition-opacity"
-      onClick={() => onOpenSite(site.projectId)}
-      data-testid="website-hero-card"
+}> = ({ site, onOpenSite }) => (
+  <div
+    onClick={() => onOpenSite(site.projectId)}
+    className="mt-1.5 w-full max-w-[460px] cursor-pointer overflow-hidden rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] backdrop-blur-xl transition-opacity hover:opacity-95"
+    data-testid="website-hero-card"
+  >
+    <div
+      className="relative h-36 w-full bg-gradient-to-br from-slate-800 via-indigo-950 to-zinc-900 p-4 flex flex-col justify-between"
+      data-testid="website-hero"
     >
-      <div
-        className="relative h-36 w-full bg-gradient-to-br from-slate-800 via-indigo-950 to-zinc-900 p-4 flex flex-col justify-between"
-        data-testid="website-hero"
-      >
-        <div className="flex items-center justify-between">
-          <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white/90 backdrop-blur">
-            {site.subtitle || 'Page built by Lark'}
-          </span>
-          {typeof site.commentsCount === 'number' && site.commentsCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/85">
-              <MessageSquare className="h-3 w-3" />
-              {site.commentsCount}
-            </span>
-          )}
-        </div>
-        <div className="text-[19px] font-medium tracking-tight text-white truncate">
-          {site.title || 'Untitled Page'}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
-        <span className="truncate text-[12.5px] text-[var(--text-secondary)]">
-          /site/{site.projectId}
+      <div className="flex items-center justify-between gap-2">
+        <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white/90 backdrop-blur">
+          {site.subtitle || 'Page built by Lark'}
         </span>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenSite(site.projectId);
-          }}
-          data-testid="website-open"
-          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
-        >
-          <span>Open page</span>
-          <ExternalLink className="h-3 w-3" />
-        </button>
+        {typeof site.commentsCount === 'number' && site.commentsCount > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/85">
+            <HugeiconsIcon icon={Message01Icon} className="size-3" />
+            {site.commentsCount}
+          </span>
+        )}
       </div>
-    </Squircle>
-  );
-};
+      <div className="text-[19px] font-medium tracking-tight text-white truncate">
+        {site.title || 'Untitled Page'}
+      </div>
+    </div>
+
+    <div className="flex items-center justify-between gap-3 px-4 py-3">
+      <span className="truncate text-[12.5px] text-[var(--text-secondary)]">
+        /site/{site.projectId}
+      </span>
+      <GlassButton
+        type="button"
+        size="sm"
+        material="tinted"
+        className="bg-[#3291FF] text-white"
+        icon={<HugeiconsIcon icon={ArrowUpRight01Icon} />}
+        iconPosition="end"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenSite(site.projectId);
+        }}
+        data-testid="website-open"
+      >
+        Open page
+      </GlassButton>
+    </div>
+  </div>
+);
 
 export const SiteCommentsCard: React.FC<{
   projectId: string;
   threads: SiteCommentThread[];
   onOpenSite: (projectId: string) => void;
 }> = ({ projectId, threads, onOpenSite }) => (
-  <Squircle radius={20} className="glass-solid modeT mt-1.5 w-full max-w-[440px] p-4" data-testid="site-comments-card">
-    <div className="flex items-center justify-between mb-2">
+  <div
+    className="mt-1.5 w-full max-w-[440px] rounded-[20px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+    data-testid="site-comments-card"
+  >
+    <div className="flex items-center justify-between gap-2 mb-2">
       <span className="text-[13px] font-medium text-[var(--text-primary)]">
         {threads.length} {threads.length === 1 ? 'Page Comment' : 'Page Comments'}
       </span>
-      <button
+      <GlassButton
         type="button"
+        size="sm"
+        material="clear"
         onClick={() => onOpenSite(projectId)}
-        className="text-[12px] font-medium text-[var(--color-info)] hover:underline cursor-pointer"
       >
         Open Page
-      </button>
+      </GlassButton>
     </div>
     <div className="space-y-2">
       {threads.slice(0, 3).map((t) => (
@@ -299,34 +309,38 @@ export const SiteCommentsCard: React.FC<{
         </div>
       ))}
     </div>
-  </Squircle>
+  </div>
 );
 
 export const LinkUnfurlCard: React.FC<{ links: LinkUnfurl[] }> = ({ links }) => (
   <div className="mt-1.5 flex flex-col gap-2 w-full max-w-[460px]">
     {links.map((l, idx) => (
-      <a key={idx} href={l.url} target="_blank" rel="noreferrer" className="block group">
-        <Squircle radius={20} className="glass-solid modeT overflow-hidden hover:bg-[var(--hover-wash)] transition-colors">
-          {l.image && (
-            <img src={l.image} alt="" className="h-40 w-full object-cover border-b border-[var(--stroke-secondary)]" />
-          )}
-          <div className="p-3.5">
-            <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
-              {l.favicon ? (
-                <img src={l.favicon} alt="" className="h-3.5 w-3.5 rounded-sm" />
-              ) : (
-                <Globe className="h-3.5 w-3.5" />
-              )}
-              <span className="truncate">{l.siteName || l.domain}</span>
-            </div>
-            <div className="mt-1 text-[14px] font-medium text-[var(--text-primary)] group-hover:underline">
-              {l.title || l.domain}
-            </div>
-            {l.description && (
-              <div className="mt-1 line-clamp-2 text-[12.5px] text-[var(--text-secondary)]">{l.description}</div>
+      <a
+        key={idx}
+        href={l.url}
+        target="_blank"
+        rel="noreferrer"
+        className="block group rounded-[20px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] overflow-hidden backdrop-blur-xl hover:bg-[var(--hover-wash)] transition-colors"
+      >
+        {l.image && (
+          <img src={l.image} alt="" className="h-40 w-full object-cover border-b border-[var(--stroke-secondary)]" />
+        )}
+        <div className="p-3.5">
+          <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+            {l.favicon ? (
+              <img src={l.favicon} alt="" className="size-3.5 rounded-sm" />
+            ) : (
+              <HugeiconsIcon icon={Globe02Icon} className="size-3.5" />
             )}
+            <span className="truncate">{l.siteName || l.domain}</span>
           </div>
-        </Squircle>
+          <div className="mt-1 text-[14px] font-medium text-[var(--text-primary)] group-hover:underline">
+            {l.title || l.domain}
+          </div>
+          {l.description && (
+            <div className="mt-1 line-clamp-2 text-[12.5px] text-[var(--text-secondary)]">{l.description}</div>
+          )}
+        </div>
       </a>
     ))}
   </div>
@@ -338,24 +352,33 @@ export const ImagesGalleryCard: React.FC<{ images: { url: string; alt: string; t
     <>
       <div className="mt-1.5 grid grid-cols-2 gap-2 max-w-[460px]">
         {images.map((im, i) => (
-          <button
+          <div
             key={i}
-            type="button"
             onClick={() => setActive(im.url)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setActive(im.url);
+              }
+            }}
+            aria-label={im.alt || `Preview image ${i + 1}`}
             className="overflow-hidden rounded-[16px] border border-[var(--stroke-primary)] bg-[var(--cell-bg)] cursor-zoom-in"
           >
             <img src={im.url} alt={im.alt} className="h-40 w-full object-cover" />
-          </button>
+          </div>
         ))}
       </div>
-      {active && (
-        <div
-          onClick={() => setActive(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md cursor-zoom-out"
-        >
-          <img src={active} alt="" className="max-h-[85vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl" />
-        </div>
-      )}
+      <GlassDialog open={Boolean(active)} onOpenChange={(next) => !next && setActive(null)}>
+        <GlassDialogContent className="w-[min(92vw,960px)] !max-w-none !p-3">
+          <GlassDialogTitle className="sr-only">Image preview</GlassDialogTitle>
+          <GlassDialogDescription className="sr-only">Full-size generated image</GlassDialogDescription>
+          {active && (
+            <img src={active} alt="" className="max-h-[82vh] w-full rounded-2xl object-contain" />
+          )}
+        </GlassDialogContent>
+      </GlassDialog>
     </>
   );
 };

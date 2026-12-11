@@ -1,8 +1,15 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import type { ProductGridRow } from '@shared/types';
-import { ChevronDown, Image as ImageIcon } from 'lucide-react';
-import { Squircle } from '../Squircle';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { ArrowDown01Icon, ArrowUp01Icon, Image01Icon } from '@hugeicons/core-free-icons';
+import { GlassButton } from '../liquid-glass/glass-button';
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+} from '../liquid-glass/glass-dialog';
 
 interface ProductCardsProps {
   title?: string;
@@ -13,26 +20,26 @@ interface ProductCardsProps {
 export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) => {
   const [expanded, setExpanded] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
-  const needsFold = layout === 'list' ? products.length > 4 : products.length > 4;
+  const needsFold = products.length > 4;
 
   return (
     <>
-      <Squircle
-        radius={24}
-        className="glass-solid modeT group/card relative mt-1 w-full max-w-[512px]"
+      <div
+        className="group/card relative mt-1 w-full max-w-[512px] rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] backdrop-blur-xl"
         data-testid={layout === 'grid' ? 'product-grid-card' : 'product-list-card'}
       >
         {needsFold && (
-          <button
-            type="button"
-            onClick={() => setExpanded((e) => !e)}
-            className="press-scale hover-wash absolute top-3 right-3 z-10 inline-flex h-[32px] items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] opacity-0 group-hover/card:opacity-100 hover:text-[var(--text-primary)] transition-opacity cursor-pointer"
-          >
-            <ChevronDown
-              className={`h-3.5 w-3.5 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
-            />
-            <span>{expanded ? 'Less' : `${products.length}`}</span>
-          </button>
+          <div className="absolute top-3 right-3 z-10">
+            <GlassButton
+              type="button"
+              size="sm"
+              material="clear"
+              icon={<HugeiconsIcon icon={expanded ? ArrowUp01Icon : ArrowDown01Icon} />}
+              onClick={() => setExpanded((e) => !e)}
+            >
+              {expanded ? 'Less' : `${products.length}`}
+            </GlassButton>
+          </div>
         )}
 
         {layout === 'list' ? (
@@ -57,9 +64,17 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
                 className="dm40lg3 group min-h-[77px] rounded-[12px] transition-colors duration-150 hover:bg-[var(--hover-wash)]"
                 data-testid="product-list-row"
               >
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => row.photo && setLightboxUrl(row.photo)}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && row.photo) {
+                      e.preventDefault();
+                      setLightboxUrl(row.photo);
+                    }
+                  }}
+                  aria-label={`Preview ${row.name}`}
                   className="shrink-0 block h-[77px] w-[77px] rounded-[12px] overflow-hidden bg-[var(--cell-bg)] cursor-zoom-in"
                 >
                   {row.photo ? (
@@ -71,10 +86,10 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-[var(--text-secondary)]">
-                      <ImageIcon className="h-5 w-5" />
+                      <HugeiconsIcon icon={Image01Icon} className="size-5" />
                     </div>
                   )}
-                </button>
+                </div>
 
                 <div className="dm40lg5 flex-1">
                   <a
@@ -118,10 +133,18 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
                 className="btz027c group rounded-[12px] p-1 -m-1 transition-colors duration-150 hover:bg-[var(--hover-wash)]"
                 data-testid="product-grid-tile"
               >
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => row.photo && setLightboxUrl(row.photo)}
-                  className="btz0273 relative bg-[var(--cell-bg)]"
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && row.photo) {
+                      e.preventDefault();
+                      setLightboxUrl(row.photo);
+                    }
+                  }}
+                  aria-label={`Preview ${row.name}`}
+                  className="btz0273 relative bg-[var(--cell-bg)] cursor-zoom-in"
                 >
                   {row.photo ? (
                     <img
@@ -132,10 +155,10 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-[var(--text-secondary)]">
-                      <ImageIcon className="h-6 w-6" />
+                      <HugeiconsIcon icon={Image01Icon} className="size-6" />
                     </div>
                   )}
-                </button>
+                </div>
                 <a
                   href={row.href || '#'}
                   target={row.href ? '_blank' : undefined}
@@ -152,29 +175,17 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
             ))}
           </motion.div>
         )}
-      </Squircle>
+      </div>
 
-      <AnimatePresence>
-        {lightboxUrl && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setLightboxUrl(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md cursor-zoom-out"
-          >
-            <motion.img
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.24, ease: [0.2, 0.9, 0.3, 1.08] }}
-              src={lightboxUrl}
-              alt=""
-              className="max-h-[85vh] max-w-[90vw] rounded-2xl shadow-2xl object-contain"
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <GlassDialog open={Boolean(lightboxUrl)} onOpenChange={(next) => !next && setLightboxUrl(null)}>
+        <GlassDialogContent className="w-[min(92vw,960px)] !max-w-none !p-3">
+          <GlassDialogTitle className="sr-only">Product photo</GlassDialogTitle>
+          <GlassDialogDescription className="sr-only">Expanded product image preview</GlassDialogDescription>
+          {lightboxUrl && (
+            <img src={lightboxUrl} alt="" className="max-h-[82vh] w-full rounded-2xl object-contain" />
+          )}
+        </GlassDialogContent>
+      </GlassDialog>
     </>
   );
 };

@@ -6,21 +6,23 @@ import type {
   StructuredTablePresentation,
   TablePresentation,
 } from '@shared/types';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  ArrowUpDown,
-  Calendar as CalendarIcon,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Download,
-  FileSpreadsheet,
-  MapPin,
-  Maximize2,
-  Plane,
-  Users,
-} from 'lucide-react';
-import { Squircle } from '../Squircle';
+  Airplane01Icon,
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  ArrowUpDownIcon,
+  Calendar01Icon,
+  Copy01Icon,
+  Download01Icon,
+  File01Icon,
+  Location01Icon,
+  Maximize01Icon,
+  Tick01Icon,
+  UserGroupIcon,
+} from '@hugeicons/core-free-icons';
+import { GlassButton } from '../liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from '../liquid-glass/glass-button-group';
 import { HarkReaderOverlay } from './HarkReaderOverlay';
 
 export const FlightListCard: React.FC<{ title?: string; flights: FlightLeg[] }> = ({ title, flights }) => {
@@ -28,21 +30,25 @@ export const FlightListCard: React.FC<{ title?: string; flights: FlightLeg[] }> 
   const needsFold = flights.length > 3;
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[540px]" data-testid="flight-list-card">
-      {title && (
-        <div className="flex items-center justify-between px-4 pt-3.5 pb-1">
+    <div
+      className="mt-1.5 w-full max-w-[540px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] backdrop-blur-xl"
+      data-testid="flight-list-card"
+    >
+      {(title || needsFold) && (
+        <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-1">
           <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-            <Plane className="h-3.5 w-3.5" />
-            <span>{title}</span>
+            <HugeiconsIcon icon={Airplane01Icon} className="size-3.5" />
+            <span>{title || 'Flights'}</span>
           </div>
           {needsFold && (
-            <button
+            <GlassButton
               type="button"
+              size="sm"
+              material="clear"
               onClick={() => setExpanded((e) => !e)}
-              className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
             >
               {expanded ? 'Collapse' : `All ${flights.length}`}
-            </button>
+            </GlassButton>
           )}
         </div>
       )}
@@ -72,7 +78,7 @@ export const FlightListCard: React.FC<{ title?: string; flights: FlightLeg[] }> 
           </div>
         ))}
       </div>
-    </Squircle>
+    </div>
   );
 };
 
@@ -180,7 +186,6 @@ export const TableCard: React.FC<{
       style={{ gridTemplateColumns: compact ? colTemplate : `repeat(${Math.max(1, normalized.headers.length)}, minmax(120px, 1fr))` }}
       data-testid={compact ? 'table-grid' : 'table-grid-expanded'}
     >
-      {/* Header Row */}
       {normalized.headers.map((h, i) => (
         <div
           key={`th-${i}`}
@@ -189,22 +194,19 @@ export const TableCard: React.FC<{
           }`}
           data-column={i}
         >
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="clear"
             onClick={() => handleSort(i)}
-            className="group/th inline-flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            icon={<HugeiconsIcon icon={ArrowUpDownIcon} />}
+            iconPosition="end"
           >
-            <span>{h.label}</span>
-            <ArrowUpDown
-              className={`h-3 w-3 transition-opacity ${
-                sortCol === i ? 'opacity-90 text-[var(--text-primary)]' : 'opacity-0 group-hover/th:opacity-55'
-              }`}
-            />
-          </button>
+            {h.label}
+          </GlassButton>
         </div>
       ))}
 
-      {/* Borderless Hark Rows */}
       {sortedRows.map((row, ri) => (
         <React.Fragment key={`row-${ri}`}>
           {row.map((cell, ci) => (
@@ -241,14 +243,12 @@ export const TableCard: React.FC<{
 
   return (
     <>
-      <Squircle
-        radius={22}
-        className="glass-solid modeT group/card relative mt-1.5 w-full max-w-[512px]"
+      <div
+        className="group/card relative mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] backdrop-blur-xl"
         data-testid="table-card"
         data-shape="scroll"
       >
-        {/* Exact Hark 51px header bar */}
-        <div className="flex h-[51px] items-center justify-between border-b border-[var(--stroke-primary)] px-[16px]">
+        <div className="flex h-[51px] items-center justify-between gap-2 border-b border-[var(--stroke-primary)] px-4">
           <div className="flex min-w-0 items-baseline gap-2" data-testid="card-title-stack">
             <span className="truncate text-[14.5px] leading-[19px] font-medium tracking-[-0.014em] text-[var(--text-primary)]">
               {table.title || 'Comparison'}
@@ -257,31 +257,23 @@ export const TableCard: React.FC<{
               <span className="truncate text-[12px] text-[var(--text-secondary)]">{table.subtitle}</span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <GlassButtonGroup size="sm" material="clear" aria-label="Table actions">
             {needsFold && (
-              <button
-                type="button"
-                onClick={() => setExpanded((e) => !e)}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--hover-wash)] transition-colors duration-150"
-              >
-                {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              <GlassButtonGroupItem onClick={() => setExpanded((e) => !e)}>
+                <HugeiconsIcon icon={expanded ? ArrowUp01Icon : ArrowDown01Icon} />
                 <span>{expanded ? 'Less' : `${sortedRows.length} rows`}</span>
-              </button>
+              </GlassButtonGroupItem>
             )}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.92 }}
+            <GlassButtonGroupItem
               onClick={() => setReaderOpen(true)}
               aria-label="Expand table"
               data-testid="table-expand-btn"
-              className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] opacity-70 group-hover/card:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-all duration-150 cursor-pointer"
             >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </motion.button>
-          </div>
+              <HugeiconsIcon icon={Maximize01Icon} />
+            </GlassButtonGroupItem>
+          </GlassButtonGroup>
         </div>
 
-        {/* Clip + Horizontal 72px Feathered Scroll Container */}
         <motion.div
           data-testid="table-clip"
           animate={{ maxHeight: isFolded ? 276 : 2200 }}
@@ -300,7 +292,7 @@ export const TableCard: React.FC<{
             ref={scrollRef}
             onScroll={updateEdgeFade}
             data-testid="table-scroll"
-            className={`hark-scroll hark-table-scroll overflow-x-auto px-[16px] ${
+            className={`hark-scroll hark-table-scroll overflow-x-auto px-4 ${
               hasOrnament ? 'pb-[36px]' : 'pb-[18px]'
             }`}
             style={
@@ -322,9 +314,8 @@ export const TableCard: React.FC<{
             />
           )}
         </motion.div>
-      </Squircle>
+      </div>
 
-      {/* Hark Full-Viewport Table Reader Overlay */}
       <HarkReaderOverlay
         open={readerOpen}
         onClose={() => setReaderOpen(false)}
@@ -333,34 +324,16 @@ export const TableCard: React.FC<{
         maxWidthClass="max-w-[960px]"
         testId="table-reader"
         actions={
-          <>
-            <button
-              type="button"
-              onClick={() => handleCopy('md')}
-              aria-label="Copy Markdown"
-              className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
-            >
-              {copiedFormat === 'md' ? (
-                <Check className="h-3.5 w-3.5 text-[var(--system-green)]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
+          <GlassButtonGroup size="lg" material="clear" aria-label="Export table">
+            <GlassButtonGroupItem onClick={() => handleCopy('md')} aria-label="Copy Markdown">
+              <HugeiconsIcon icon={copiedFormat === 'md' ? Tick01Icon : Copy01Icon} />
               <span>{copiedFormat === 'md' ? 'Copied' : 'Markdown'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCopy('csv')}
-              aria-label="Copy CSV"
-              className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
-            >
-              {copiedFormat === 'csv' ? (
-                <Check className="h-3.5 w-3.5 text-[var(--system-green)]" />
-              ) : (
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-              )}
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem onClick={() => handleCopy('csv')} aria-label="Copy CSV">
+              <HugeiconsIcon icon={copiedFormat === 'csv' ? Tick01Icon : File01Icon} />
               <span>{copiedFormat === 'csv' ? 'Copied' : 'CSV'}</span>
-            </button>
-          </>
+            </GlassButtonGroupItem>
+          </GlassButtonGroup>
         }
       >
         <div className="lark-scroll overflow-auto px-7 py-6">
@@ -407,27 +380,30 @@ export const CalendarCard: React.FC<{ event: CalendarEventData }> = ({ event }) 
   };
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[440px] p-4" data-testid="calendar-card">
+    <div
+      className="mt-1.5 w-full max-w-[440px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      data-testid="calendar-card"
+    >
       <div className="flex items-start gap-3.5">
-        <div className="flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-[12px] bg-[var(--fill-tertiary)] border border-[var(--stroke-primary)]">
+        <div className="flex size-12 shrink-0 flex-col items-center justify-center rounded-[12px] bg-[var(--fill-tertiary)] border border-[var(--stroke-primary)]">
           <span className="text-[10px] font-semibold tracking-wider text-rose-400">{month}</span>
           <span className="text-[18px] font-semibold leading-none text-[var(--text-primary)] tabular-nums">{day}</span>
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{event.title}</div>
           <div className="mt-1 flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)]">
-            <CalendarIcon className="h-3.5 w-3.5" />
+            <HugeiconsIcon icon={Calendar01Icon} className="size-3.5" />
             <span>{start.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} · {timeRange}</span>
           </div>
           {event.location && (
             <div className="mt-1 flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)]">
-              <MapPin className="h-3.5 w-3.5 shrink-0" />
+              <HugeiconsIcon icon={Location01Icon} className="size-3.5 shrink-0" />
               <span className="truncate">{event.location}</span>
             </div>
           )}
           {event.attendees && event.attendees.length > 0 && (
             <div className="mt-1 flex items-center gap-1.5 text-[12px] text-[var(--text-tertiary)]">
-              <Users className="h-3.5 w-3.5 shrink-0" />
+              <HugeiconsIcon icon={UserGroupIcon} className="size-3.5 shrink-0" />
               <span className="truncate">{event.attendees.join(', ')}</span>
             </div>
           )}
@@ -435,16 +411,18 @@ export const CalendarCard: React.FC<{ event: CalendarEventData }> = ({ event }) 
       </div>
 
       <div className="mt-3.5 flex justify-end border-t border-[var(--stroke-secondary)] pt-2.5">
-        <button
+        <GlassButton
           type="button"
+          size="sm"
+          material="tinted"
+          className="bg-[#3291FF] text-white"
+          icon={<HugeiconsIcon icon={Download01Icon} />}
           onClick={downloadIcs}
-          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer"
         >
-          <Download className="h-3.5 w-3.5" />
-          <span>Add to Calendar (.ics)</span>
-        </button>
+          Add to Calendar (.ics)
+        </GlassButton>
       </div>
-    </Squircle>
+    </div>
   );
 };
 
@@ -465,41 +443,31 @@ export const CodeCard: React.FC<{ title?: string; language?: string; source: str
 
   return (
     <>
-      <Squircle radius={22} className="glass-solid modeT group/card mt-1.5 w-full max-w-[512px]" data-testid="code-card">
-        <div className="flex h-[51px] items-center justify-between border-b border-[var(--stroke-secondary)] px-4">
+      <div
+        className="group/card mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] backdrop-blur-xl"
+        data-testid="code-card"
+      >
+        <div className="flex h-[51px] items-center justify-between gap-2 border-b border-[var(--stroke-secondary)] px-4">
           <div className="flex items-center gap-2 min-w-0">
             <span className="rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[11px] font-mono font-medium uppercase text-[var(--text-secondary)]">
               {language}
             </span>
             {title && <span className="truncate text-[13.5px] font-medium tracking-[-0.012em] text-[var(--text-primary)]">{title}</span>}
           </div>
-          <div className="flex items-center gap-1.5">
+          <GlassButtonGroup size="sm" material="clear" aria-label="Code actions">
             {source.split('\n').length > 14 && (
-              <button
-                type="button"
-                onClick={() => setExpanded((e) => !e)}
-                className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--hover-wash)]"
-              >
+              <GlassButtonGroupItem onClick={() => setExpanded((e) => !e)}>
                 {expanded ? 'Collapse' : 'Inline'}
-              </button>
+              </GlassButtonGroupItem>
             )}
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-            >
-              {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            <GlassButtonGroupItem onClick={handleCopy}>
+              <HugeiconsIcon icon={copied ? Tick01Icon : Copy01Icon} />
               <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setReaderOpen(true)}
-              aria-label="Expand code"
-              className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] opacity-70 group-hover/card:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem onClick={() => setReaderOpen(true)} aria-label="Expand code">
+              <HugeiconsIcon icon={Maximize01Icon} />
+            </GlassButtonGroupItem>
+          </GlassButtonGroup>
         </div>
         <div className="relative">
           <pre
@@ -511,7 +479,7 @@ export const CodeCard: React.FC<{ title?: string; language?: string; source: str
             <code>{source}</code>
           </pre>
         </div>
-      </Squircle>
+      </div>
 
       <HarkReaderOverlay
         open={readerOpen}
@@ -520,14 +488,15 @@ export const CodeCard: React.FC<{ title?: string; language?: string; source: str
         maxWidthClass="max-w-[860px]"
         testId="code-reader"
         actions={
-          <button
+          <GlassButton
             type="button"
+            size="lg"
+            material="clear"
+            icon={<HugeiconsIcon icon={copied ? Tick01Icon : Copy01Icon} />}
             onClick={handleCopy}
-            className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-[var(--system-green)]" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
+            {copied ? 'Copied' : 'Copy'}
+          </GlassButton>
         }
       >
         <pre
