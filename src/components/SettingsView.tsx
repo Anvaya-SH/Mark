@@ -5,6 +5,7 @@ import type {
   ComputerUseMode,
   ComputerUseStatus,
   ConnectorItem,
+  ConversationSummaryItem,
   DailyMemoryExtractResult,
   HandoffBatchResult,
   HandoffRunEntry,
@@ -21,13 +22,11 @@ import type {
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Activity01Icon,
-  ArrowLeft01Icon,
   ArrowRight01Icon,
   ArrowUpRight01Icon,
   Brain01Icon,
   Calendar01Icon,
   Camera01Icon,
-  Cancel01Icon,
   ColorsIcon,
   ComputerTerminal01Icon,
   CpuIcon,
@@ -50,7 +49,9 @@ import {
   UserIcon,
   ZapIcon,
 } from '@hugeicons/core-free-icons';
+import { HarkBackIcon, HarkCloseIcon } from './HarkIcons';
 import { api } from '../lib/api';
+import { setPerfTier, usePerf } from '../lib/perf';
 import { HostControlConfirmModal } from './ComputerUseModal';
 import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordionTrigger } from './liquid-glass/glass-accordion';
 import { GlassActionButton } from './liquid-glass/glass-action-button';
@@ -205,6 +206,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateMemory,
   onDeleteMemory,
 }) => {
+  const perfProfile = usePerf();
   const [accountQuery, setAccountQuery] = useState('');
   const [connectorsTab, setConnectorsTab] = useState<'connected' | 'suggested'>(
     connectors.some((c) => c.connected) ? 'connected' : 'suggested'
@@ -234,6 +236,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [extractingMemories, setExtractingMemories] = useState(false);
   const [dailyExtractResult, setDailyExtractResult] = useState<DailyMemoryExtractResult | null>(null);
   const [memoryError, setMemoryError] = useState('');
+  const [sessions, setSessions] = useState<ConversationSummaryItem[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [profileLines, setProfileLines] = useState<string[]>([]);
+  const [consolidating, setConsolidating] = useState(false);
+  const [recallQuery, setRecallQuery] = useState('');
+  const [recallLoading, setRecallLoading] = useState(false);
+  const [recallResults, setRecallResults] = useState<
+    Array<{
+      conversationId: string;
+      title: string;
+      precis: string;
+      bullets?: string[];
+      updatedAt: string;
+      matchedMessages: Array<{ id: string; role: string; content: string; createdAt: string }>;
+    }>
+  >([]);
 
   // Controlled local states for Profile / Soul / API Keys / Security fields
   const [profileName, setProfileName] = useState(preferences.name);
@@ -293,6 +311,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setCdpUrlInput(preferences.connectedBrowserCdpUrl);
     }
   }, [preferences]);
+
+  useEffect(() => {
+    if (section !== 'memory') return;
+    let active = true;
+    setSessionsLoading(true);
+    api
+      .listConversations()
+      .then((res) => {
+        if (active) setSessions(res.conversations || []);
+      })
+      .catch(() => {
+        if (active) setSessions([]);
+      })
+      .finally(() => {
+        if (active) setSessionsLoading(false);
+      });
+    api
+      .getMemoryProfile()
+      .then((res) => {
+        if (active) setProfileLines(res.lines || []);
+      })
+      .catch(() => {
+        if (active) setProfileLines([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [section]);
+
+  const runRecall = useCallback(async () => {
+    const q = recallQuery.trim();
+    if (!q) {
+      setRecallResults([]);
+      return;
+    }
+    setRecallLoading(true);
+    try {
+      const res = await api.recallSessions({ query: q, limit: 4 });
+      setRecallResults(res.sessions || []);
+    } catch {
+      setRecallResults([]);
+    } finally {
+      setRecallLoading(false);
+    }
+  }, [recallQuery]);
 
   useEffect(() => {
     if (section !== 'api-keys') return;
@@ -434,7 +497,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               size="md"
               material="clear"
-              icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
+              icon={<HarkBackIcon size={16} />}
+              iconPosition="start"
               onClick={() => onNavigate('hub')}
             >
               Settings
@@ -445,7 +509,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               material="clear"
               className="w-10 !px-0"
               aria-label="Close Plans"
-              icon={<HugeiconsIcon icon={Cancel01Icon} />}
+              icon={<HarkCloseIcon size={15} />}
               onClick={onClose}
             />
           </div>
@@ -458,7 +522,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </h1>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 flex flex-col justify-between backdrop-blur-xl">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] glass-panel p-6 flex flex-col justify-between">
               <div>
                 <div className="text-[22px] font-medium text-[var(--text-primary)]">lark pro</div>
                 <div className="mt-2 text-[28px] font-semibold tabular-nums text-[var(--text-primary)]">
@@ -482,7 +546,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </GlassButton>
             </div>
 
-            <div className="rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 flex flex-col justify-between backdrop-blur-xl">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] glass-panel p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[22px] font-medium text-[var(--text-primary)]">lark pro²</span>
@@ -509,7 +573,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </GlassButton>
             </div>
 
-            <div className="rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 flex flex-col justify-between backdrop-blur-xl">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] glass-panel p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[22px] font-medium text-[var(--text-primary)]">lark pro³</span>
@@ -571,7 +635,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 size="md"
                 material="clear"
-                icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
+                icon={<HarkBackIcon size={16} />}
+                iconPosition="start"
                 onClick={() => onNavigate('hub')}
               >
                 Settings
@@ -587,7 +652,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="w-10 !px-0"
             onClick={onClose}
             aria-label="Back to Chat"
-            icon={<HugeiconsIcon icon={Cancel01Icon} />}
+            icon={<HarkCloseIcon size={15} />}
           />
         </div>
 
@@ -624,7 +689,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </GlassCard>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
               <SettingsRow
                 icon={<HugeiconsIcon icon={UserIcon} className="size-4" />}
                 title="Profile & Identity"
@@ -657,7 +722,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
               <SettingsRow
                 icon={<HugeiconsIcon icon={SparklesIcon} className="size-4" />}
                 title="Lark Soul & Personality"
@@ -703,7 +768,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {section === 'theme' && (
           <div className="space-y-4">
             <h2 className="px-1 text-[20px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">Theme</h2>
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
               {(
                 [
                   { id: 'auto', label: 'Auto' },
@@ -732,6 +797,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="text-[14.5px] font-normal text-[var(--text-primary)]">{opt.label}</span>
                     <Checkbox
                       checked={selected}
+                      label=""
                       shape="circle"
                       size="sm"
                       color="#3291FF"
@@ -742,7 +808,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               })}
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
               <div className="flex items-center justify-between gap-2" data-testid="grain-toggle-btn">
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Backdrop &amp; Granular Finish</div>
@@ -750,6 +816,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <Switch
                   checked={preferences.grainOverlay ?? true}
+                  label=""
                   onChange={(next) => onUpdatePreferences({ grainOverlay: next })}
                   size="md"
                   color="#3291FF"
@@ -787,7 +854,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[13px] font-medium text-[var(--text-primary)]">{wp.label}</span>
-                        {selected && <GlassBadge dotColor="#3291FF">Active</GlassBadge>}
+                        {selected && (
+                          <span className="shrink-0 rounded-full bg-[#3291FF]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#3291FF]">
+                            Active
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">{wp.desc}</div>
                     </div>
@@ -796,7 +867,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
+            <div
+              className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3"
+              data-testid="performance-tier"
+            >
+              <div>
+                <div className="text-[14px] font-medium text-[var(--text-primary)]">Performance</div>
+                <div className="text-[12px] text-[var(--text-secondary)]">
+                  {perfProfile.preference === 'auto'
+                    ? `Auto — detected ${perfProfile.tier} on this device`
+                    : `Manual — ${perfProfile.tier} fidelity`}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto', desc: 'Match this device' },
+                    { id: 'high', label: 'High fidelity', desc: 'Full blur + sky' },
+                    { id: 'balanced', label: 'Balanced', desc: 'Lighter effects' },
+                    { id: 'low', label: 'Low power', desc: 'Smoothest, solid glass' },
+                  ] as const
+                ).map((opt) => {
+                  const selected = perfProfile.preference === opt.id;
+                  return (
+                    <div
+                      key={opt.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setPerfTier(opt.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setPerfTier(opt.id);
+                        }
+                      }}
+                      data-testid={`perf-tier-${opt.id}`}
+                      className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-[#3291FF]/60 bg-[var(--fill-tertiary)]'
+                          : 'border-[var(--stroke-secondary)] hover:bg-[var(--hover-wash)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-medium text-[var(--text-primary)]">{opt.label}</span>
+                        {selected && (
+                          <span className="shrink-0 rounded-full bg-[#3291FF]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#3291FF]">
+                            On
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">{opt.desc}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Atmospheric Sky Time Preview</div>
@@ -890,7 +1017,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </GlassButton>
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4">
               <div className="mb-3 text-[13px] font-semibold text-[var(--text-primary)]">Recent Activity</div>
               <div className="space-y-2.5">
                 {wallet.transactions.map((tx) => (
@@ -911,7 +1038,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {/* Vault Secrets & Saved Cards */}
             <div
-              className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl"
+              className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3"
               data-testid="wallet-vault-section"
             >
               <div className="flex items-center justify-between gap-2">
@@ -1139,7 +1266,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 );
                 if (filteredConnected.length === 0) {
                   return (
-                    <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 text-center space-y-2.5 backdrop-blur-xl">
+                    <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-6 text-center space-y-2.5">
                       <div className="text-[14px] font-medium text-[var(--text-primary)]">
                         {connectedList.length === 0 ? 'No connected accounts yet' : 'No matching connected accounts'}
                       </div>
@@ -1159,7 +1286,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   );
                 }
                 return (
-                  <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
+                  <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
                     {filteredConnected.map((c) => (
                       <div
                         key={c.id}
@@ -1195,7 +1322,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 );
               })()
             ) : (
-              <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
+              <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
                 {suggestedList.length === 0 ? (
                   <div className="p-6 text-center text-[13px] text-[var(--text-secondary)]">
                     No suggested connectors match your search.
@@ -1240,7 +1367,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* SCHEDULED TASKS */}
         {section === 'scheduled-tasks' && (
           <div className="space-y-4">
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
               <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">New Scheduled Automation</div>
               <GlassInput
                 size="md"
@@ -1304,7 +1431,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {scheduledTasks.map((t) => (
                 <div
                   key={t.id}
-                  className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+                  className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -1363,7 +1490,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* MEMORY */}
         {section === 'memory' && (
           <div className="space-y-4">
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Daily Memory Extraction</div>
@@ -1436,7 +1563,145 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[14px] font-medium text-[var(--text-primary)]">User Profile</div>
+                  <div className="text-[12px] text-[var(--text-secondary)]">
+                    The compact dossier Lark carries into every chat
+                  </div>
+                </div>
+                <GlassActionButton
+                  size="md"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white"
+                  pendingLabel="Consolidating"
+                  successLabel="Consolidated"
+                  resetAfter={1400}
+                  disabled={consolidating}
+                  onAction={async () => {
+                    setConsolidating(true);
+                    try {
+                      const res = await api.consolidateMemory();
+                      const refreshed = await api.getMemoryProfile();
+                      setProfileLines(refreshed.lines || []);
+                      flashSaved(`Merged ${res.mergedCount} · decayed ${res.decayedCount}`);
+                    } catch (err) {
+                      setMemoryError(err instanceof Error ? err.message : 'Consolidation failed');
+                    } finally {
+                      setConsolidating(false);
+                    }
+                  }}
+                  icon={<HugeiconsIcon icon={Brain01Icon} />}
+                >
+                  Consolidate
+                </GlassActionButton>
+              </div>
+              {profileLines.length > 0 ? (
+                <ul className="space-y-1">
+                  {profileLines.map((line, i) => {
+                    const clean = line.replace(/^-\s*/, '');
+                    const match = clean.match(/^\*\*(.+?):\*\*\s*([\s\S]*)$/);
+                    return (
+                      <li key={i} className="text-[13px] leading-snug">
+                        {match ? (
+                          <>
+                            <span className="font-medium text-[var(--text-primary)]">{match[1]}:</span>{' '}
+                            <span className="text-[var(--text-secondary)]">{match[2]}</span>
+                          </>
+                        ) : (
+                          <span className="text-[var(--text-primary)]">{clean.replace(/\*\*/g, '')}</span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="text-[12px] text-[var(--text-secondary)]">
+                  Nothing yet — Lark builds this from your chats automatically.
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
+              <div>
+                <div className="text-[14px] font-medium text-[var(--text-primary)]">Chat Précis &amp; Recall</div>
+                <div className="text-[12px] text-[var(--text-secondary)]">
+                  A small bulleted précis of every chat, plus keyword search across older sessions
+                </div>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await runRecall();
+                }}
+                className="flex items-center gap-2"
+              >
+                <GlassInput
+                  size="md"
+                  className="flex-1"
+                  value={recallQuery}
+                  onValueChange={setRecallQuery}
+                  placeholder="Search past chats… e.g. 'things to buy' or 'headphones'"
+                  aria-label="Search past chats"
+                />
+                <GlassButton
+                  type="submit"
+                  size="md"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white shrink-0"
+                  disabled={recallLoading || !recallQuery.trim()}
+                >
+                  {recallLoading ? 'Searching…' : 'Recall'}
+                </GlassButton>
+              </form>
+
+              <div className="space-y-2">
+                {(recallResults.length > 0 ? recallResults : sessions.slice(0, 6)).map((session) => {
+                  const convId = 'conversationId' in session ? session.conversationId : session.id;
+                  const bullets = 'bullets' in session && session.bullets ? session.bullets : [];
+                  const matched = 'matchedMessages' in session ? session.matchedMessages : [];
+                  return (
+                    <div
+                      key={convId}
+                      className="rounded-2xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                          {session.title || 'Chat'}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">
+                          {String(session.updatedAt).slice(0, 10)}
+                        </span>
+                      </div>
+                      {bullets.length > 0 ? (
+                        <ul className="list-disc space-y-0.5 pl-4 text-[12.5px] text-[var(--text-secondary)]">
+                          {bullets.slice(0, 4).map((b, i) => (
+                            <li key={i}>{b}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-[12.5px] text-[var(--text-secondary)]">{session.precis}</p>
+                      )}
+                      {matched.slice(0, 4).map((m) => (
+                        <div key={m.id} className="flex items-start gap-2 text-[12px]">
+                          <span className="mt-0.5 shrink-0 rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-secondary)]">
+                            {m.role}
+                          </span>
+                          <span className="text-[var(--text-primary)]">{m.content.slice(0, 260)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+                {!sessionsLoading && sessions.length === 0 && recallResults.length === 0 && (
+                  <p className="text-[12px] text-[var(--text-secondary)]">No saved chats yet.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4">
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1467,7 +1732,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </form>
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
               {displayedMemories.map((m) => (
                 <div key={m.id} className="flex items-start justify-between gap-3 px-4 py-3.5">
                   <div>
@@ -1475,6 +1740,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <span className="rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[10.5px] uppercase font-medium text-[var(--text-secondary)]">
                         {m.scope}
                       </span>
+                      {m.kind && (
+                        <span className="rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[10.5px] uppercase font-medium text-[var(--accent-primary,#3291FF)]">
+                          {m.kind}
+                        </span>
+                      )}
                       {(m.sourceType || m.source) && (
                         <span className="rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
                           {m.sourceType || m.source}
@@ -1496,6 +1766,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         Approve
                       </GlassButton>
                     )}
+                    <GlassButton
+                      type="button"
+                      size="sm"
+                      material="clear"
+                      className={`w-8 !px-0 ${m.pinned ? 'text-[#3291FF]' : ''}`}
+                      aria-label={m.pinned ? 'Unpin memory' : 'Pin memory'}
+                      title={m.pinned ? 'Unpin (stop always including)' : 'Pin to always include'}
+                      onClick={() => onUpdateMemory(m.id, { pinned: !m.pinned })}
+                      icon={<HugeiconsIcon icon={Brain01Icon} />}
+                    />
                     <GlassButton
                       type="button"
                       size="sm"
@@ -1525,7 +1805,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               });
               flashSaved('Profile updated');
             }}
-            className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl"
+            className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4"
           >
             <div>
               <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">Display Name</label>
@@ -1570,7 +1850,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               await onUpdatePreferences({ soulPrompt: soulText });
               flashSaved('Soul updated');
             }}
-            className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-3 backdrop-blur-xl"
+            className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-3"
           >
             <div className="text-[14px] font-medium text-[var(--text-primary)]">Lark Soul &amp; Instructions</div>
             <p className="text-[12.5px] text-[var(--text-secondary)]">
@@ -1592,7 +1872,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* API KEYS & MODELS */}
         {section === 'api-keys' && (
-          <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl">
+          <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4">
             <div
               className="rounded-2xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3.5 space-y-2"
               data-testid="lark-engine-card"
@@ -1891,7 +2171,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* DATA & EXPORT */}
         {section === 'data' && (
-          <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl">
+          <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4">
             <div className="text-[14px] font-medium text-[var(--text-primary)]">Personal Data Archive</div>
             <p className="text-[13px] text-[var(--text-secondary)]">
               Export every thread, generated card, Page, Home widget, scheduled task, and accepted memory in structured JSON.
@@ -1924,13 +2204,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <GlassAccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Execution Target Mode</span>
-                    <GlassBadge dotColor="#3291FF">
+                    <span className="shrink-0 rounded-full bg-[#3291FF]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#3291FF]">
                       {preferences.computerUseMode === 'browser-cdp'
                         ? 'CDP'
                         : preferences.computerUseMode === 'host'
                           ? 'Host'
                           : 'VM'}
-                    </GlassBadge>
+                    </span>
                   </div>
                 </GlassAccordionTrigger>
                 <GlassAccordionContent>
@@ -1984,9 +2264,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <GlassAccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Docker Micro-VM</span>
-                    <GlassBadge dotColor={computerUseStatus?.microvm?.running ? '#10b981' : '#94a3b8'}>
+                    <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${computerUseStatus?.microvm?.running ? 'bg-emerald-500/20 text-emerald-400' : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'}`}>
                       {computerUseStatus?.microvm?.running ? 'Live' : 'Idle'}
-                    </GlassBadge>
+                    </span>
                   </div>
                 </GlassAccordionTrigger>
                 <GlassAccordionContent>
@@ -2116,13 +2396,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <GlassAccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Interconnected Agent Browser (CDP)</span>
-                    <GlassBadge dotColor={computerUseStatus?.browser?.connected || computerUseStatus?.zenBridge?.connected ? '#10b981' : '#94a3b8'}>
+                    <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${computerUseStatus?.browser?.connected || computerUseStatus?.zenBridge?.connected ? 'bg-emerald-500/20 text-emerald-400' : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'}`}>
                       {computerUseStatus?.zenBridge?.connected
                         ? 'Linked'
                         : computerUseStatus?.browser?.connected
                           ? 'Active'
                           : 'Ready'}
-                    </GlassBadge>
+                    </span>
                   </div>
                 </GlassAccordionTrigger>
                 <GlassAccordionContent>
@@ -2200,9 +2480,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <GlassAccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Host Desktop Control &amp; Audit Log</span>
-                    <GlassBadge dotColor={preferences.hostControlAllowed ? '#f59e0b' : '#94a3b8'}>
+                    <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${preferences.hostControlAllowed ? 'bg-amber-500/20 text-amber-400' : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'}`}>
                       {preferences.hostControlAllowed ? 'Active' : 'Safe'}
-                    </GlassBadge>
+                    </span>
                   </div>
                 </GlassAccordionTrigger>
                 <GlassAccordionContent>
@@ -2214,6 +2494,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <div data-testid="host-control-toggle">
                         <Switch
                           checked={Boolean(preferences.hostControlAllowed)}
+                          label=""
                           size="md"
                           color="#f59e0b"
                           onChange={async (next) => {
@@ -2411,7 +2692,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               await onUpdatePreferences({ projectLockPin: pinInput });
               flashSaved('PIN updated');
             }}
-            className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl"
+            className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4"
           >
             <div>
               <div className="text-[14px] font-medium text-[var(--text-primary)]">Project Lock PIN</div>
