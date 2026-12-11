@@ -1,26 +1,36 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import type { AttachmentItem, ChatMessage, FsDirEntry, ProjectItem } from '@shared/types';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  ArrowLeft,
-  ArrowUp,
-  ChevronRight,
-  ExternalLink,
-  Folder,
-  FolderOpen,
-  FolderPlus,
-  Lock,
-  MessageSquare,
-  PanelRightClose,
-  PanelRightOpen,
-  RefreshCw,
-  Share2,
-  Unlock,
-  X,
-} from 'lucide-react';
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  ArrowUpRight01Icon,
+  Folder01Icon,
+  FolderAddIcon,
+  FolderOpenIcon,
+  LockIcon,
+  Message01Icon,
+  RefreshIcon,
+  Share08Icon,
+  SidebarRight01Icon,
+  SquareUnlock02Icon,
+} from '@hugeicons/core-free-icons';
+import type { AttachmentItem, ChatMessage, FsDirEntry, ProjectItem } from '@shared/types';
 import { api } from '../lib/api';
+import { runWithSweep } from '../lib/sweep';
 import { ChatView, type LiveRunState } from './ChatView';
-import { Squircle } from './Squircle';
+import { GlassActionButton } from './liquid-glass/glass-action-button';
+import { GlassBadge } from './liquid-glass/glass-badge';
+import { GlassButton } from './liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
+import {
+  GlassDialog,
+  GlassDialogClose,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogFooter,
+  GlassDialogTitle,
+} from './liquid-glass/glass-dialog';
+import { GlassInput } from './liquid-glass/glass-input';
 
 const PROJECT_STARTERS = [
   'Prep me for my day',
@@ -88,7 +98,6 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onConnectConnector,
 }) => {
   const [starterIdx, setStarterIdx] = useState(0);
-  const [spinCount, setSpinCount] = useState(0);
   const [newInput, setNewInput] = useState('');
   const [creating, setCreating] = useState(false);
   const [showPageSplit, setShowPageSplit] = useState(true);
@@ -96,7 +105,6 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [pinEntry, setPinEntry] = useState('');
   const [pinError, setPinError] = useState('');
 
-  // Project Storage Directory Selector state
   const [selectedRootPath, setSelectedRootPath] = useState<string>(DEFAULT_ROOT_PATH);
   const [dirModalOpen, setDirModalOpen] = useState(false);
   const [dirCurrentPath, setDirCurrentPath] = useState<string>(DEFAULT_ROOT_PATH);
@@ -184,8 +192,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     return items;
   }, [dirCurrentPath]);
 
-  const handleStartProject = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const handleStartProject = async () => {
     const prompt = newInput.trim() || PROJECT_STARTERS[starterIdx];
     if (!prompt || creating) return;
     setCreating(true);
@@ -198,179 +205,131 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   };
 
   const cycleStarter = () => {
-    setSpinCount((c) => c + 1);
     setStarterIdx((i) => (i + 1) % PROJECT_STARTERS.length);
   };
 
-  const activeStarterWords = PROJECT_STARTERS[starterIdx].split(' ');
-
   return (
     <div
-      className="relative flex h-full pt-[96px] pl-[16px] transition-all duration-300"
+      className="relative flex h-dvh pt-[92px] pl-4 transition-all duration-300"
       data-testid="projects-workspace"
     >
-      {/* Clean Large Typographic Left Projects Column (width 256px, height 58px per row, font 20px, px-6 py-4 matching hark.com) */}
-      <aside
-        style={{ textShadow: 'var(--text-backdrop-shadow)' }}
-        className="lark-scroll w-[256px] shrink-0 overflow-y-auto pb-6 hidden sm:flex flex-col gap-1 pr-2"
-      >
-        <motion.button
+      {/* Left Projects Navigation Rail (plain sidebar container with Liquid Glass buttons >= 8px apart) */}
+      <aside className="lark-scroll w-[256px] shrink-0 overflow-y-auto pb-6 hidden sm:flex flex-col gap-2 pr-2">
+        <GlassButton
           type="button"
-          onClick={() => onSelectProject(null)}
-          data-testid="new-project-nav-btn"
-          initial={{ opacity: 0, x: -6 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1], delay: 0.04 }}
-          style={{ transition: 'background .18s ease, color .18s ease' }}
-          className={`flex h-[54px] w-full items-center rounded-[16px] px-[20px] py-[14px] text-left text-[20px] leading-[26px] font-medium cursor-pointer ${
-            !activeProjectId
-              ? 'glass-thin border border-[var(--stroke-primary)] text-[var(--text-primary)]'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--thin-bg)] hover:text-[var(--text-primary)]'
+          size="lg"
+          material={!activeProjectId ? 'tinted' : 'clear'}
+          className={`w-full justify-start ${
+            !activeProjectId ? 'bg-[#3291FF] text-white' : ''
           }`}
+          onClick={() => runWithSweep(() => onSelectProject(null))}
+          data-testid="new-project-nav-btn"
         >
           New project
-        </motion.button>
+        </GlassButton>
 
-        <div className="flex flex-col gap-1">
-          {projects.map((p, idx) => {
-            const active = p.id === activeProjectId;
-            return (
-              <motion.button
-                key={p.id}
-                type="button"
-                onClick={() => onSelectProject(p.id)}
-                data-testid={`project-nav-${p.id}`}
-                initial={{ opacity: 0, x: -6 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1], delay: 0.05 + idx * 0.03 }}
-                style={{ transition: 'background .18s ease, color .18s ease' }}
-                className={`flex h-[54px] w-full items-center justify-between gap-2 rounded-[16px] px-[20px] py-[14px] text-left text-[20px] leading-[26px] font-medium cursor-pointer ${
-                  active
-                    ? 'glass-thin border border-[var(--stroke-primary)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-primary)] opacity-90 hover:bg-[var(--thin-bg)] hover:opacity-100'
-                }`}
-              >
-                <span className="truncate">{p.title}</span>
-                {p.locked && <Lock className="h-4 w-4 shrink-0 opacity-80" />}
-              </motion.button>
-            );
-          })}
-        </div>
+        {projects.map((p) => {
+          const active = p.id === activeProjectId;
+          return (
+            <GlassButton
+              key={p.id}
+              type="button"
+              size="lg"
+              material={active ? 'tinted' : 'clear'}
+              className={`w-full justify-between ${
+                active ? 'bg-[#3291FF] text-white' : ''
+              }`}
+              icon={p.locked ? <HugeiconsIcon icon={LockIcon} /> : undefined}
+              iconPosition="end"
+              onClick={() => runWithSweep(() => onSelectProject(p.id))}
+              data-testid={`project-nav-${p.id}`}
+            >
+              <span className="truncate">{p.title}</span>
+            </GlassButton>
+          );
+        })}
       </aside>
 
       {/* Main Stage */}
-      <div className="relative flex-1 flex flex-col min-w-0">
+      <div className="relative flex-1 flex flex-col min-w-0 min-h-0">
         {!activeProject ? (
-          /* Minimalist New Project Canvas: 50px cycle + 454x48 capsule + 32px white send arrow */
-          <div className="relative flex flex-1 flex-col items-center justify-end pb-[32px] px-4 sm:pr-[256px]" data-testid="projects-empty">
-            {/* Mobile quick pills only on narrow viewports */}
+          <div className="relative flex flex-1 flex-col items-center justify-end pb-8 px-4 sm:pr-[256px]" data-testid="projects-empty">
+            {/* Mobile quick nav */}
             <div className="mb-auto pt-12 flex flex-wrap justify-center gap-2 sm:hidden">
               {projects.map((p) => (
-                <button
+                <GlassButton
                   key={p.id}
                   type="button"
+                  size="sm"
+                  material="clear"
                   onClick={() => onSelectProject(p.id)}
-                  className="glass-regular rounded-full px-3 py-1 text-[13px] text-[var(--text-primary)]"
                 >
                   {p.title}
-                </button>
+                </GlassButton>
               ))}
             </div>
 
-            <div className="flex w-full max-w-[512px] flex-col items-center gap-2.5">
+            <div className="flex w-full max-w-[540px] flex-col items-center gap-3">
               <form
-                onSubmit={handleStartProject}
-                className="flex w-full items-center justify-center gap-[8px]"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleStartProject();
+                }}
+                className="flex w-full items-center gap-2"
               >
-                <button
+                <GlassButton
                   type="button"
+                  size="lg"
+                  material="clear"
+                  className="w-12 !px-0 shrink-0"
                   onClick={cycleStarter}
-                  title="Cycle starter prompt"
+                  aria-label="Cycle starter prompt"
                   data-testid="starter-cycle-btn"
-                  className="glass-regular press-scale flex h-[50px] w-[50px] shrink-0 items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                >
-                  <RefreshCw
-                    className="h-[16px] w-[16px] opacity-85"
-                    style={{
-                      transform: `rotate(${spinCount * -1800}deg)`,
-                      transition: 'transform 0.72s cubic-bezier(0.22, 1, 0.36, 1)',
-                    }}
-                  />
-                </button>
+                  icon={<HugeiconsIcon icon={RefreshIcon} />}
+                />
 
-                <div
-                  className="glass-regular relative flex h-[48px] w-full max-w-[454px] items-center gap-2 rounded-[24px] border border-[var(--stroke-composer)] pl-[20px] pr-[8px] shadow-lg"
-                  style={{ backgroundColor: 'var(--composer-bg)' }}
+                <GlassInput
+                  size="lg"
+                  className="flex-1"
+                  value={newInput}
+                  onValueChange={setNewInput}
+                  placeholder={PROJECT_STARTERS[starterIdx]}
+                  aria-label="New project prompt"
+                  data-testid="new-project-prompt-input"
+                />
+
+                <GlassActionButton
+                  size="lg"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white shrink-0"
+                  pendingLabel="Creating"
+                  successLabel="Created"
+                  resetAfter={600}
+                  onAction={handleStartProject}
+                  disabled={creating}
+                  data-testid="new-project-submit-btn"
                 >
-                  <input
-                    type="text"
-                    value={newInput}
-                    onChange={(e) => setNewInput(e.target.value)}
-                    placeholder={PROJECT_STARTERS[starterIdx]}
-                    data-testid="new-project-prompt-input"
-                    className={`relative z-10 flex-1 bg-transparent text-[14.5px] text-[var(--text-primary)] focus:outline-none ${
-                      !newInput ? 'placeholder:text-transparent' : 'placeholder:text-[var(--text-secondary)]'
-                    }`}
-                  />
-                  {!newInput && (
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-[20px] right-[48px] flex items-center gap-[0.28em] overflow-hidden whitespace-nowrap text-[14.5px] text-[var(--text-secondary)]"
-                    >
-                      <AnimatePresence mode="wait">
-                        <motion.span key={starterIdx} className="inline-flex items-center gap-[0.28em] truncate">
-                          {activeStarterWords.map((word, wIdx) => (
-                            <motion.span
-                              key={`${starterIdx}-${wIdx}`}
-                              initial={{ opacity: 0, filter: 'blur(6px)', y: 2 }}
-                              animate={{ opacity: 1, filter: 'blur(0px)', y: 0 }}
-                              exit={{ opacity: 0, filter: 'blur(6px)', y: -2 }}
-                              transition={{
-                                duration: 0.28,
-                                delay: wIdx * 0.025,
-                                ease: [0.22, 1, 0.36, 1],
-                              }}
-                              className="inline-block"
-                            >
-                              {word}
-                            </motion.span>
-                          ))}
-                        </motion.span>
-                      </AnimatePresence>
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={creating}
-                    data-testid="new-project-submit-btn"
-                    className="press-scale relative z-10 flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer disabled:opacity-40"
-                  >
-                    <ArrowUp className="h-[16px] w-[16px]" />
-                  </button>
-                </div>
+                  Start
+                </GlassActionButton>
               </form>
 
-              {/* Compact Frosted Folder Pill */}
-              <button
+              <GlassButton
                 type="button"
+                size="sm"
+                material="clear"
+                icon={<HugeiconsIcon icon={Folder01Icon} />}
                 onClick={openDirModal}
                 data-testid="project-dir-picker-btn"
-                className="glass-regular press-scale inline-flex items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-3 py-1 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
               >
-                <Folder className="h-3.5 w-3.5 opacity-80" />
-                <span>Folder:</span>
-                <span className="font-medium text-[var(--text-primary)] font-mono text-[11.5px]">
-                  {formatDisplayPath(selectedRootPath)}
-                </span>
-              </button>
+                Folder: {formatDisplayPath(selectedRootPath)}
+              </GlassButton>
             </div>
           </div>
         ) : isLockedGate ? (
-          /* PIN Gate when Project Lock is enabled */
           <div className="flex flex-1 items-center justify-center p-4">
-            <Squircle radius={24} className="glass-solid modeT w-full max-w-[360px] p-6 text-center">
-              <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
-                <Lock className="h-5 w-5 text-[var(--text-primary)]" />
+            <div className="w-full max-w-[360px] rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 text-center backdrop-blur-xl">
+              <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
+                <HugeiconsIcon icon={LockIcon} className="size-5 text-[var(--text-primary)]" />
               </div>
               <h3 className="text-[16px] font-semibold text-[var(--text-primary)]">{activeProject.title}</h3>
               <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
@@ -386,95 +345,82 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     setPinError('Incorrect PIN');
                   }
                 }}
-                className="mt-4 space-y-2.5"
+                className="mt-4 space-y-3"
               >
-                <input
+                <GlassInput
+                  size="md"
                   type="password"
                   value={pinEntry}
-                  onChange={(e) => setPinEntry(e.target.value)}
+                  onValueChange={setPinEntry}
                   placeholder="Enter PIN"
-                  className="w-full rounded-xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] px-3.5 py-2 text-center text-[15px] tracking-widest text-[var(--text-primary)] focus:outline-none"
+                  aria-label="Project lock PIN"
                 />
                 {pinError && <div className="text-[12px] text-rose-400">{pinError}</div>}
-                <button
+                <GlassButton
                   type="submit"
-                  className="w-full rounded-full bg-[var(--fill-primary)] py-2 text-[13px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
+                  size="md"
+                  material="tinted"
+                  className="w-full bg-[#3291FF] text-white"
                 >
                   Unlock Project
-                </button>
+                </GlassButton>
               </form>
-            </Squircle>
+            </div>
           </div>
         ) : (
-          /* Active Project Workspace */
-          <div className="flex h-full flex-col">
+          <div className="flex h-full flex-col min-h-0">
             {/* Project Action Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--stroke-secondary)] px-5 py-2.5">
-              <div className="min-w-0 flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--stroke-secondary)] px-5 py-2.5">
+              <div className="min-w-0 flex items-center gap-2">
                 <h2 className="truncate text-[15px] font-semibold text-[var(--text-primary)]">
                   {activeProject.title}
                 </h2>
-                <button
+                <GlassButton
                   type="button"
+                  size="sm"
+                  material="clear"
+                  icon={<HugeiconsIcon icon={Folder01Icon} />}
                   onClick={openDirModal}
                   data-testid="project-dir-picker-btn"
                   title={activeProject.rootPath || 'Set project storage directory'}
-                  className="glass-regular inline-flex items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-2.5 py-0.5 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
                 >
-                  <Folder className="h-3 w-3 opacity-80" />
-                  <span className="truncate max-w-[180px] font-mono">
-                    {formatDisplayPath(activeProject.rootPath || DEFAULT_ROOT_PATH)}
-                  </span>
-                </button>
-                {activeProject.pageHtml && (
-                  <span className="rounded-full bg-[var(--fill-tertiary)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                    Page Active
-                  </span>
-                )}
+                  {formatDisplayPath(activeProject.rootPath || DEFAULT_ROOT_PATH)}
+                </GlassButton>
+                {activeProject.pageHtml && <GlassBadge dotColor="#10b981">Live</GlassBadge>}
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onUpdateProject(activeProject.id, { locked: !activeProject.locked })}
-                  title={activeProject.locked ? 'Disable Project Lock' : 'Enable Project Lock'}
-                  className="glass-regular flex h-8 items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                >
-                  {activeProject.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                  <span>{activeProject.locked ? 'Locked' : 'Lock'}</span>
-                </button>
+                <GlassButtonGroup size="sm" material="clear" aria-label="Project actions">
+                  <GlassButtonGroupItem
+                    onClick={() => onUpdateProject(activeProject.id, { locked: !activeProject.locked })}
+                    aria-label={activeProject.locked ? 'Unlock project' : 'Lock project'}
+                  >
+                    <HugeiconsIcon icon={activeProject.locked ? LockIcon : SquareUnlock02Icon} />
+                    <span>{activeProject.locked ? 'Locked' : 'Lock'}</span>
+                  </GlassButtonGroupItem>
 
-                {activeProject.pageHtml && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onUpdateProject(activeProject.id, { shared: true });
-                        navigator.clipboard?.writeText(`${window.location.origin}/site/${activeProject.id}`);
-                      }}
-                      className="glass-regular flex h-8 items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                    >
-                      <Share2 className="h-3.5 w-3.5" />
-                      <span>Share Page</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowPageSplit((s) => !s)}
-                      className="glass-regular flex h-8 items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                    >
-                      {showPageSplit ? <PanelRightClose className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />}
-                      <span className="hidden md:inline">{showPageSplit ? 'Hide Page' : 'Preview Page'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenSite(activeProject.id)}
-                      className="flex h-8 items-center gap-1 rounded-full bg-[var(--fill-primary)] px-3 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      <span>Open</span>
-                    </button>
-                  </>
-                )}
+                  {activeProject.pageHtml && (
+                    <>
+                      <GlassButtonGroupItem
+                        onClick={() => {
+                          onUpdateProject(activeProject.id, { shared: true });
+                          navigator.clipboard?.writeText(`${window.location.origin}/site/${activeProject.id}`);
+                        }}
+                      >
+                        <HugeiconsIcon icon={Share08Icon} />
+                        <span>Share</span>
+                      </GlassButtonGroupItem>
+                      <GlassButtonGroupItem onClick={() => setShowPageSplit((s) => !s)}>
+                        <HugeiconsIcon icon={SidebarRight01Icon} />
+                        <span className="hidden md:inline">{showPageSplit ? 'Hide Page' : 'Preview'}</span>
+                      </GlassButtonGroupItem>
+                      <GlassButtonGroupItem onClick={() => onOpenSite(activeProject.id)}>
+                        <HugeiconsIcon icon={ArrowUpRight01Icon} />
+                        <span>Open</span>
+                      </GlassButtonGroupItem>
+                    </>
+                  )}
+                </GlassButtonGroup>
               </div>
             </div>
 
@@ -507,13 +453,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
               {activeProject.pageHtml && showPageSplit && (
                 <div className="hidden xl:flex w-[44%] max-w-[520px] flex-col border-l border-[var(--stroke-secondary)] p-3">
-                  <Squircle radius={20} className="glass-solid flex-1 flex flex-col overflow-hidden">
+                  <div className="glass-solid flex-1 flex flex-col overflow-hidden rounded-[20px] border border-[var(--stroke-primary)]">
                     <div className="flex items-center justify-between border-b border-[var(--stroke-secondary)] px-3.5 py-2 text-[12px]">
                       <span className="truncate font-medium text-[var(--text-primary)]">
                         {activeProject.pageTitle || activeProject.title}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                        <MessageSquare className="h-3 w-3" />
+                        <HugeiconsIcon icon={Message01Icon} className="size-3" />
                         {activeProject.comments.length}
                       </span>
                     </div>
@@ -522,7 +468,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       title={activeProject.title}
                       className="flex-1 w-full border-0 bg-slate-950"
                     />
-                  </Squircle>
+                  </div>
                 </div>
               )}
             </div>
@@ -530,188 +476,162 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         )}
       </div>
 
-      {/* Frosted Glass Directory Browser Modal */}
-      <AnimatePresence>
-        {dirModalOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-md p-4"
-            data-testid="project-dir-modal"
-            onClick={() => setDirModalOpen(false)}
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[500px]"
-            >
-              <Squircle radius={24} className="glass-solid modeT p-5 shadow-2xl">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
-                      <FolderOpen className="h-4.5 w-4.5" />
-                    </div>
-                    <div>
-                      <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                        Project Storage Directory
-                      </h3>
-                      <p className="text-[12px] text-[var(--text-secondary)]">
-                        Choose where Lark reads and writes workspace files
-                      </p>
-                    </div>
-                  </div>
-                  <button
+      {/* Directory Browser Modal */}
+      <GlassDialog open={dirModalOpen} onOpenChange={(next) => !next && setDirModalOpen(false)}>
+        <GlassDialogContent
+          className="w-[min(92vw,520px)] !max-w-none max-h-[85dvh] flex flex-col"
+          data-testid="project-dir-modal"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="flex size-9 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
+              <HugeiconsIcon icon={FolderOpenIcon} className="size-4.5" />
+            </div>
+            <div>
+              <GlassDialogTitle>Project Storage Directory</GlassDialogTitle>
+              <GlassDialogDescription>
+                Choose where Lark reads and writes workspace files
+              </GlassDialogDescription>
+            </div>
+          </div>
+
+          {/* Breadcrumb Path Bar */}
+          <div className="mt-4 flex items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-2 text-[12px]">
+            {dirParentPath !== null && (
+              <GlassButton
+                type="button"
+                size="sm"
+                material="clear"
+                className="w-8 !px-0 shrink-0"
+                onClick={() => void loadDirectory(dirParentPath)}
+                aria-label="Parent folder"
+                icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
+              />
+            )}
+            <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap font-mono">
+              {breadcrumbs.map((bc, idx) => (
+                <React.Fragment key={bc.path}>
+                  {idx > 0 && <HugeiconsIcon icon={ArrowRight01Icon} className="size-3 shrink-0 opacity-45" />}
+                  <GlassButton
                     type="button"
-                    onClick={() => setDirModalOpen(false)}
-                    aria-label="Close directory picker"
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    size="sm"
+                    material={idx === breadcrumbs.length - 1 ? 'tinted' : 'clear'}
+                    className={idx === breadcrumbs.length - 1 ? 'bg-[#3291FF] text-white' : ''}
+                    onClick={() => void loadDirectory(bc.path)}
                   >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+                    {bc.label}
+                  </GlassButton>
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
 
-                {/* Breadcrumb Path Bar */}
-                <div className="mt-4 flex items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-2.5 py-2 text-[12px]">
-                  {dirParentPath !== null && (
-                    <button
-                      type="button"
-                      onClick={() => void loadDirectory(dirParentPath)}
-                      title="Parent folder"
-                      className="mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--fill-tertiary)] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                  <div className="flex items-center gap-0.5 overflow-x-auto whitespace-nowrap font-mono">
-                    {breadcrumbs.map((bc, idx) => (
-                      <React.Fragment key={bc.path}>
-                        {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />}
-                        <button
-                          type="button"
-                          onClick={() => void loadDirectory(bc.path)}
-                          className={`rounded-md px-1.5 py-0.5 transition-colors cursor-pointer ${
-                            idx === breadcrumbs.length - 1
-                              ? 'bg-[var(--fill-tertiary)] font-medium text-[var(--text-primary)]'
-                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {bc.label}
-                        </button>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                </div>
+          {/* New Folder Row */}
+          <div className="mt-3 flex items-center justify-between gap-2">
+            {!showNewFolderInput ? (
+              <GlassButton
+                type="button"
+                size="sm"
+                material="clear"
+                icon={<HugeiconsIcon icon={FolderAddIcon} />}
+                onClick={() => setShowNewFolderInput(true)}
+              >
+                New Folder
+              </GlassButton>
+            ) : (
+              <form onSubmit={handleCreateFolder} className="flex flex-1 items-center gap-2">
+                <GlassInput
+                  size="sm"
+                  className="flex-1"
+                  value={newFolderName}
+                  onValueChange={setNewFolderName}
+                  placeholder="New folder name…"
+                  aria-label="New folder name"
+                  autoFocus
+                />
+                <GlassButton
+                  type="submit"
+                  size="sm"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white"
+                  disabled={creatingFolder || !newFolderName.trim()}
+                >
+                  {creatingFolder ? 'Creating…' : 'Create'}
+                </GlassButton>
+                <GlassButton
+                  type="button"
+                  size="sm"
+                  material="clear"
+                  onClick={() => {
+                    setShowNewFolderInput(false);
+                    setNewFolderName('');
+                  }}
+                >
+                  Cancel
+                </GlassButton>
+              </form>
+            )}
+          </div>
 
-                {/* New Folder Inline Row */}
-                <div className="mt-3 flex items-center justify-between gap-2">
-                  {!showNewFolderInput ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowNewFolderInput(true)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                    >
-                      <FolderPlus className="h-3.5 w-3.5" />
-                      <span>New Folder</span>
-                    </button>
-                  ) : (
-                    <form onSubmit={handleCreateFolder} className="flex flex-1 items-center gap-2">
-                      <input
-                        type="text"
-                        value={newFolderName}
-                        onChange={(e) => setNewFolderName(e.target.value)}
-                        placeholder="New folder name…"
-                        autoFocus
-                        className="flex-1 rounded-full border border-[var(--stroke-primary)] bg-[var(--cell-bg)] px-3.5 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={creatingFolder || !newFolderName.trim()}
-                        className="rounded-full bg-[var(--fill-primary)] px-3 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-40"
-                      >
-                        {creatingFolder ? 'Creating…' : 'Create'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNewFolderInput(false);
-                          setNewFolderName('');
-                        }}
-                        className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </form>
-                  )}
-                </div>
+          {dirError && (
+            <div className="mt-2.5 rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">
+              {dirError}
+            </div>
+          )}
 
-                {dirError && (
-                  <div className="mt-2.5 rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">
-                    {dirError}
-                  </div>
-                )}
-
-                {/* Scrollable Folder List */}
-                <div className="lark-scroll mt-3 h-[240px] overflow-y-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
-                  {dirLoading ? (
-                    <div className="flex h-full items-center justify-center text-[12.5px] text-[var(--text-secondary)]">
-                      Loading folders…
-                    </div>
-                  ) : dirEntries.length === 0 ? (
-                    <div className="flex h-full items-center justify-center text-[12.5px] text-[var(--text-secondary)]">
-                      No subfolders here
-                    </div>
-                  ) : (
-                    dirEntries.map((entry) => (
-                      <button
-                        key={entry.path}
-                        type="button"
-                        onClick={() => void loadDirectory(entry.path)}
-                        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <Folder className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                          <span className="truncate">{entry.name}</span>
-                        </span>
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-45" />
-                      </button>
-                    ))
-                  )}
+          {/* Scrollable Folder List (plain rows for list performance) */}
+          <div className="lark-scroll mt-3 h-[240px] overflow-y-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
+            {dirLoading ? (
+              <div className="flex h-full items-center justify-center text-[12.5px] text-[var(--text-secondary)]">
+                Loading folders…
+              </div>
+            ) : dirEntries.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[12.5px] text-[var(--text-secondary)]">
+                No subfolders here
+              </div>
+            ) : (
+              dirEntries.map((entry) => (
+                <div
+                  key={entry.path}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void loadDirectory(entry.path)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void loadDirectory(entry.path);
+                    }
+                  }}
+                  className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <HugeiconsIcon icon={Folder01Icon} className="size-4 shrink-0 text-[var(--text-secondary)]" />
+                    <span className="truncate">{entry.name}</span>
+                  </span>
+                  <HugeiconsIcon icon={ArrowRight01Icon} className="size-3.5 shrink-0 opacity-45" />
                 </div>
+              ))
+            )}
+          </div>
 
-                {/* Footer Actions */}
-                <div className="mt-4 flex items-center justify-between gap-3">
-                  <div className="min-w-0 truncate font-mono text-[11.5px] text-[var(--text-secondary)]">
-                    {formatDisplayPath(dirCurrentPath)}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setDirModalOpen(false)}
-                      className="rounded-full bg-[var(--fill-tertiary)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmDirectory}
-                      disabled={savingDir}
-                      data-testid="confirm-project-dir-btn"
-                      className="press-scale rounded-full bg-[var(--fill-primary)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer disabled:opacity-40"
-                    >
-                      {savingDir ? 'Saving…' : 'Select This Folder'}
-                    </button>
-                  </div>
-                </div>
-              </Squircle>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          <GlassDialogFooter>
+            <div className="mr-auto min-w-0 truncate font-mono text-[11.5px] text-[var(--text-secondary)] self-center">
+              {formatDisplayPath(dirCurrentPath)}
+            </div>
+            <GlassDialogClose variant="quiet">Cancel</GlassDialogClose>
+            <GlassButton
+              type="button"
+              size="md"
+              material="tinted"
+              className="bg-[#3291FF] text-white"
+              onClick={handleConfirmDirectory}
+              disabled={savingDir}
+              data-testid="confirm-project-dir-btn"
+            >
+              {savingDir ? 'Saving…' : 'Select Folder'}
+            </GlassButton>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
     </div>
   );
 };
@@ -726,36 +646,40 @@ export const SiteViewer: React.FC<{
 
   if (!project) {
     return (
-      <div className="flex h-full items-center justify-center text-[var(--text-secondary)]">
+      <div className="flex h-dvh items-center justify-center text-[var(--text-secondary)]">
         Page not found.
       </div>
     );
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-slate-950 pt-[64px]" data-testid="site-viewer">
-      <div className="glass-regular flex items-center justify-between border-b border-[var(--stroke-primary)] px-5 py-2.5">
-        <div className="flex items-center gap-3">
-          <button
+    <div className="fixed inset-0 z-40 flex flex-col bg-slate-950 pt-[72px]" data-testid="site-viewer">
+      <div className="glass-regular flex items-center justify-between gap-2 border-b border-[var(--stroke-primary)] px-5 py-2.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <GlassButton
             type="button"
+            size="md"
+            material="clear"
+            icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
             onClick={onBack}
-            className="rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
           >
-            ← Back to Project
-          </button>
-          <span className="text-[14px] font-medium text-[var(--text-primary)]">
+            Back to Project
+          </GlassButton>
+          <span className="truncate text-[14px] font-medium text-[var(--text-primary)]">
             {project.pageTitle || project.title}
           </span>
         </div>
 
-        <button
+        <GlassButton
           type="button"
+          size="md"
+          material="tinted"
+          className="bg-[#3291FF] text-white shrink-0"
+          icon={<HugeiconsIcon icon={Message01Icon} />}
           onClick={() => setShowComments((s) => !s)}
-          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-3.5 py-1 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
         >
-          <MessageSquare className="h-3.5 w-3.5" />
-          <span>Comments ({project.comments.length})</span>
-        </button>
+          Comments ({project.comments.length})
+        </GlassButton>
       </div>
 
       <div className="relative flex flex-1 min-h-0">
@@ -766,9 +690,9 @@ export const SiteViewer: React.FC<{
         />
 
         {showComments && (
-          <aside className="glass-solid w-80 border-l border-[var(--stroke-primary)] p-4 flex flex-col">
+          <aside className="glass-solid w-80 border-l border-[var(--stroke-primary)] p-4 flex flex-col min-h-0">
             <h3 className="text-[14px] font-semibold text-[var(--text-primary)] mb-3">Page Comments</h3>
-            <div className="lark-scroll flex-1 space-y-2.5 overflow-y-auto">
+            <div className="lark-scroll flex-1 min-h-0 space-y-2.5 overflow-y-auto">
               {project.comments.map((c) => (
                 <div key={c.id} className="rounded-xl bg-[var(--cell-bg)] p-3 text-[12.5px]">
                   <div className="font-medium text-[var(--text-primary)]">{c.author}</div>
@@ -783,21 +707,24 @@ export const SiteViewer: React.FC<{
                 await onAddComment(project.id, commentText.trim());
                 setCommentText('');
               }}
-              className="mt-3 flex gap-2"
+              className="mt-3 flex items-center gap-2"
             >
-              <input
-                type="text"
+              <GlassInput
+                size="md"
+                className="flex-1"
                 value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
+                onValueChange={setCommentText}
                 placeholder="Leave a comment…"
-                className="flex-1 rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[13px] text-[var(--text-primary)] focus:outline-none"
+                aria-label="Comment text"
               />
-              <button
+              <GlassButton
                 type="submit"
-                className="rounded-full bg-[var(--fill-primary)] px-3 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
+                size="md"
+                material="tinted"
+                className="bg-[#3291FF] text-white shrink-0"
               >
                 Post
-              </button>
+              </GlassButton>
             </form>
           </aside>
         )}

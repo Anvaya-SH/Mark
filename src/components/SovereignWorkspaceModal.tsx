@@ -1,22 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Check,
-  Globe,
-  KeyRound,
-  Lock,
-  Minimize2,
-  Monitor,
-  OctagonAlert,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-  Terminal as TerminalIcon,
-  Trash2,
-  X,
-} from 'lucide-react';
-import { toast } from 'sonner';
+  Cancel01Icon,
+  ComputerIcon,
+  ComputerTerminal01Icon,
+  Delete01Icon,
+  Globe02Icon,
+  Key01Icon,
+  LockIcon,
+  Minimize01Icon,
+  PlusSignIcon,
+  RefreshIcon,
+  Shield01Icon,
+  Shield02Icon,
+  Tick01Icon,
+} from '@hugeicons/core-free-icons';
 import type {
   ApprovalRequestItem,
   ComputerUseStatus,
@@ -25,7 +23,20 @@ import type {
   ZenBridgeStatus,
 } from '@shared/types';
 import { api, type TerminalSessionItem } from '../lib/api';
-import { Squircle } from './Squircle';
+import { GlassBadge } from './liquid-glass/glass-badge';
+import { GlassButton } from './liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+} from './liquid-glass/glass-dialog';
+import { GlassInput } from './liquid-glass/glass-input';
+import { GlassSlideToConfirm } from './liquid-glass/glass-slide-to-confirm';
+import { GlassTabs } from './liquid-glass/glass-tabs';
+import { toast } from './liquid-glass/glass-toast';
+import { Switch } from './liquid-glass/controls/Switch';
 
 export type WorkspacePaneTab = 'terminal' | 'browser' | 'host-vault';
 
@@ -67,8 +78,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
   const [hostBusy, setHostBusy] = useState(false);
 
   const [vaultSecrets, setVaultSecrets] = useState<VaultSecretItem[]>([]);
-  const [keyStorage, setKeyStorage] = useState<{ storage: string; secretToolAvailable: boolean } | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequestItem[]>([]);
+  const [keyStorage, setKeyStorage] = useState<{ storage: string; secretToolAvailable: boolean } | null>(null);
   const [vLabel, setVLabel] = useState('');
   const [vDomain, setVDomain] = useState('');
   const [vLoginId, setVLoginId] = useState('');
@@ -79,38 +90,31 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
   const termLogRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
-    if (open) setTab(initialTab);
-  }, [open, initialTab]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    setTab(initialTab);
+  }, [initialTab]);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [sessRes, cuRes, zenRes, vaultRes, aprRes] = await Promise.all([
-        api.getTerminalSessions(true),
-        api.getComputerUseStatus(),
-        api.getZenBridgeStatus(),
-        api.getVaultSecrets(),
-        api.getApprovals('pending'),
+      const [termRes, cuRes, zenRes, secRes, appRes] = await Promise.all([
+        api.getTerminalSessions(true).catch(() => ({ sessions: [] })),
+        api.getComputerUseStatus().catch(() => null),
+        api.getZenBridgeStatus().catch(() => null),
+        api.getVaultSecrets().catch(() => ({ secrets: [], keyStorage: { storage: 'file', secretToolAvailable: false } })),
+        api.getApprovals('pending').catch(() => ({ approvals: [] })),
       ]);
-      setSessions(sessRes.sessions || []);
-      setActiveSessionId((prev) => prev || sessRes.sessions?.[0]?.id || null);
-      setCuStatus(cuRes);
-      setZenStatus(zenRes);
-      setVaultSecrets(vaultRes.secrets || []);
-      setKeyStorage(vaultRes.keyStorage || null);
-      setApprovals(aprRes.approvals || []);
+      setSessions(termRes.sessions || []);
+      if (termRes.sessions?.length && !activeSessionId) {
+        setActiveSessionId(termRes.sessions[0].id);
+      }
+      if (cuRes) setCuStatus(cuRes);
+      if (zenRes) setZenStatus(zenRes);
+      setVaultSecrets(secRes.secrets || []);
+      if (secRes.keyStorage) setKeyStorage(secRes.keyStorage);
+      setApprovals((appRes.approvals || []).filter((a: ApprovalRequestItem) => a.status === 'pending'));
     } catch {
-      // Best-effort refresh
+      // ignore transient polling noise
     }
-  }, []);
+  }, [activeSessionId]);
 
   useEffect(() => {
     if (!open) return;
@@ -125,7 +129,9 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
             setActiveSessionId((prev) => prev || d.sessions![0].id);
           }
         }
-      } catch {}
+      } catch {
+        // ignore
+      }
     });
     es.addEventListener('terminal_output', (ev) => {
       try {
@@ -137,7 +143,9 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
               : s
           )
         );
-      } catch {}
+      } catch {
+        // ignore
+      }
     });
     es.addEventListener('terminal_session', (ev) => {
       try {
@@ -149,7 +157,9 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
               : [sess, ...prev]
           );
         }
-      } catch {}
+      } catch {
+        // ignore
+      }
     });
     return () => es.close();
   }, [open, refreshAll]);
@@ -211,657 +221,609 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
     toast.error('Emergency Stop triggered — Host control & PTY sessions halted');
   };
 
-  const modal = (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          key="sovereign-workspace-overlay"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0, transition: { duration: 0.18, ease: 'easeOut' } }}
-          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed inset-0 z-[200] flex flex-col bg-[rgba(0,0,0,0.34)] backdrop-blur-md"
-          onClick={onClose}
-          data-testid="sovereign-workspace-modal"
-        >
-          {/* Exact Hark 88px overlay-top-bar */}
-          <div
-            data-testid="overlay-top-bar"
-            onClick={(e) => e.stopPropagation()}
-            className="mx-auto flex h-[88px] w-full shrink-0 items-center justify-between px-5"
-          >
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Workspace"
-              data-testid="workspace-close-btn"
-              className="glass-regular modeT press-scale hover-wash flex h-[48px] w-[48px] items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] cursor-pointer"
-            >
-              <Minimize2 className="h-[18px] w-[18px]" />
-            </button>
+  return (
+    <GlassDialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <GlassDialogContent
+        className="w-[min(95vw,980px)] !max-w-none h-[min(90dvh,840px)] flex flex-col !p-0 overflow-hidden"
+        data-testid="sovereign-workspace-modal"
+      >
+        <GlassDialogTitle className="sr-only">Sovereign Workspace</GlassDialogTitle>
+        <GlassDialogDescription className="sr-only">
+          Terminal PTY, Browser &amp; Zen Bridge, and Model-Blind Security Vault
+        </GlassDialogDescription>
 
-            {/* Centered Segmented Capsule */}
-            <div className="glass-regular flex h-[48px] items-center rounded-full border border-[var(--stroke-primary)] p-[2px]">
-              {(
-                [
-                  { id: 'terminal', label: 'Terminal', Icon: TerminalIcon },
-                  { id: 'browser', label: 'Browser & Zen', Icon: Globe },
-                  { id: 'host-vault', label: 'Host & Vault', Icon: ShieldCheck },
-                ] as const
-              ).map(({ id, label, Icon }) => {
-                const active = tab === id;
-                return (
-                  <button
-                    key={id}
+        {/* Top Bar (48px row: lg buttons + lg tabs + md slide-to-confirm) */}
+        <div
+          data-testid="overlay-top-bar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--stroke-secondary)] px-5 py-3.5"
+        >
+          <GlassButton
+            type="button"
+            size="lg"
+            material="clear"
+            className="w-12 !px-0 shrink-0"
+            onClick={onClose}
+            aria-label="Close Workspace"
+            data-testid="workspace-close-btn"
+            icon={<HugeiconsIcon icon={Minimize01Icon} />}
+          />
+
+          <GlassTabs<WorkspacePaneTab>
+            aria-label="Workspace panes"
+            size="lg"
+            value={tab}
+            onValueChange={setTab}
+            options={[
+              {
+                value: 'terminal',
+                label: 'Terminal',
+                icon: <HugeiconsIcon icon={ComputerTerminal01Icon} />,
+                'aria-label': 'Terminal',
+              },
+              {
+                value: 'browser',
+                label: 'Browser & Zen',
+                icon: <HugeiconsIcon icon={Globe02Icon} />,
+                'aria-label': 'Browser and Zen',
+              },
+              {
+                value: 'host-vault',
+                label: 'Host & Vault',
+                icon: <HugeiconsIcon icon={Shield02Icon} />,
+                'aria-label': 'Host and Vault',
+              },
+            ]}
+          />
+
+          <div className="w-56 shrink-0" data-testid="workspace-emergency-stop">
+            <GlassSlideToConfirm
+              size="md"
+              fillClassName="bg-rose-600 text-white"
+              pendingLabel="Halting…"
+              successLabel="Halted"
+              resetAfter={1600}
+              icon={<HugeiconsIcon icon={Shield01Icon} />}
+              onConfirm={handleEmergencyStop}
+            >
+              Emergency Stop
+            </GlassSlideToConfirm>
+          </div>
+        </div>
+
+        {/* Pane Content */}
+        {tab === 'terminal' && (
+          <div className="flex flex-1 min-h-0 flex-col p-5 gap-3" data-testid="workspace-terminal-pane">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <GlassTabs<'bwrap' | 'microvm' | 'host'>
+                aria-label="Sandbox mode"
+                size="sm"
+                value={sandboxMode}
+                onValueChange={setSandboxMode}
+                options={[
+                  { value: 'bwrap', label: 'Bubblewrap' },
+                  { value: 'microvm', label: 'Micro-VM' },
+                  { value: 'host', label: 'Host Shell' },
+                ]}
+              />
+
+              <div className="flex items-center gap-2">
+                <GlassButton
+                  type="button"
+                  size="sm"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white"
+                  disabled={termBusy}
+                  onClick={() => void handleStartSession()}
+                  data-testid="new-terminal-session-btn"
+                  icon={<HugeiconsIcon icon={PlusSignIcon} />}
+                >
+                  New Shell
+                </GlassButton>
+                {activeSession?.running && (
+                  <GlassButton
                     type="button"
-                    onClick={() => setTab(id)}
-                    data-testid={`workspace-tab-${id}`}
-                    className={`relative flex h-[44px] items-center gap-2 rounded-full px-4 text-[13.5px] font-medium transition-colors cursor-pointer ${
-                      active ? 'text-[var(--fill-primary-on)]' : 'text-[var(--text-primary)] opacity-80 hover:opacity-100'
-                    }`}
+                    size="sm"
+                    material="clear"
+                    onClick={() => void api.signalTerminal(activeSession.id, 'SIGINT')}
                   >
-                    {active && (
-                      <motion.span
-                        layoutId="workspace-modal-tab-pill"
-                        transition={{ type: 'spring', stiffness: 460, damping: 30, mass: 0.85 }}
-                        className="absolute inset-0 rounded-full bg-[var(--fill-primary)] shadow-xs"
-                      />
-                    )}
-                    <Icon className="relative z-10 h-3.5 w-3.5" />
-                    <span className="relative z-10">{label}</span>
-                  </button>
-                );
-              })}
+                    Ctrl+C
+                  </GlassButton>
+                )}
+              </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleEmergencyStop}
-              data-testid="workspace-emergency-stop"
-              className="glass-regular press-scale flex h-[48px] items-center gap-2 rounded-full border border-rose-500/40 bg-rose-500/15 px-4 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/25 cursor-pointer"
-            >
-              <OctagonAlert className="h-4 w-4" />
-              <span className="hidden sm:inline">Emergency Stop</span>
-            </button>
-          </div>
+            {sessions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {sessions.map((s) => (
+                  <GlassButtonGroup key={s.id} size="sm" material={s.id === activeSession?.id ? 'tinted' : 'clear'} aria-label={`Terminal ${s.title}`}>
+                    <GlassButtonGroupItem onClick={() => setActiveSessionId(s.id)}>
+                      <span className="font-mono">
+                        {s.title} · {s.sandbox} {s.running ? '●' : '○'}
+                      </span>
+                    </GlassButtonGroupItem>
+                    <GlassButtonGroupItem
+                      aria-label={`Close ${s.title}`}
+                      onClick={() => void api.closeTerminalSession(s.id).then(refreshAll)}
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} />
+                    </GlassButtonGroupItem>
+                  </GlassButtonGroup>
+                ))}
+              </div>
+            )}
 
-          {/* Centered Squircle Body */}
-          <div className="flex flex-1 min-h-0 items-start justify-center px-4 pb-8 pt-1">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 8, transition: { duration: 0.16, ease: 'easeOut' } }}
-              transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[960px] max-h-full flex flex-col"
+            <pre
+              ref={termLogRef}
+              data-testid="terminal-output-view"
+              className="lark-scroll flex-1 min-h-0 overflow-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-4 font-mono text-[12.5px] leading-[1.45] text-[#e7eaf0] whitespace-pre-wrap select-text"
             >
-              <Squircle radius={26} className="glass-solid modeT flex h-[calc(100vh-128px)] flex-col overflow-hidden shadow-2xl">
-                {tab === 'terminal' && (
-                  <div className="flex flex-1 min-h-0 flex-col p-5 gap-3" data-testid="workspace-terminal-pane">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        {(['bwrap', 'host', 'microvm'] as const).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setSandboxMode(m)}
-                            className={`rounded-full px-3 py-1 text-[11.5px] font-medium cursor-pointer border ${
-                              sandboxMode === m
-                                ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)] border-transparent'
-                                : 'bg-[var(--fill-tertiary)] text-[var(--text-primary)] border-[var(--stroke-secondary)]'
-                            }`}
-                          >
-                            {m === 'bwrap' ? 'Bubblewrap Sandbox' : m === 'microvm' ? 'Micro-VM Container' : 'Host Shell'}
-                          </button>
-                        ))}
+              {activeSession
+                ? stripAnsiForDisplay(activeSession.buffer) || `Connected to ${activeSession.title} (${activeSession.cwd}). Ready.`
+                : 'Click "New Shell" or type a command below to start a persistent Bubblewrap/Host POSIX PTY.'}
+            </pre>
+
+            <form onSubmit={handleRunCommand} className="flex items-center gap-2">
+              <GlassInput
+                size="lg"
+                className="flex-1"
+                start={<span className="font-mono text-xs">$</span>}
+                value={cmdInput}
+                onValueChange={(next) => setCmdInput(next)}
+                placeholder="Run command or send stdin to interactive PTY…"
+                aria-label="Terminal command"
+                data-testid="terminal-command-input"
+              />
+              <GlassButton
+                type="submit"
+                size="lg"
+                material="tinted"
+                className="bg-[#3291FF] text-white shrink-0"
+                disabled={termBusy}
+                data-testid="terminal-send-btn"
+              >
+                Run
+              </GlassButton>
+            </form>
+          </div>
+        )}
+
+        {tab === 'browser' && (
+          <div className="lark-scroll flex-1 min-h-0 overflow-y-auto p-5 space-y-4" data-testid="workspace-browser-pane">
+            {/* Zen Companion Sync */}
+            <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    Zen Browser Companion &amp; Session Sync
+                  </div>
+                  <div className="text-[12px] text-[var(--text-secondary)]">
+                    {zenStatus?.connected
+                      ? `Connected live · ${zenStatus.activeTabs.length} Zen tab(s) · ${zenStatus.syncedCookiesCount} session cookies mirrored`
+                      : `Native Host ready · Load extensions/lark-zen-bridge in Zen to drive logged-in tabs directly`}
+                  </div>
+                </div>
+                <GlassBadge dotColor={zenStatus?.connected ? '#10b981' : '#94a3b8'}>
+                  {zenStatus?.connected ? 'Live' : 'Ready'}
+                </GlassBadge>
+              </div>
+
+              <div className="text-[11.5px] font-mono text-[var(--text-secondary)] break-all">
+                Extension: {zenStatus?.extensionDir} · Profiles: {zenStatus?.zenProfilesFound?.join(', ') || 'none detected'}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <GlassButton
+                  type="button"
+                  size="sm"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white"
+                  onClick={async () => {
+                    const r = await api.openZenDebugging();
+                    toast(r.note || 'Opened Zen debugging page');
+                    await refreshAll();
+                  }}
+                >
+                  Open Zen about:debugging
+                </GlassButton>
+                <GlassButton
+                  type="button"
+                  size="sm"
+                  material="clear"
+                  onClick={async () => {
+                    try {
+                      const r = await api.syncZenSession();
+                      toast.success(r.summary || 'Synced Zen session');
+                      await refreshAll();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Enable Lark Bridge in Zen first');
+                    }
+                  }}
+                >
+                  Sync Logged-In Zen Cookies
+                </GlassButton>
+              </div>
+            </div>
+
+            {/* Controlled Chromium CDP & Lark Firefox */}
+            <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    Lark Agent Browser (Chromium CDP &amp; Playwright Firefox)
+                  </div>
+                  <div className="text-[12px] text-[var(--text-secondary)]">
+                    {cuStatus?.browser?.connected
+                      ? `CDP Connected · ${cuStatus.browser.tabs.length} tab(s) at ${cuStatus.browser.cdpUrl}`
+                      : 'Launch managed Chromium CDP or persistent Firefox with synced Zen cookies'}
+                  </div>
+                </div>
+                <GlassButton
+                  type="button"
+                  size="sm"
+                  material="clear"
+                  className="w-8 !px-0"
+                  aria-label="Refresh browser status"
+                  onClick={() => void refreshAll()}
+                  icon={<HugeiconsIcon icon={RefreshIcon} />}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <GlassInput
+                  size="md"
+                  className="flex-1 min-w-[220px]"
+                  value={browserUrlInput}
+                  onValueChange={(next) => setBrowserUrlInput(next)}
+                  placeholder="https://..."
+                  aria-label="Target URL"
+                />
+                <GlassButtonGroup size="md" material="clear" aria-label="Browser actions">
+                  <GlassButtonGroupItem
+                    onClick={async () => {
+                      const r = await api.launchConnectedBrowser({ startUrl: browserUrlInput });
+                      if (r.connected) toast.success('Agent Chromium ready');
+                      else toast.error(r.error || 'Launch failed');
+                      await refreshAll();
+                    }}
+                  >
+                    Launch Chromium
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem
+                    onClick={async () => {
+                      const r = await api.browserAction({
+                        action: 'open_tab',
+                        engine: 'lark-firefox',
+                        url: browserUrlInput,
+                      });
+                      if (r.ok) toast.success(r.summary || 'Opened Lark Firefox tab');
+                      else toast.error(r.error || 'Failed');
+                      await refreshAll();
+                    }}
+                  >
+                    Open Firefox
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem
+                    onClick={async () => {
+                      const r = await api.browserAction({ action: 'screenshot' });
+                      if (r.screenshotBase64) setBrowserScreenshot(r.screenshotBase64);
+                      else toast.error(r.error || 'Capture failed');
+                    }}
+                  >
+                    Screenshot
+                  </GlassButtonGroupItem>
+                </GlassButtonGroup>
+              </div>
+
+              {browserScreenshot && (
+                <img
+                  src={`data:image/jpeg;base64,${browserScreenshot}`}
+                  alt="Controlled browser view"
+                  className="max-h-[260px] w-full rounded-xl border border-[var(--stroke-secondary)] object-contain bg-black/50"
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'host-vault' && (
+          <div className="lark-scroll flex-1 min-h-0 overflow-y-auto p-5 space-y-4" data-testid="workspace-host-vault-pane">
+            {/* Host Desktop Control */}
+            <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HugeiconsIcon icon={ComputerIcon} className="size-4 text-[var(--text-primary)]" />
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                      Wayland Host Desktop Control
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-secondary)]">
+                      hyprctl / niri IPC · grim · ydotool · wtype · tesseract OCR · bwrap · secret-tool
+                    </div>
+                  </div>
+                </div>
+                <Switch
+                  checked={Boolean(preferences.hostControlAllowed)}
+                  onChange={async (next) => {
+                    await onUpdatePreferences({
+                      hostControlAllowed: next,
+                      computerUseMode: next ? 'host' : 'microvm',
+                    });
+                    await refreshAll();
+                    toast.success(next ? 'Host desktop control enabled' : 'Host desktop control disabled');
+                  }}
+                  size="md"
+                  color="#f59e0b"
+                  label={preferences.hostControlAllowed ? 'Host Control ON' : 'Host Control OFF'}
+                  labelSide="left"
+                />
+              </div>
+
+              <GlassButtonGroup size="sm" material="clear" aria-label="Host computer diagnostics">
+                <GlassButtonGroupItem
+                  disabled={hostBusy}
+                  onClick={async () => {
+                    setHostBusy(true);
+                    try {
+                      const r = await api.runComputerUseAction({ mode: 'host', action: 'list_windows' });
+                      setHostOutput(JSON.stringify(r.data || r, null, 2));
+                    } catch (err) {
+                      setHostOutput(err instanceof Error ? err.message : 'Host control disabled');
+                    } finally {
+                      setHostBusy(false);
+                    }
+                  }}
+                >
+                  List Windows
+                </GlassButtonGroupItem>
+                <GlassButtonGroupItem
+                  disabled={hostBusy}
+                  onClick={async () => {
+                    setHostBusy(true);
+                    try {
+                      const r = await api.runComputerUseAction({ mode: 'host', action: 'ocr_screen' });
+                      setHostOutput(JSON.stringify(r.data || r, null, 2));
+                    } catch (err) {
+                      setHostOutput(err instanceof Error ? err.message : 'OCR failed');
+                    } finally {
+                      setHostBusy(false);
+                    }
+                  }}
+                >
+                  OCR Screen
+                </GlassButtonGroupItem>
+                <GlassButtonGroupItem
+                  disabled={hostBusy}
+                  onClick={async () => {
+                    setHostBusy(true);
+                    try {
+                      const r = await api.runComputerUseAction({ mode: 'host', action: 'screenshot' });
+                      if (r.screenshotBase64) setHostScreenshot(r.screenshotBase64);
+                    } catch (err) {
+                      setHostOutput(err instanceof Error ? err.message : 'Screenshot failed');
+                    } finally {
+                      setHostBusy(false);
+                    }
+                  }}
+                >
+                  Capture Screen
+                </GlassButtonGroupItem>
+              </GlassButtonGroup>
+
+              {hostScreenshot && (
+                <img
+                  src={`data:image/png;base64,${hostScreenshot}`}
+                  alt="Host screen capture"
+                  className="max-h-[200px] w-full rounded-xl border border-[var(--stroke-secondary)] object-contain bg-black/40"
+                />
+              )}
+              {hostOutput && (
+                <pre className="lark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-3 font-mono text-[11.5px] text-[#e7eaf0] whitespace-pre-wrap">
+                  {hostOutput}
+                </pre>
+              )}
+            </div>
+
+            {/* Pending Approvals */}
+            {approvals.length > 0 && (
+              <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2">
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  Pending Vault / Action Approvals ({approvals.length})
+                </div>
+                {approvals.map((apr) => (
+                  <div key={apr.id} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--cell-bg)] px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">{apr.title}</div>
+                      <div className="truncate text-[11.5px] text-[var(--text-secondary)]">{apr.description}</div>
+                    </div>
+                    <GlassButtonGroup size="sm" material="clear" aria-label={`Approval for ${apr.title}`}>
+                      <GlassButtonGroupItem
+                        onClick={async () => {
+                          await api.resolveApproval(apr.id, true);
+                          await refreshAll();
+                          toast.success('Approved');
+                        }}
+                      >
+                        Approve
+                      </GlassButtonGroupItem>
+                      <GlassButtonGroupItem
+                        onClick={async () => {
+                          await api.resolveApproval(apr.id, false);
+                          await refreshAll();
+                        }}
+                      >
+                        Deny
+                      </GlassButtonGroupItem>
+                    </GlassButtonGroup>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Zero-Knowledge Security Vault */}
+            <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HugeiconsIcon icon={LockIcon} className="size-4 text-[var(--text-primary)]" />
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                      Model-Blind Security Vault
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-secondary)]">
+                      Agent sees ONLY opaque handles — Login IDs, Passwords &amp; TOTP inject strictly server-side ({keyStorage?.storage || 'file'} KEK)
+                    </div>
+                  </div>
+                </div>
+                {keyStorage?.secretToolAvailable && keyStorage.storage !== 'keychain' && (
+                  <GlassButton
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    icon={<HugeiconsIcon icon={Key01Icon} />}
+                    onClick={async () => {
+                      const r = await api.migrateVaultKeyToKeychain();
+                      if (r.ok) toast.success('Master key moved to GNOME Keyring');
+                      else toast.error(r.error || 'Migration failed');
+                      await refreshAll();
+                    }}
+                  >
+                    Wrap KEK in Keyring
+                  </GlassButton>
+                )}
+              </div>
+
+              <div className="divide-y divide-[var(--stroke-secondary)] rounded-xl border border-[var(--stroke-secondary)]">
+                {vaultSecrets.length === 0 ? (
+                  <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">No Vault logins yet.</div>
+                ) : (
+                  vaultSecrets.map((sec) => (
+                    <div key={sec.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                            {sec.handle || sec.label}
+                          </span>
+                          {sec.hasTotp && <GlassBadge dotColor="#10b981">TOTP</GlassBadge>}
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--text-secondary)]">
+                          {sec.domain || 'unbound'} · {sec.maskedLoginId ? `${sec.maskedLoginId} · ` : ''}{sec.maskedValue}
+                        </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={termBusy}
-                          onClick={() => handleStartSession()}
-                          data-testid="new-terminal-session-btn"
-                          className="press-scale inline-flex items-center gap-1 rounded-full bg-[var(--fill-primary)] px-3 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          <span>New Shell</span>
-                        </button>
-                        {activeSession?.running && (
-                          <button
-                            type="button"
-                            onClick={() => void api.signalTerminal(activeSession.id, 'SIGINT')}
-                            className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                          >
-                            Ctrl+C
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {sessions.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {sessions.map((s) => (
-                          <div
-                            key={s.id}
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] ${
-                              s.id === activeSession?.id
-                                ? 'border-[var(--stroke-primary)] bg-[var(--cell-bg)] text-[var(--text-primary)]'
-                                : 'border-transparent bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setActiveSessionId(s.id)}
-                              className="cursor-pointer font-mono"
+                        <GlassButtonGroup size="sm" material="clear" aria-label={`Blind-fill ${sec.label}`}>
+                          {(['browser', 'zen', 'desktop'] as const).map((tgt) => (
+                            <GlassButtonGroupItem
+                              key={tgt}
+                              onClick={async () => {
+                                try {
+                                  const r = await api.blindFillVault({ secretId: sec.id, target: tgt });
+                                  if (r.ok) toast.success(`Blind-filled ${r.filledFields?.join(', ')} into ${tgt}`);
+                                  else toast.error(r.error || `Failed on ${tgt}`);
+                                } catch (err) {
+                                  toast.error(err instanceof Error ? err.message : `Failed on ${tgt}`);
+                                }
+                              }}
                             >
-                              {s.title} · {s.sandbox} {s.running ? '●' : '○'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void api.closeTerminalSession(s.id).then(refreshAll)}
-                              aria-label="Close session"
-                              className="opacity-60 hover:opacity-100 cursor-pointer"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <pre
-                      ref={termLogRef}
-                      data-testid="terminal-output-view"
-                      className="lark-scroll flex-1 min-h-0 overflow-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-4 font-mono text-[12.5px] leading-[1.45] text-[#e7eaf0] whitespace-pre-wrap select-text"
-                    >
-                      {activeSession
-                        ? stripAnsiForDisplay(activeSession.buffer) || `Connected to ${activeSession.title} (${activeSession.cwd}). Ready.`
-                        : 'Click "New Shell" or type a command below to start a persistent Bubblewrap/Host POSIX PTY.'}
-                    </pre>
-
-                    <form onSubmit={handleRunCommand} className="flex items-center gap-2">
-                      <div className="flex flex-1 items-center gap-2 rounded-full border border-[var(--stroke-primary)] bg-[var(--cell-bg)] px-4 py-2">
-                        <span className="font-mono text-[12.5px] text-[var(--text-secondary)]">$</span>
-                        <input
-                          type="text"
-                          value={cmdInput}
-                          onChange={(e) => setCmdInput(e.target.value)}
-                          placeholder="Run command or send stdin to interactive PTY…"
-                          data-testid="terminal-command-input"
-                          className="flex-1 bg-transparent font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
+                              Fill {tgt}
+                            </GlassButtonGroupItem>
+                          ))}
+                        </GlassButtonGroup>
+                        <GlassButton
+                          type="button"
+                          size="sm"
+                          material="clear"
+                          className="w-8 !px-0"
+                          aria-label={`Delete ${sec.label}`}
+                          onClick={() => void api.deleteVaultSecret(sec.id).then(refreshAll)}
+                          icon={<HugeiconsIcon icon={Delete01Icon} />}
                         />
                       </div>
-                      <button
-                        type="submit"
-                        disabled={termBusy}
-                        data-testid="terminal-send-btn"
-                        className="press-scale rounded-full bg-[var(--fill-primary)] px-4 py-2 text-[12.5px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
-                      >
-                        Run
-                      </button>
-                    </form>
-                  </div>
+                    </div>
+                  ))
                 )}
+              </div>
 
-                {tab === 'browser' && (
-                  <div className="lark-scroll flex-1 min-h-0 overflow-y-auto p-5 space-y-4" data-testid="workspace-browser-pane">
-                    {/* Zen Companion Sync Card */}
-                    <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                            Zen Browser Companion &amp; Session Sync
-                          </div>
-                          <div className="text-[12px] text-[var(--text-secondary)]">
-                            {zenStatus?.connected
-                              ? `Connected live · ${zenStatus.activeTabs.length} Zen tab(s) · ${zenStatus.syncedCookiesCount} session cookies mirrored`
-                              : `Native Host ready · Load extensions/lark-zen-bridge in Zen to drive logged-in tabs directly`}
-                          </div>
-                        </div>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                            zenStatus?.connected
-                              ? 'bg-emerald-500/20 text-emerald-400'
-                              : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {zenStatus?.connected ? 'Zen Live Connected' : 'Bridge Ready'}
-                        </span>
-                      </div>
-
-                      <div className="text-[11.5px] font-mono text-[var(--text-secondary)] break-all">
-                        Extension: {zenStatus?.extensionDir} · Profiles: {zenStatus?.zenProfilesFound?.join(', ') || 'none detected'}
-                      </div>
-
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const r = await api.openZenDebugging();
-                            toast.info(r.note || 'Opened Zen debugging page');
-                            await refreshAll();
-                          }}
-                          className="press-scale rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
-                        >
-                          Open Zen about:debugging
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              const r = await api.syncZenSession();
-                              toast.success(r.summary || 'Synced Zen session');
-                              await refreshAll();
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : 'Enable Lark Bridge in Zen first');
-                            }
-                          }}
-                          className="rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                        >
-                          Sync Logged-In Zen Cookies
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Controlled Chromium CDP & Lark Firefox */}
-                    <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                            Lark Agent Browser (Chromium CDP &amp; Playwright Firefox)
-                          </div>
-                          <div className="text-[12px] text-[var(--text-secondary)]">
-                            {cuStatus?.browser?.connected
-                              ? `CDP Connected · ${cuStatus.browser.tabs.length} tab(s) at ${cuStatus.browser.cdpUrl}`
-                              : 'Launch managed Chromium CDP or persistent Firefox with synced Zen cookies'}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void refreshAll()}
-                          className="rounded-full bg-[var(--fill-tertiary)] p-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap gap-2">
-                        <input
-                          type="text"
-                          value={browserUrlInput}
-                          onChange={(e) => setBrowserUrlInput(e.target.value)}
-                          placeholder="https://..."
-                          className="flex-1 min-w-[220px] rounded-full border border-[var(--stroke-secondary)] bg-[var(--bg-30)] px-3.5 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const r = await api.launchConnectedBrowser({ startUrl: browserUrlInput });
-                            if (r.connected) toast.success('Agent Chromium ready');
-                            else toast.error(r.error || 'Launch failed');
-                            await refreshAll();
-                          }}
-                          className="rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
-                        >
-                          Launch Chromium CDP
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const r = await api.browserAction({
-                              action: 'open_tab',
-                              engine: 'lark-firefox',
-                              url: browserUrlInput,
-                            });
-                            if (r.ok) toast.success(r.summary || 'Opened Lark Firefox tab');
-                            else toast.error(r.error || 'Failed');
-                            await refreshAll();
-                          }}
-                          className="rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                        >
-                          Open in Lark Firefox
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const r = await api.browserAction({ action: 'screenshot' });
-                            if (r.screenshotBase64) setBrowserScreenshot(r.screenshotBase64);
-                            else toast.error(r.error || 'Capture failed');
-                          }}
-                          className="rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                        >
-                          Screenshot Tab
-                        </button>
-                      </div>
-
-                      {browserScreenshot && (
-                        <img
-                          src={`data:image/jpeg;base64,${browserScreenshot}`}
-                          alt="Controlled browser view"
-                          className="max-h-[260px] w-full rounded-xl border border-[var(--stroke-secondary)] object-contain bg-black/50"
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {tab === 'host-vault' && (
-                  <div className="lark-scroll flex-1 min-h-0 overflow-y-auto p-5 space-y-4" data-testid="workspace-host-vault-pane">
-                    {/* Niri Wayland Host Computer Control */}
-                    <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Monitor className="h-4 w-4 text-[var(--text-primary)]" />
-                          <div>
-                            <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                              Niri Wayland Host Desktop Control
-                            </div>
-                            <div className="text-[11.5px] text-[var(--text-secondary)]">
-                              niri IPC · grim · ydotool · wtype · tesseract OCR · bwrap · secret-tool
-                            </div>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const next = !preferences.hostControlAllowed;
-                            await onUpdatePreferences({
-                              hostControlAllowed: next,
-                              computerUseMode: next ? 'host' : 'microvm',
-                            });
-                            await refreshAll();
-                            toast.success(next ? 'Host desktop control enabled' : 'Host desktop control disabled');
-                          }}
-                          className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium cursor-pointer ${
-                            preferences.hostControlAllowed
-                              ? 'bg-amber-500 text-black'
-                              : 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {preferences.hostControlAllowed ? 'Host Control ON' : 'Enable Host Control'}
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={hostBusy}
-                          onClick={async () => {
-                            setHostBusy(true);
-                            try {
-                              const r = await api.runComputerUseAction({ mode: 'host', action: 'list_windows' });
-                              setHostOutput(JSON.stringify(r.data || r, null, 2));
-                            } catch (err) {
-                              setHostOutput(err instanceof Error ? err.message : 'Host control disabled');
-                            } finally {
-                              setHostBusy(false);
-                            }
-                          }}
-                          className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
-                        >
-                          List Niri Windows
-                        </button>
-                        <button
-                          type="button"
-                          disabled={hostBusy}
-                          onClick={async () => {
-                            setHostBusy(true);
-                            try {
-                              const r = await api.runComputerUseAction({ mode: 'host', action: 'ocr_screen' });
-                              setHostOutput(JSON.stringify(r.data || r, null, 2));
-                            } catch (err) {
-                              setHostOutput(err instanceof Error ? err.message : 'OCR failed');
-                            } finally {
-                              setHostBusy(false);
-                            }
-                          }}
-                          className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
-                        >
-                          OCR Screen Coordinates
-                        </button>
-                        <button
-                          type="button"
-                          disabled={hostBusy}
-                          onClick={async () => {
-                            setHostBusy(true);
-                            try {
-                              const r = await api.runComputerUseAction({ mode: 'host', action: 'screenshot' });
-                              if (r.screenshotBase64) setHostScreenshot(r.screenshotBase64);
-                            } catch (err) {
-                              setHostOutput(err instanceof Error ? err.message : 'Screenshot failed');
-                            } finally {
-                              setHostBusy(false);
-                            }
-                          }}
-                          className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
-                        >
-                          Capture Host Screen
-                        </button>
-                      </div>
-
-                      {hostScreenshot && (
-                        <img
-                          src={`data:image/png;base64,${hostScreenshot}`}
-                          alt="Host screen capture"
-                          className="max-h-[200px] w-full rounded-xl border border-[var(--stroke-secondary)] object-contain bg-black/40"
-                        />
-                      )}
-                      {hostOutput && (
-                        <pre className="lark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-3 font-mono text-[11.5px] text-[#e7eaf0] whitespace-pre-wrap">
-                          {hostOutput}
-                        </pre>
-                      )}
-                    </div>
-
-                    {/* Pending Approvals */}
-                    {approvals.length > 0 && (
-                      <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2">
-                        <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                          Pending Vault / Action Approvals ({approvals.length})
-                        </div>
-                        {approvals.map((apr) => (
-                          <div key={apr.id} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--cell-bg)] px-3 py-2">
-                            <div className="min-w-0">
-                              <div className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">{apr.title}</div>
-                              <div className="truncate text-[11.5px] text-[var(--text-secondary)]">{apr.description}</div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await api.resolveApproval(apr.id, true);
-                                  await refreshAll();
-                                  toast.success('Approved');
-                                }}
-                                className="rounded-full bg-emerald-500 px-3 py-1 text-[11.5px] font-medium text-white cursor-pointer"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await api.resolveApproval(apr.id, false);
-                                  await refreshAll();
-                                }}
-                                className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer"
-                              >
-                                Deny
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Zero-Knowledge Security Vault */}
-                    <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Lock className="h-4 w-4 text-[var(--text-primary)]" />
-                          <div>
-                            <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                              Model-Blind Security Vault
-                            </div>
-                            <div className="text-[11.5px] text-[var(--text-secondary)]">
-                              Agent sees ONLY opaque handles — Login IDs, Passwords &amp; TOTP inject strictly server-side ({keyStorage?.storage || 'file'} KEK)
-                            </div>
-                          </div>
-                        </div>
-                        {keyStorage?.secretToolAvailable && keyStorage.storage !== 'keychain' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const r = await api.migrateVaultKeyToKeychain();
-                              if (r.ok) toast.success('Master key moved to GNOME Keyring');
-                              else toast.error(r.error || 'Migration failed');
-                              await refreshAll();
-                            }}
-                            className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)] cursor-pointer"
-                          >
-                            <KeyRound className="h-3.5 w-3.5" />
-                            <span>Wrap KEK in Keyring</span>
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="divide-y divide-[var(--stroke-secondary)] rounded-xl border border-[var(--stroke-secondary)]">
-                        {vaultSecrets.length === 0 ? (
-                          <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">No Vault logins yet.</div>
-                        ) : (
-                          vaultSecrets.map((sec) => (
-                            <div key={sec.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
-                                    {sec.handle || sec.label}
-                                  </span>
-                                  {sec.hasTotp && (
-                                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                                      2FA TOTP
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[11px] font-mono text-[var(--text-secondary)]">
-                                  {sec.domain || 'unbound'} · {sec.maskedLoginId ? `${sec.maskedLoginId} · ` : ''}{sec.maskedValue}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                {(['browser', 'zen', 'desktop'] as const).map((tgt) => (
-                                  <button
-                                    key={tgt}
-                                    type="button"
-                                    onClick={async () => {
-                                      try {
-                                        const r = await api.blindFillVault({ secretId: sec.id, target: tgt });
-                                        if (r.ok) toast.success(`Blind-filled ${r.filledFields?.join(', ')} into ${tgt}`);
-                                        else toast.error(r.error || `Failed on ${tgt}`);
-                                      } catch (err) {
-                                        toast.error(err instanceof Error ? err.message : `Failed on ${tgt}`);
-                                      }
-                                    }}
-                                    className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer capitalize"
-                                  >
-                                    Fill {tgt}
-                                  </button>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() => void api.deleteVaultSecret(sec.id).then(refreshAll)}
-                                  className="p-1.5 text-[var(--text-secondary)] hover:text-rose-400 cursor-pointer"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-
-                      <form
-                        onSubmit={async (e) => {
-                          e.preventDefault();
-                          if (!vLabel.trim() || !vPassword.trim() || vBusy) return;
-                          setVBusy(true);
-                          try {
-                            await api.saveVaultSecret({
-                              label: vLabel.trim(),
-                              domain: vDomain.trim() || undefined,
-                              kind: 'login',
-                              loginId: vLoginId.trim() || undefined,
-                              value: vPassword.trim(),
-                              totpSecret: vTotp.trim() || undefined,
-                              approved: true,
-                            });
-                            setVLabel('');
-                            setVDomain('');
-                            setVLoginId('');
-                            setVPassword('');
-                            setVTotp('');
-                            await refreshAll();
-                            toast.success('Blind Login saved to Vault');
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : 'Save failed');
-                          } finally {
-                            setVBusy(false);
-                          }
-                        }}
-                        className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--stroke-secondary)]"
-                      >
-                        <input
-                          type="text"
-                          value={vLabel}
-                          onChange={(e) => setVLabel(e.target.value)}
-                          placeholder="Label (e.g. GitHub)"
-                          className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--bg-30)] px-3 py-1.5 text-[12px] text-[var(--text-primary)] focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={vDomain}
-                          onChange={(e) => setVDomain(e.target.value)}
-                          placeholder="Bound Domain (e.g. github.com)"
-                          className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--bg-30)] px-3 py-1.5 text-[12px] text-[var(--text-primary)] focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={vLoginId}
-                          onChange={(e) => setVLoginId(e.target.value)}
-                          placeholder="Login ID / Email (never visible to AI)"
-                          className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--bg-30)] px-3 py-1.5 text-[12px] font-mono text-[var(--text-primary)] focus:outline-none"
-                        />
-                        <input
-                          type="password"
-                          value={vPassword}
-                          onChange={(e) => setVPassword(e.target.value)}
-                          placeholder="Password / Secret"
-                          className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--bg-30)] px-3 py-1.5 text-[12px] font-mono text-[var(--text-primary)] focus:outline-none"
-                        />
-                        <input
-                          type="password"
-                          value={vTotp}
-                          onChange={(e) => setVTotp(e.target.value)}
-                          placeholder="2FA TOTP Base32 or otpauth:// (optional)"
-                          className="sm:col-span-1 rounded-xl border border-[var(--stroke-secondary)] bg-[var(--bg-30)] px-3 py-1.5 text-[12px] font-mono text-[var(--text-primary)] focus:outline-none"
-                        />
-                        <button
-                          type="submit"
-                          disabled={vBusy || !vLabel.trim() || !vPassword.trim()}
-                          className="press-scale inline-flex items-center justify-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-4 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-40"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          <span>Save Blind Login</span>
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-                )}
-              </Squircle>
-            </motion.div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!vLabel.trim() || !vPassword.trim() || vBusy) return;
+                  setVBusy(true);
+                  try {
+                    await api.saveVaultSecret({
+                      label: vLabel.trim(),
+                      domain: vDomain.trim() || undefined,
+                      kind: 'login',
+                      loginId: vLoginId.trim() || undefined,
+                      value: vPassword.trim(),
+                      totpSecret: vTotp.trim() || undefined,
+                      approved: true,
+                    });
+                    setVLabel('');
+                    setVDomain('');
+                    setVLoginId('');
+                    setVPassword('');
+                    setVTotp('');
+                    await refreshAll();
+                    toast.success('Blind Login saved to Vault');
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : 'Save failed');
+                  } finally {
+                    setVBusy(false);
+                  }
+                }}
+                className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--stroke-secondary)]"
+              >
+                <GlassInput
+                  size="md"
+                  value={vLabel}
+                  onValueChange={setVLabel}
+                  placeholder="Label (e.g. GitHub)"
+                  aria-label="Vault label"
+                />
+                <GlassInput
+                  size="md"
+                  value={vDomain}
+                  onValueChange={setVDomain}
+                  placeholder="Bound Domain (e.g. github.com)"
+                  aria-label="Bound domain"
+                />
+                <GlassInput
+                  size="md"
+                  value={vLoginId}
+                  onValueChange={setVLoginId}
+                  placeholder="Login ID / Email (never visible to AI)"
+                  aria-label="Login ID"
+                />
+                <GlassInput
+                  size="md"
+                  type="password"
+                  value={vPassword}
+                  onValueChange={setVPassword}
+                  placeholder="Password / Secret"
+                  aria-label="Password or Secret"
+                />
+                <GlassInput
+                  size="md"
+                  type="password"
+                  value={vTotp}
+                  onValueChange={setVTotp}
+                  placeholder="2FA TOTP Base32 or otpauth:// (optional)"
+                  aria-label="TOTP secret"
+                />
+                <GlassButton
+                  type="submit"
+                  size="md"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white"
+                  disabled={vBusy || !vLabel.trim() || !vPassword.trim()}
+                  icon={<HugeiconsIcon icon={Tick01Icon} />}
+                >
+                  Save Blind Login
+                </GlassButton>
+              </form>
+            </div>
           </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </GlassDialogContent>
+    </GlassDialog>
   );
-
-  if (typeof document === 'undefined') return null;
-  return createPortal(modal, document.body);
 };
