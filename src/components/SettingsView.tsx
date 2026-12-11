@@ -1924,7 +1924,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <GlassAccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Execution Target Mode</span>
-                    <GlassBadge dotColor="#3291FF">{preferences.computerUseMode || 'microvm'}</GlassBadge>
+                    <GlassBadge dotColor="#3291FF">
+                      {preferences.computerUseMode === 'browser-cdp'
+                        ? 'CDP'
+                        : preferences.computerUseMode === 'host'
+                          ? 'Host'
+                          : 'VM'}
+                    </GlassBadge>
                   </div>
                 </GlassAccordionTrigger>
                 <GlassAccordionContent>

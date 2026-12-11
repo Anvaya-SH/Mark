@@ -507,7 +507,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
               />
             )}
-            <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap font-mono">
+            <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap font-mono">
               {breadcrumbs.map((bc, idx) => (
                 <React.Fragment key={bc.path}>
                   {idx > 0 && <HugeiconsIcon icon={ArrowRight01Icon} className="size-3 shrink-0 opacity-45" />}
