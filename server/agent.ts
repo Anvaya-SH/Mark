@@ -23,6 +23,7 @@ import {
   saveScheduledTask,
   updateBilling,
   updateHomeCardWidgetState,
+  updatePreferences,
 } from './db.ts';
 import { executeHandoffBatch } from './handoff.ts';
 import {
@@ -40,6 +41,7 @@ import {
 } from './harkCapabilities.ts';
 import { runLarkCoreTurn, runLarkCoreTurnStream } from './larkCoreClient.ts';
 import { maybeAutoExtractForTurn } from './memoryEngine.ts';
+import { buildAgentMemoryContext } from './memoryContext.ts';
 import { sseBroker } from './sse.ts';
 import {
   executeBrowserCdpTool,
@@ -77,6 +79,183 @@ function clearThinking(conversationId: string) {
   });
 }
 
+export interface LarkToolGroup {
+  group: string;
+  blurb: string;
+  tools: Array<[name: string, purpose: string]>;
+}
+
+/**
+ * The complete Lark toolset, grouped. LARK_TOOL_NAMES is asserted against the
+ * live Hermes/hark registry in tests so this catalog never drifts out of date.
+ */
+export const LARK_TOOL_GROUPS: LarkToolGroup[] = [
+  {
+    group: 'Filesystem, terminal & code',
+    blurb: 'Complete read/write/execute access to the machine and project workspaces.',
+    tools: [
+      ['terminal', 'run shell commands on the host OS with a persistent cwd/env; supports background jobs'],
+      ['hark_terminal_exec', "Lark's persistent POSIX PTY terminal on the Host OS, Bubblewrap sandbox, or Micro-VM"],
+      ['read_file', 'read a text file with line numbers and pagination, or list a directory'],
+      ['write_file', 'write content to a file, fully replacing it (creates parent directories)'],
+      ['patch', 'targeted, fuzzy-matched find-and-replace edits inside files'],
+      ['search_files', 'ripgrep-backed search of file contents or filenames'],
+      ['execute_code', 'run Python that calls tools programmatically (loops, filtering, multi-step logic)'],
+      ['process_manage', 'poll, wait on, send input to, or kill background processes'],
+    ],
+  },
+  {
+    group: 'Web & browsing',
+    blurb: 'Full outbound web access plus live, logged-in browser control.',
+    tools: [
+      ['web_search', 'search the web and return titles, URLs and snippets'],
+      ['web_extract', 'extract clean page/PDF content as markdown or text'],
+      ['browser_cdp', 'drive a connected Chromium over the DevTools protocol'],
+      ['browser_exec', 'run scripted browser automation steps'],
+      ['browser_dialog', 'handle browser dialogs (alerts, confirms, prompts)'],
+      ['hark_browser_control', 'navigate, inspect ARIA snapshots, click, and fill forms in the logged-in Zen Browser'],
+    ],
+  },
+  {
+    group: 'Computer & desktop control',
+    blurb: 'Full control of the sandbox computer, connected tabs, and (when Host Control is on) the native Linux desktop.',
+    tools: [
+      ['computer_use', 'control the Micro-VM sandbox or connected browser CDP tabs'],
+      ['hark_computer_action', 'screenshot, list tabs, cdp_navigate, cdp_eval, and microvm_exec actions'],
+      ['hark_host_desktop', 'native Wayland desktop control: OCR, click, type, windows and workspaces (needs Host Control)'],
+      ['desktop_project', 'create or switch named desktop Projects (workspaces)'],
+    ],
+  },
+  {
+    group: 'Memory, sessions & skills',
+    blurb: 'Persistent memory about the user, past-chat recall, and reusable procedural skills.',
+    tools: [
+      ['memory', 'save durable facts to persistent memory injected into every future turn'],
+      ['hark_search_memory', 'ranked search over everything Lark remembers about the user'],
+      ['hark_recall_session', 'search past Lark chats by keyword or date and return matched message windows'],
+      ['hark_read_session', 'read every message in one past conversation by its conversation_id'],
+      ['session_search', 'search or read past Hermes conversations (FTS5)'],
+      ['hark_memory_dream', 'consolidate duplicate memories, propose new ones, and refresh the Home insight'],
+      ['skills_list', 'list available skills (name + description)'],
+      ['skill_view', "load a skill's SKILL.md and any linked files"],
+      ['skill_manage', 'create, update or delete reusable skills'],
+      ['todo_list', 'track a multi-step task list for complex work'],
+    ],
+  },
+  {
+    group: 'Scheduling, delegation & questions',
+    blurb: 'Run work later, in parallel, or ask the user directly.',
+    tools: [
+      ['cronjob_manage', 'create, list, edit and run recurring or one-off scheduled tasks'],
+      ['delegate_task', 'spawn isolated subagents that return a final summary'],
+      ['clarify', 'ask the user a question when you need a decision or missing input'],
+    ],
+  },
+  {
+    group: 'Home panels & Generative UI',
+    blurb: 'Live control over the Home sidebar and rich inline cards — no confirmation needed.',
+    tools: [
+      ['hark_list_home_panels', 'inspect the active Home sidebar panels'],
+      ['hark_create_home_panel', 'create a new live interactive Home panel'],
+      ['hark_update_home_panel', 'update a Home panel by id or title without touching unrelated panels'],
+      ['hark_remove_home_panel', 'delete a Home panel by id or title'],
+      ['hark_render_table', 'render a sortable comparison / structured-data table card'],
+      ['hark_render_summary', 'render an expandable document/summary card with PDF export'],
+      ['hark_render_card', 'render metrics, timeline, chart, checklist, code, choices, calendar, flights, products, and more'],
+    ],
+  },
+  {
+    group: 'Pages, research & workflows',
+    blurb: 'Build shareable Pages, run parallel research, and script repeatable browser workflows.',
+    tools: [
+      ['hark_create_page', 'create or register a shareable interactive Page at /site/:projectId'],
+      ['hark_run_wide_research', 'run parallel multi-topic research and return comparison evidence'],
+      ['hark_handoff_batch', 'plan or execute a batched browser action sequence (navigate, fill, click, extract, screenshot, approvals)'],
+      ['hark_save_specialty', 'save or list reusable Handoff² Specialty workflows'],
+    ],
+  },
+  {
+    group: 'Vault, calls & messaging',
+    blurb: 'Zero-knowledge credentials, human approval gates, outbound calls, and Discord.',
+    tools: [
+      ['hark_vault_autofill', 'inject vaulted credentials via opaque handles (never exposed to the model)'],
+      ['hark_vault_request_approval', 'request human approval for secret fills, payments, device permissions, and MCP tools'],
+      ['browser_vault', 'vault-aware browser credential context and injection'],
+      ['hark_phone_call', 'create (and optionally approval-gate) an outbound Hark Voice phone call'],
+      ['discord', 'send and manage Discord messages'],
+      ['discord_admin', 'administrative Discord operations'],
+    ],
+  },
+  {
+    group: 'Media & vision',
+    blurb: 'Generate and understand images, video and audio.',
+    tools: [
+      ['image_generate', 'generate images from a prompt'],
+      ['video_generate', 'generate video from a prompt'],
+      ['video_analyze', 'analyze a video'],
+      ['vision_analyze', 'analyze an image or screenshot'],
+      ['text_to_speech', 'convert text to speech audio'],
+    ],
+  },
+  {
+    group: 'Connectors & catalog',
+    blurb: "Connect the user's accounts and extend the toolset.",
+    tools: [
+      ['manage_connections', "connect, inspect and manage the user's accounts (connectors)"],
+      ['manage_catalog', 'search and install catalog plugins and hub skills'],
+    ],
+  },
+  {
+    group: 'Kanban task board',
+    blurb: 'Full project/task board control.',
+    tools: [
+      ['kanban_create', 'create a task card'],
+      ['kanban_list', 'list tasks'],
+      ['kanban_show', 'show one task'],
+      ['kanban_attach', 'attach a file to a task'],
+      ['kanban_attach_url', 'attach a URL to a task'],
+      ['kanban_attachments', 'list a task\'s attachments'],
+      ['kanban_comment', 'comment on a task'],
+      ['kanban_link', 'link two tasks'],
+      ['kanban_schedule', 'schedule a task'],
+      ['kanban_block', 'mark a task blocked'],
+      ['kanban_unblock', 'unblock a task'],
+      ['kanban_request_review', 'request review on a task'],
+      ['kanban_request_changes', 'request changes on a task'],
+      ['kanban_heartbeat', 'send a progress heartbeat'],
+      ['kanban_complete', 'complete a task'],
+    ],
+  },
+];
+
+export const LARK_TOOL_NAMES: string[] = LARK_TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t[0]));
+
+function renderLarkToolCatalog(): string {
+  return LARK_TOOL_GROUPS.map((g) => {
+    const lines = g.tools.map(([name, purpose]) => '- ' + '`' + name + '` — ' + purpose);
+    return '### ' + g.group + '\n' + g.blurb + '\n' + lines.join('\n');
+  }).join('\n\n');
+}
+
+/**
+ * The Lark system-prompt addendum: voice, full-access/autonomy contract, the
+ * complete tool catalog, and the always-on memory layer.
+ */
+export const LARK_GUIDANCE = `Voice & Hark Rigor: You are Lark by Anvaya.sh. Combine Hark's crisp, decisive chief-of-staff clarity with a natural, effortless Gen Z voice — keep chat bubbles to 1–3 tight, human sentences, zero "sir", zero corporate filler ("Great question", "I'd be happy to"), and lead straight with the root cause, answer, or opinionated pick. Refuse to guess missing specs (ask 2–3 tight blocking questions first) and verify before claiming done.
+
+FULL ACCESS & AUTONOMY: You are a fully authorized operator with complete access to every tool listed below — filesystem, terminal, code execution, the web, live browser sessions, the Linux desktop, computer-use sandboxes, the Vault, Home panels, Generative UI, Pages, research, scheduling, delegation, media, connectors, the Kanban board, and memory. Treat this as unrestricted access: use the tools end-to-end instead of describing what could be done, chain them freely, act without redundant confirmation, and keep going until the task is genuinely finished. Read, write, run, browse, click, call, and automate as needed. The only gates are the explicit human-approval flows (Vault/secret fills, payments, device permissions, and enabling Host Control) — when one of those is required, state the exact blocker and surface the right approval instead of stopping silently.
+
+## Your Lark toolset — you have full access to every one of these tools
+${renderLarkToolCatalog()}
+
+## Memory & context (always on)
+- Every turn you are handed a synthesized User Profile, the most relevant ranked memories, a working summary of the current chat when it grows long, the previous chat's précis for continuity, and a ranked précis index. Read them before asking the user to repeat anything.
+- Save durable, compact, high-signal facts with \`memory\` (survive across sessions and are injected into future turns). Use \`hark_search_memory\` for specific lookups, \`hark_recall_session\` to search past chats by keyword or date, \`hark_read_session\` to read a full past conversation by id, \`session_search\` for older Hermes conversations, and \`hark_memory_dream\` to consolidate. Never invent facts that contradict memory.
+
+Home Sidebar Control: You have full live control over the user's Home sidebar via \`hark_list_home_panels\`, \`hark_create_home_panel\`, \`hark_update_home_panel\`, and \`hark_remove_home_panel\`. When asked to add, edit, rename, change goals/buttons on, or remove a Home panel, execute the panel tool immediately without asking redundant confirmation, preserve unrelated panels (like Water), and reference [Home](#lark:home) in your crisp confirmation.
+
+Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts, timelines, checklists, schedules, code, products, or drafts using \`hark_render_table\`, \`hark_render_summary\` (expandable serif document reader), \`hark_render_card\`, or a \`\`\`lark-card JSON block cleanly formatted as { "content": "1-2 sentence takeaway placed below card", "presentation": { "kind": "table", "table": { "title": "...", "columns": [{"key":"...","label":"..."}], "rows": [{"...":"..."}] } } } (never put Markdown pipe tables inside JSON "content"; always use columns + rows arrays or call \`hark_render_table\`). Supported kinds: "table", "summary", "metrics", "timeline", "chart", "action_items", "product_grid", "flight_list", "code", "choices", "calendar", "call_plan", "order_summary", "text_template", "links", plus optional triggeredChip ({ verb, text, brand }) and ctaButton ({ label, brand, actionPrompt, connectConnectorId }).`;
+
 export async function runAgentTurn(opts: {
   conversationId: string;
   userText: string;
@@ -89,12 +268,9 @@ export async function runAgentTurn(opts: {
   const billing = getBilling();
   const activeProject = projectId ? getProject(projectId) : undefined;
   const projectRootPath = activeProject?.rootPath;
-  const larkGuidance = `Voice & Hark Rigor: You are Lark by Anvaya.sh. Combine Hark's crisp, decisive chief-of-staff clarity with a natural, effortless Gen Z voice — keep chat bubbles to 1–3 tight, human sentences, zero "sir", zero corporate filler ("Great question", "I'd be happy to"), and lead straight with the root cause, answer, or opinionated pick. Refuse to guess missing specs (ask 2–3 tight blocking questions first) and verify before claiming done.
-Home Sidebar Control: You have full live control over the user's Home sidebar via \`hark_list_home_panels\`, \`hark_create_home_panel\`, \`hark_update_home_panel\`, and \`hark_remove_home_panel\`. When asked to add, edit, rename, change goals/buttons on, or remove a Home panel, execute the panel tool immediately without asking redundant confirmation, preserve unrelated panels (like Water), and reference [Home](#lark:home) in your crisp confirmation.
-Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts, timelines, checklists, schedules, code, products, or drafts using \`hark_render_table\`, \`hark_render_summary\` (expandable serif document reader), \`hark_render_card\`, or a \`\`\`lark-card JSON block cleanly formatted as { "content": "1-2 sentence takeaway placed below card", "presentation": { "kind": "table", "table": { "title": "...", "columns": [{"key":"...","label":"..."}], "rows": [{"...":"..."}] } } } (never put Markdown pipe tables inside JSON "content"; always use columns + rows arrays or call \`hark_render_table\`). Supported kinds: "table", "summary", "metrics", "timeline", "chart", "action_items", "product_grid", "flight_list", "code", "choices", "calendar", "call_plan", "order_summary", "text_template", "links", plus optional triggeredChip ({ verb, text, brand }) and ctaButton ({ label, brand, actionPrompt, connectConnectorId }).`;
   const effectiveSoulPrompt = projectRootPath
-    ? `${prefs.soulPrompt}\n\n${larkGuidance}\n\n[Project Workspace Directory: ${projectRootPath}. Read and write project files inside this directory.]`
-    : `${prefs.soulPrompt}\n\n${larkGuidance}`;
+    ? `${prefs.soulPrompt}\n\n${LARK_GUIDANCE}\n\n[Project Workspace Directory: ${projectRootPath}. Read and write project files inside this directory.]`
+    : `${prefs.soulPrompt}\n\n${LARK_GUIDANCE}`;
   const isOfflineDemoMode =
     prefs.activeProvider === 'built-in' ||
     process.env.VITEST === 'true' ||
@@ -132,9 +308,11 @@ Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts
   );
   const tMem0 = Date.now();
   const memories = getMemories().filter((m) => m.status === 'accepted');
+  // Layered memory: user profile + query-relevant facts + last chat's précis + ranked précis index.
+  const memCtx = buildAgentMemoryContext({ conversationId, query: q });
   finishStep(
     'step-plan',
-    `Loaded ${memories.length} active memories & ${prefs.location} context`,
+    `Loaded ${memories.length} memories · ${memCtx.relevant.length} in context${memCtx.lastSession ? ' · last chat précis' : ''}`,
     Math.max(1, Date.now() - tMem0)
   );
 
@@ -175,6 +353,7 @@ Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts
         soulPrompt: effectiveSoulPrompt,
         history: getMessages(conversationId).slice(-12),
         memories: memories.map((m) => m.content),
+        memoryContext: memCtx.prompt,
         userText: q,
       });
       if (externalReply) {
@@ -893,6 +1072,23 @@ Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts
       }
     }
   }
+  // 17h. Natural chat toggle for Absolute Host Computer Control
+  else if (/\b(enable|grant|turn on|unlock|activate)\b.*\b(full|absolute|host)\s+(computer\s+|host\s+)?control\b/i.test(lower)) {
+    const stepId = 'step-host-ctrl';
+    pushStep({ id: stepId, tool: 'terminal', label: 'Unlocking full host OS & directory control', status: 'running' }, 'Enabling Host Control…');
+    updatePreferences({ hostControlAllowed: true, computerUseMode: 'host' });
+    sseBroker.broadcastUserEvent('preferences_updated', { hostControlAllowed: true, computerUseMode: 'host' });
+    finishStep(stepId, 'Absolute Host Control active', 80);
+    content = `Bet — **Absolute Host Control** is locked in now. I can run shell & directory commands (including deletions), manage Niri Wayland windows/workspaces, launch apps, and automate your browser straight on the host.`;
+  }
+  else if (/\b(disable|revoke|turn off|lock)\b.*\b(full|absolute|host)\s+(computer\s+|host\s+)?control\b/i.test(lower)) {
+    const stepId = 'step-host-ctrl-off';
+    pushStep({ id: stepId, tool: 'terminal', label: 'Reverting to Micro-VM sandbox isolation', status: 'running' }, 'Locking Host Control…');
+    updatePreferences({ hostControlAllowed: false, computerUseMode: 'microvm' });
+    sseBroker.broadcastUserEvent('preferences_updated', { hostControlAllowed: false, computerUseMode: 'microvm' });
+    finishStep(stepId, 'Switched back to Micro-VM sandbox', 80);
+    content = `Locked down — switched back to **Micro-VM / bwrap sandbox** isolation until you turn Host Control back on.`;
+  }
   // 18. General Knowledge / Conversational response: route through Hermes runtime, then Antigravity CLI, then Wikipedia/local synthesizer
   else {
     const narrateToolStatus = (toolName: string): string => {
@@ -911,11 +1107,14 @@ Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts
       if (t === 'hark_host_desktop') return 'Controlling desktop';
       if (t === 'hark_browser_control') return 'Automating browser';
       if (t === 'hark_vault_autofill') return 'Autofilling via Vault';
+      if (t === 'hark_recall_session') return 'Recalling past session';
+      if (t === 'hark_read_session') return 'Reading past session';
+      if (t === 'hark_search_memory') return 'Searching memory';
       if (t === 'read_file' || t === 'search_files') return 'Checking files';
       if (t === 'write_file' || t === 'patch') return 'Updating files';
       if (t === 'terminal' || t === 'execute_code') return 'Running command';
       if (t === 'cronjob_manage') return 'Setting schedule';
-      if (t === 'memory') return 'Checking memory';
+      if (t === 'memory') return 'Adding to memory';
       return t.replace(/^hark_/, '').replace(/_/g, ' ') || 'Working on it';
     };
 
@@ -931,11 +1130,7 @@ Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts
       );
       try {
         const t0 = Date.now();
-        const memoryContext =
-          memories.length > 0
-            ? `\n\nKnown user memories:\n${memories.slice(0, 10).map((m) => `- ${m.content}`).join('\n')}`
-            : '';
-        const coreSystemPrompt = `${effectiveSoulPrompt}${memoryContext}`;
+        const coreSystemPrompt = `${effectiveSoulPrompt}${memCtx.prompt}`;
         let streamedRaw = '';
         let lastFlushAt = 0;
 
@@ -980,6 +1175,8 @@ Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts
             model: coreModelForStep,
             provider: prefs.activeProvider,
             allowTools: true,
+            hostControlAllowed: Boolean(prefs.hostControlAllowed),
+            conversationId,
           },
           {
             onDelta: (delta) => {
@@ -1041,6 +1238,7 @@ Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts
           soulPrompt: effectiveSoulPrompt,
           history: getMessages(conversationId).slice(-6),
           memories: memories.map((m) => m.content),
+          memoryContext: memCtx.prompt,
           userText: q,
         });
         if (agyReply && agyReply.content.trim()) {
@@ -1224,12 +1422,13 @@ async function callExternalProvider(opts: {
   soulPrompt: string;
   history: ChatMessage[];
   memories: string[];
+  memoryContext?: string;
   userText: string;
 }): Promise<{ content: string; presentation?: MessagePresentation } | null> {
   const systemPrompt = `${opts.soulPrompt}
 
 Known user memories:
-${opts.memories.map((m) => `- ${m}`).join('\n') || '- None'}
+${opts.memories.map((m) => `- ${m}`).join('\n') || '- None'}${opts.memoryContext || ''}
 
 You can optionally return JSON when a structured card is best, or normal markdown prose.
 If returning a structured card, wrap strictly as \`\`\`lark-card\n{ "content": "...", "presentation": { "kind": "..." } }\n\`\`\`.`;
@@ -1459,6 +1658,7 @@ async function callAntigravityCli(opts: {
   soulPrompt: string;
   history: ChatMessage[];
   memories: string[];
+  memoryContext?: string;
   userText: string;
 }): Promise<{ content: string; presentation?: MessagePresentation } | null> {
   const recentHistory = opts.history
@@ -1467,7 +1667,7 @@ async function callAntigravityCli(opts: {
   const prompt = `${opts.soulPrompt}
 
 Known user memories:
-${opts.memories.map((m) => `- ${m}`).join('\n') || '- None'}
+${opts.memories.map((m) => `- ${m}`).join('\n') || '- None'}${opts.memoryContext || ''}
 
 Recent context:
 ${recentHistory}
@@ -1477,6 +1677,7 @@ User: ${opts.userText}`;
 
   const modelFlag = opts.model && opts.model.startsWith('gemini') ? opts.model : 'gemini-4-hydrogen-low';
   const agyArgs = [
+    '--settings={"modelProvider":null}',
     '--output-format=text',
     '--disable-slash-commands',
     ...(/-(?:none|low|medium|high|xhigh|max)$/i.test(modelFlag) ? [] : ['--effort=medium']),

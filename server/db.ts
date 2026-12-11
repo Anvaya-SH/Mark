@@ -10,18 +10,22 @@ import type {
   ChatMessage,
   ComputerUseLogEntry,
   ConnectorItem,
+  ConversationSummaryItem,
   HandoffRunEntry,
   HomeCard,
   MailMessageItem,
   MemoryItem,
+  MemoryKind,
   PhoneCallRecord,
   ProjectItem,
   ScheduledTaskItem,
+  SessionPrecis,
   SpecialtyItem,
   UserPreferences,
   VaultSecretItem,
   WalletCardData,
 } from '../shared/types.ts';
+import { tokenize } from './memoryRetrieval.ts';
 import {
   encryptVaultSecret,
   getVaultKeyStorageInfo,
@@ -132,6 +136,17 @@ db.exec(`
     source_type TEXT,
     extracted_date TEXT,
     confidence REAL,
+    kind TEXT,
+    subject_key TEXT,
+    importance REAL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    access_count INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at TEXT,
+    last_seen_at TEXT,
+    source_conversation_id TEXT,
+    source_message_id TEXT,
+    tags_json TEXT,
+    updated_at TEXT,
     createdAt TEXT NOT NULL
   );
 
@@ -204,6 +219,19 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_approvals_created ON approval_requests(created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS session_precis (
+    conversationId TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    precis TEXT NOT NULL,
+    summary TEXT,
+    bullets_json TEXT,
+    topics_json TEXT,
+    entities_json TEXT,
+    open_threads_json TEXT,
+    messageCount INTEGER NOT NULL DEFAULT 0,
+    updatedAt TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS phone_calls (
     id TEXT PRIMARY KEY,
     target_name TEXT NOT NULL,
@@ -246,6 +274,22 @@ ensureColumn('projects', 'root_path', 'TEXT');
 ensureColumn('memories', 'source_type', 'TEXT');
 ensureColumn('memories', 'extracted_date', 'TEXT');
 ensureColumn('memories', 'confidence', 'REAL');
+ensureColumn('memories', 'kind', 'TEXT');
+ensureColumn('memories', 'subject_key', 'TEXT');
+ensureColumn('memories', 'importance', 'REAL');
+ensureColumn('memories', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('memories', 'access_count', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('memories', 'last_accessed_at', 'TEXT');
+ensureColumn('memories', 'last_seen_at', 'TEXT');
+ensureColumn('memories', 'source_conversation_id', 'TEXT');
+ensureColumn('memories', 'source_message_id', 'TEXT');
+ensureColumn('memories', 'tags_json', 'TEXT');
+ensureColumn('memories', 'updated_at', 'TEXT');
+ensureColumn('session_precis', 'summary', 'TEXT');
+ensureColumn('session_precis', 'bullets_json', 'TEXT');
+ensureColumn('session_precis', 'topics_json', 'TEXT');
+ensureColumn('session_precis', 'entities_json', 'TEXT');
+ensureColumn('session_precis', 'open_threads_json', 'TEXT');
 
 function getKv<T>(key: string): T | null {
   const row = db.prepare('SELECT valueJson FROM kv_store WHERE key = ?').get(key) as { valueJson: string } | undefined;
@@ -995,6 +1039,19 @@ export function getMessageById(id: string): ChatMessage | null {
 }
 
 export function saveMessage(msg: ChatMessage): void {
+  const now = msg.createdAt || new Date().toISOString();
+  const convRow = db.prepare('SELECT id, title, projectId FROM conversations WHERE id = ?').get(msg.conversationId) as
+    | { id?: string; title?: string; projectId?: string | null }
+    | undefined;
+  if (!convRow?.id) {
+    db.prepare(
+      'INSERT INTO conversations (id, title, projectId, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)'
+    ).run(msg.conversationId, 'New Chat', null, now, now);
+  }
+  const priorUserRow = db
+    .prepare("SELECT COUNT(*) as cnt FROM messages WHERE conversationId = ? AND role = 'user' AND id != ?")
+    .get(msg.conversationId, msg.id) as { cnt: number } | undefined;
+  const isFirstUserMessage = msg.role === 'user' && Number(priorUserRow?.cnt ?? 0) === 0;
   db.prepare(`
     INSERT INTO messages (id, conversationId, role, content, createdAt, updatedAt, replyToMessageId, attachmentsJson, presentationJson, toolRunsJson, readAt, isOnboarding, kindTag, promptsJson)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1020,11 +1077,29 @@ export function saveMessage(msg: ChatMessage): void {
     msg.kindTag ?? 'standard',
     msg.prompts ? JSON.stringify(msg.prompts) : null
   );
-  db.prepare('UPDATE conversations SET updatedAt = ? WHERE id = ?').run(new Date().toISOString(), msg.conversationId);
+  const currentTitle = String(convRow?.title || 'New Chat');
+  let nextTitle = currentTitle;
+  if (
+    isFirstUserMessage &&
+    (!currentTitle || currentTitle === 'New Chat' || currentTitle === 'Lark Thread' || currentTitle === 'Lark Main' || currentTitle === 'Untitled Chat')
+  ) {
+    const cleaned = msg.content.replace(/\s+/g, ' ').trim();
+    if (cleaned.length > 0) {
+      nextTitle = cleaned.length > 52 ? `${cleaned.slice(0, 49)}…` : cleaned;
+    }
+  }
+  db.prepare('UPDATE conversations SET title = ?, updatedAt = ? WHERE id = ?').run(
+    nextTitle,
+    new Date().toISOString(),
+    msg.conversationId
+  );
+  refreshConversationPrecisSync(msg.conversationId);
 }
 
 export function deleteMessage(id: string): void {
+  const row = db.prepare('SELECT conversationId FROM messages WHERE id = ?').get(id) as { conversationId: string } | undefined;
   db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  if (row) refreshConversationPrecisSync(row.conversationId);
 }
 
 export function getHomeCards(): HomeCard[] {
@@ -1248,9 +1323,18 @@ export function toggleConnector(id: string, connected: boolean, accountLabel?: s
   return getConnectors().find((c) => c.id === id) ?? null;
 }
 
-export function getMemories(): MemoryItem[] {
-  const rows = db.prepare('SELECT * FROM memories ORDER BY createdAt DESC').all() as Record<string, unknown>[];
-  return rows.map((r) => ({
+function parseJsonArray(raw: unknown): string[] {
+  if (raw == null) return [];
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function mapMemoryRow(r: Record<string, unknown>): MemoryItem {
+  return {
     id: String(r.id),
     content: String(r.content),
     scope: r.scope as MemoryItem['scope'],
@@ -1259,21 +1343,54 @@ export function getMemories(): MemoryItem[] {
     sourceType: r.source_type ? (String(r.source_type) as MemoryItem['sourceType']) : undefined,
     extractedDate: r.extracted_date ? String(r.extracted_date) : undefined,
     confidence: r.confidence != null ? Number(r.confidence) : undefined,
+    kind: r.kind ? (String(r.kind) as MemoryKind) : undefined,
+    subjectKey: r.subject_key ? String(r.subject_key) : undefined,
+    importance: r.importance != null ? Number(r.importance) : undefined,
+    pinned: r.pinned != null ? Boolean(Number(r.pinned)) : undefined,
+    accessCount: r.access_count != null ? Number(r.access_count) : undefined,
+    lastAccessedAt: r.last_accessed_at ? String(r.last_accessed_at) : undefined,
+    lastSeenAt: r.last_seen_at ? String(r.last_seen_at) : undefined,
+    sourceConversationId: r.source_conversation_id ? String(r.source_conversation_id) : undefined,
+    sourceMessageId: r.source_message_id ? String(r.source_message_id) : undefined,
+    tags: r.tags_json ? parseJsonArray(r.tags_json) : undefined,
+    updatedAt: r.updated_at ? String(r.updated_at) : undefined,
     createdAt: String(r.createdAt),
-  }));
+  };
+}
+
+export function getMemories(): MemoryItem[] {
+  const rows = db.prepare('SELECT * FROM memories ORDER BY createdAt DESC').all() as Record<string, unknown>[];
+  return rows.map(mapMemoryRow);
 }
 
 export function saveMemory(m: MemoryItem): void {
+  const updatedAt = m.updatedAt || new Date().toISOString();
   db.prepare(`
-    INSERT INTO memories (id, content, scope, status, source, source_type, extracted_date, confidence, createdAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO memories (
+      id, content, scope, status, source, source_type, extracted_date, confidence,
+      kind, subject_key, importance, pinned, access_count, last_accessed_at, last_seen_at,
+      source_conversation_id, source_message_id, tags_json, updated_at, createdAt
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       content = excluded.content,
       status = excluded.status,
       scope = excluded.scope,
+      source = excluded.source,
       source_type = COALESCE(excluded.source_type, memories.source_type),
       extracted_date = COALESCE(excluded.extracted_date, memories.extracted_date),
-      confidence = COALESCE(excluded.confidence, memories.confidence)
+      confidence = COALESCE(excluded.confidence, memories.confidence),
+      kind = COALESCE(excluded.kind, memories.kind),
+      subject_key = COALESCE(excluded.subject_key, memories.subject_key),
+      importance = COALESCE(excluded.importance, memories.importance),
+      pinned = excluded.pinned,
+      access_count = MAX(memories.access_count, excluded.access_count),
+      last_accessed_at = COALESCE(excluded.last_accessed_at, memories.last_accessed_at),
+      last_seen_at = COALESCE(excluded.last_seen_at, memories.last_seen_at),
+      source_conversation_id = COALESCE(excluded.source_conversation_id, memories.source_conversation_id),
+      source_message_id = COALESCE(excluded.source_message_id, memories.source_message_id),
+      tags_json = COALESCE(excluded.tags_json, memories.tags_json),
+      updated_at = excluded.updated_at
   `).run(
     m.id,
     m.content,
@@ -1283,12 +1400,38 @@ export function saveMemory(m: MemoryItem): void {
     m.sourceType ?? null,
     m.extractedDate ?? null,
     m.confidence ?? null,
+    m.kind ?? null,
+    m.subjectKey ?? null,
+    m.importance ?? null,
+    m.pinned ? 1 : 0,
+    m.accessCount ?? 0,
+    m.lastAccessedAt ?? null,
+    m.lastSeenAt ?? null,
+    m.sourceConversationId ?? null,
+    m.sourceMessageId ?? null,
+    m.tags && m.tags.length > 0 ? JSON.stringify(m.tags) : null,
+    updatedAt,
     m.createdAt
   );
 }
 
 export function deleteMemory(id: string): void {
   db.prepare('DELETE FROM memories WHERE id = ?').run(id);
+}
+
+/** Reinforce memories that were surfaced to the agent (recency + access stats). */
+export function bumpMemoryAccess(ids: string[], at = new Date().toISOString()): void {
+  if (ids.length === 0) return;
+  const stmt = db.prepare(
+    'UPDATE memories SET access_count = access_count + 1, last_accessed_at = ?, last_seen_at = ? WHERE id = ?'
+  );
+  for (const id of ids) {
+    try {
+      stmt.run(at, at, id);
+    } catch {
+      // ignore unknown ids
+    }
+  }
 }
 
 export function logComputerUseAction(entry: {
@@ -1852,6 +1995,440 @@ export function listPhoneCalls(limit = 30): PhoneCallRecord[] {
     createdAt: Number(r.created_at),
     endedAt: r.ended_at ? Number(r.ended_at) : undefined,
   }));
+}
+
+export function crispLine(text: string, maxLen = 120): string {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[,.\s\-–—•]+|[,.\s\-–—•]+$/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+/** Remove machine/card noise so the précis captures the human-readable gist. */
+function stripForPrecis(text: string): string {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\|[^\n]*\|/g, ' ')
+    .replace(/[#>*_`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const ASSISTANT_ACTION_RE = /\b(ordered|booked|scheduled|created|pinned|logged|updated|removed|added|set|found|drafted|sent|built|generated|confirmed|recalled|opened|ran|fixed|deployed|reviewed|summarized|decided|chose|recommend\w*|picked|suggest\w*|noted|showed)\b[^.!?\n]{0,80}/i;
+
+function assistantHighlight(text: string): string | null {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  const m = clean.match(ASSISTANT_ACTION_RE);
+  if (m) {
+    const phrase = crispLine(m[0], 100);
+    return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+  }
+  return null;
+}
+
+function fallbackResolvedTitle(title: string, userMsgs: string[]): string {
+  const resolved = (title || '').trim();
+  if (resolved && resolved !== 'New Chat' && resolved !== 'Lark Thread' && resolved !== 'Untitled Chat' && resolved !== 'Lark Main') {
+    return resolved;
+  }
+  const first = userMsgs[0] || '';
+  return first ? (first.length > 52 ? `${first.slice(0, 49)}…` : first) : 'New Chat';
+}
+
+/**
+ * Build the structured, bulleted précis for a single chat session.
+ * Deterministic and dependency-free so it works offline; richer than the
+ * earlier single-line summary by capturing asks, outcomes, topics and threads.
+ */
+export function buildSessionPrecis(
+  title: string,
+  msgs: ChatMessage[],
+  conversationId = 'conv-main'
+): SessionPrecis {
+  const cleaned = msgs
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.isOnboarding && m.content.trim())
+    .map((m) => ({ role: m.role, content: stripForPrecis(m.content) }))
+    .filter((m) => m.content.length > 0);
+  const userMsgs = cleaned.filter((m) => m.role === 'user').map((m) => m.content);
+  const assistantMsgs = cleaned.filter((m) => m.role === 'assistant').map((m) => m.content);
+  const resolvedTitle = fallbackResolvedTitle(title, userMsgs);
+
+  if (cleaned.length === 0) {
+    return {
+      conversationId,
+      title: resolvedTitle,
+      summary: 'Empty session (no messages yet).',
+      bullets: [],
+      topics: [],
+      entities: [],
+      openThreads: [],
+      messageCount: 0,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const bullets: string[] = [];
+  const seenBullets = new Set<string>();
+  const pushBullet = (text: string) => {
+    const clean = crispLine(text, 140);
+    const key = clean.toLowerCase();
+    if (clean.length < 4 || seenBullets.has(key)) return;
+    seenBullets.add(key);
+    bullets.push(clean);
+  };
+
+  // User asks: keep the opening ask plus the most recent ones.
+  const askIndexes = new Set<number>();
+  if (userMsgs.length > 0) askIndexes.add(0);
+  for (let i = Math.max(0, userMsgs.length - 4); i < userMsgs.length; i++) askIndexes.add(i);
+  const sortedAsks = Array.from(askIndexes).sort((a, b) => a - b);
+  const askPhrase = (u: string) => {
+    const trimmed = u.replace(/^(hey|hi|hello|yo|ok|okay|so|please|can you|could you|lark)[,:\s]+/i, '');
+    return `Asked: ${crispLine(trimmed || u, 110)}`;
+  };
+  for (const idx of sortedAsks.slice(0, 3)) pushBullet(askPhrase(userMsgs[idx]));
+
+  // Outcomes from the most recent assistant turns.
+  const highlights: string[] = [];
+  for (let i = assistantMsgs.length - 1; i >= 0 && highlights.length < 3; i--) {
+    const h = assistantHighlight(assistantMsgs[i]);
+    if (h && !highlights.some((x) => x.toLowerCase() === h.toLowerCase())) highlights.push(h);
+  }
+  for (const h of highlights) pushBullet(h);
+
+  // Trailing question left open by the user.
+  const lastUser = userMsgs[userMsgs.length - 1] || '';
+  if (/\?\s*$/.test(lastUser) && !/^(why|what|who|when|where|how)\b/i.test(lastUser)) {
+    pushBullet(`Open: ${crispLine(lastUser, 110)}`);
+  }
+
+  const openThreads = bullets.filter((b) => b.startsWith('Open: ')).map((b) => b.slice(6));
+
+  // Topics: most frequent meaningful tokens across the session.
+  const freq = new Map<string, number>();
+  for (const m of cleaned) {
+    for (const t of new Set(tokenize(m.content))) freq.set(t, (freq.get(t) || 0) + 1);
+  }
+  const topics = Array.from(freq.entries())
+    .filter(([t, c]) => c >= 2 && t.length >= 3)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 6)
+    .map(([t]) => t);
+
+  // Entities: capitalized names, quoted phrases, and file-like tokens.
+  const entityFreq = new Map<string, number>();
+  const addEntity = (raw: string) => {
+    const e = raw.replace(/[`"']/g, '').trim();
+    if (e.length < 3 || e.length > 40) return;
+    if (/^(The|This|That|These|Those|User|Lark|Asked|Open|I|It|We|You|And|But|For|With|Best|New|You're)$/i.test(e)) return;
+    entityFreq.set(e, (entityFreq.get(e) || 0) + 1);
+  };
+  const allText = `${cleaned.map((m) => m.content).join('\n')}`;
+  for (const m of allText.match(/\b[A-Z][A-Za-z0-9.]{2,}\b/g) || []) addEntity(m);
+  for (const m of allText.match(/`([A-Za-z0-9_./-]{3,40})`/g) || []) addEntity(m);
+  for (const m of allText.match(/\b[\w.-]+\.(?:ts|tsx|js|py|json|md|sh|css)\b/g) || []) addEntity(m);
+  const entities = Array.from(entityFreq.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 8)
+    .map(([e]) => e);
+
+  const firstAsk = userMsgs[0] || '';
+  const lastAssistant = assistantMsgs[assistantMsgs.length - 1] || '';
+  const lead = firstAsk.length > 90 ? `${firstAsk.slice(0, 87)}…` : firstAsk;
+  const outcome = lastAssistant.length > 90 ? `${lastAssistant.slice(0, 87)}…` : lastAssistant;
+  const summaryRaw = outcome ? `${lead} → ${outcome}` : lead;
+  const summary = crispLine(summaryRaw, 240) || 'Chat session.';
+
+  return {
+    conversationId,
+    title: resolvedTitle,
+    summary,
+    bullets: bullets.slice(0, 6),
+    topics,
+    entities,
+    openThreads,
+    messageCount: msgs.length,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function refreshConversationPrecisSync(conversationId: string): void {
+  try {
+    const conv = db.prepare('SELECT id, title, updatedAt FROM conversations WHERE id = ?').get(conversationId) as
+      | { id?: string; title?: string; updatedAt?: string }
+      | undefined;
+    if (!conv?.id) return;
+    const msgs = getMessages(conversationId);
+    const precis = buildSessionPrecis(String(conv.title || 'New Chat'), msgs, conversationId);
+    db.prepare(`
+      INSERT INTO session_precis (
+        conversationId, title, precis, summary, bullets_json, topics_json, entities_json, open_threads_json, messageCount, updatedAt
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(conversationId) DO UPDATE SET
+        title = excluded.title,
+        precis = excluded.precis,
+        summary = excluded.summary,
+        bullets_json = excluded.bullets_json,
+        topics_json = excluded.topics_json,
+        entities_json = excluded.entities_json,
+        open_threads_json = excluded.open_threads_json,
+        messageCount = excluded.messageCount,
+        updatedAt = excluded.updatedAt
+    `).run(
+      conversationId,
+      precis.title,
+      precis.summary,
+      precis.summary,
+      JSON.stringify(precis.bullets),
+      JSON.stringify(precis.topics),
+      JSON.stringify(precis.entities),
+      JSON.stringify(precis.openThreads),
+      msgs.length,
+      precis.updatedAt
+    );
+  } catch {
+    // Non-fatal précis sync guard
+  }
+}
+
+export function getSessionPrecis(conversationId: string): SessionPrecis | null {
+  const row = db.prepare('SELECT * FROM session_precis WHERE conversationId = ?').get(conversationId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  return {
+    conversationId: String(row.conversationId),
+    title: String(row.title || 'New Chat'),
+    summary: String(row.summary || row.precis || ''),
+    bullets: parseJsonArray(row.bullets_json),
+    topics: parseJsonArray(row.topics_json),
+    entities: parseJsonArray(row.entities_json),
+    openThreads: parseJsonArray(row.open_threads_json),
+    messageCount: row.messageCount != null ? Number(row.messageCount) : 0,
+    updatedAt: String(row.updatedAt || ''),
+  };
+}
+
+export function createConversation(opts?: { id?: string; title?: string; projectId?: string | null }): ConversationSummaryItem {
+  const now = new Date().toISOString();
+  const id = opts?.id || `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const title = (opts?.title || 'New Chat').trim();
+  const projectId = opts?.projectId ?? null;
+  db.prepare(`
+    INSERT INTO conversations (id, title, projectId, createdAt, updatedAt)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET updatedAt = excluded.updatedAt
+  `).run(id, title, projectId, now, now);
+  refreshConversationPrecisSync(id);
+  return {
+    id,
+    title,
+    projectId,
+    precis: 'Empty session (no messages yet).',
+    bullets: [],
+    topics: [],
+    messageCount: 0,
+    updatedAt: now,
+    createdAt: now,
+  };
+}
+
+export function listConversations(includeProjectChats = false): ConversationSummaryItem[] {
+  const rows = (includeProjectChats
+    ? db.prepare(`
+        SELECT c.id, c.title, c.projectId, c.createdAt, c.updatedAt,
+               p.precis AS cachedPrecis, p.bullets_json AS cachedBullets, p.topics_json AS cachedTopics,
+               p.messageCount AS cachedCount
+        FROM conversations c
+        LEFT JOIN session_precis p ON p.conversationId = c.id
+        ORDER BY c.updatedAt DESC
+      `).all()
+    : db.prepare(`
+        SELECT c.id, c.title, c.projectId, c.createdAt, c.updatedAt,
+               p.precis AS cachedPrecis, p.bullets_json AS cachedBullets, p.topics_json AS cachedTopics,
+               p.messageCount AS cachedCount
+        FROM conversations c
+        LEFT JOIN session_precis p ON p.conversationId = c.id
+        WHERE c.projectId IS NULL
+        ORDER BY c.updatedAt DESC
+      `).all()) as Record<string, unknown>[];
+
+  return rows.map((r) => {
+    const id = String(r.id);
+    let precis = r.cachedPrecis ? String(r.cachedPrecis) : '';
+    let bullets = r.cachedBullets ? parseJsonArray(r.cachedBullets) : [];
+    let topics = r.cachedTopics ? parseJsonArray(r.cachedTopics) : [];
+    let count = r.cachedCount !== null && r.cachedCount !== undefined ? Number(r.cachedCount) : -1;
+    let title = String(r.title || 'New Chat');
+    // Rebuild when the row predates the structured précis (bullets never stored).
+    if (!precis || count < 0 || r.cachedBullets === null || r.cachedBullets === undefined) {
+      const msgs = getMessages(id);
+      const built = buildSessionPrecis(title, msgs, id);
+      title = built.title;
+      precis = built.summary;
+      bullets = built.bullets;
+      topics = built.topics;
+      count = msgs.length;
+      if (count > 0) refreshConversationPrecisSync(id);
+    }
+    return {
+      id,
+      title,
+      projectId: r.projectId ? String(r.projectId) : null,
+      precis,
+      bullets,
+      topics,
+      messageCount: count,
+      updatedAt: String(r.updatedAt),
+      createdAt: String(r.createdAt),
+    };
+  });
+}
+
+export function getConversationPrecisIndex(excludeConversationId?: string, limit = 10): SessionPrecis[] {
+  return listConversations(true)
+    .filter((c) => c.id !== excludeConversationId && c.messageCount > 0)
+    .slice(0, Math.max(1, limit))
+    .map((c) => getSessionPrecis(c.id) || {
+      conversationId: c.id,
+      title: c.title,
+      summary: c.precis,
+      bullets: c.bullets || [],
+      topics: c.topics || [],
+      entities: [],
+      openThreads: [],
+      messageCount: c.messageCount,
+      updatedAt: c.updatedAt,
+    });
+}
+
+export interface RecalledSession {
+  conversationId: string;
+  title: string;
+  precis: string;
+  bullets: string[];
+  updatedAt: string;
+  score: number;
+  matchedMessages: Array<{ id: string; role: string; content: string; createdAt: string }>;
+}
+
+export function recallSessionMessages(opts: {
+  conversationId?: string;
+  query?: string;
+  dateHint?: string;
+  excludeConversationId?: string;
+  limit?: number;
+}): RecalledSession[] {
+  const all = listConversations(true).filter((c) => c.messageCount > 0);
+  const tokens = tokenize(opts.query || '');
+  const rawWords = String(opts.query || '')
+    .toLowerCase()
+    .split(/[^a-z0-9_]+/)
+    .filter((t) => t.length >= 2);
+
+  // Chat timestamps are stored as UTC, but relative dates refer to the user's
+  // local calendar day rather than a UTC date or a rolling 24-hour window.
+  const localDate = (date: Date) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+  const timestampDate = (timestamp: string) => {
+    const parsed = new Date(timestamp);
+    return Number.isNaN(parsed.getTime()) ? timestamp.slice(0, 10) : localDate(parsed);
+  };
+  let targetDatePrefix: string | null = null;
+  const hint = String(opts.dateHint || opts.query || '').toLowerCase();
+  if (/\byesterday\b/.test(hint)) {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    targetDatePrefix = localDate(yesterday);
+  } else if (/\btoday\b/.test(hint)) {
+    targetDatePrefix = localDate(new Date());
+  } else {
+    const isoMatch = hint.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+    if (isoMatch) targetDatePrefix = isoMatch[1];
+  }
+
+  const scored: RecalledSession[] = [];
+
+  for (const conv of all) {
+    if (opts.conversationId && conv.id !== opts.conversationId) continue;
+    if (!opts.conversationId && opts.excludeConversationId && conv.id === opts.excludeConversationId) continue;
+    const msgs = getMessages(conv.id).filter((m) => m.role === 'user' || m.role === 'assistant');
+    if (msgs.length === 0) continue;
+
+    let score = opts.conversationId === conv.id ? 50 : 0;
+    const matchedIdx = new Set<number>();
+    const searchableMeta = `${conv.title} ${conv.precis} ${(conv.bullets || []).join(' ')} ${(conv.topics || []).join(' ')}`.toLowerCase();
+    for (const tok of rawWords) {
+      if (searchableMeta.includes(tok)) score += 3;
+    }
+
+    msgs.forEach((m, idx) => {
+      const textLower = m.content.toLowerCase();
+      let msgScore = 0;
+      for (const tok of rawWords) {
+        if (textLower.includes(tok)) msgScore += 2;
+      }
+      for (const tok of tokens) {
+        if (tok.length >= 4 && textLower.includes(tok)) msgScore += 1;
+      }
+      if (targetDatePrefix && timestampDate(m.createdAt) === targetDatePrefix) {
+        msgScore += 3;
+      }
+      if (msgScore > 0) {
+        score += msgScore;
+        matchedIdx.add(idx);
+        if (idx - 1 >= 0) matchedIdx.add(idx - 1);
+        if (idx + 1 < msgs.length) matchedIdx.add(idx + 1);
+      }
+    });
+
+    if (targetDatePrefix && timestampDate(conv.updatedAt) === targetDatePrefix) {
+      score += 4;
+    }
+
+    if (tokens.length === 0 && rawWords.length === 0 && !opts.conversationId && !targetDatePrefix) {
+      score += 1;
+    }
+    if (score <= 0 && (tokens.length > 0 || rawWords.length > 0 || targetDatePrefix)) {
+      continue;
+    }
+
+    const chosen =
+      matchedIdx.size > 0
+        ? Array.from(matchedIdx)
+            .sort((a, b) => a - b)
+            .slice(-12)
+            .map((i) => msgs[i])
+        : msgs.slice(-8);
+
+    scored.push({
+      conversationId: conv.id,
+      title: conv.title,
+      precis: conv.precis,
+      bullets: conv.bullets || [],
+      updatedAt: conv.updatedAt,
+      score,
+      matchedMessages: chosen.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content.slice(0, 1200),
+        createdAt: m.createdAt,
+      })),
+    });
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, Math.max(1, Math.min(8, opts.limit ?? 3)));
 }
 
 export function saveMailMessage(mail: MailMessageItem): MailMessageItem {

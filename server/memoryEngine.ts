@@ -29,6 +29,9 @@ export interface ExtractedMemoryCandidate {
   sourceType: NonNullable<MemoryItem['sourceType']>;
   source: string;
   subjectKey?: string;
+  kind?: MemoryItem['kind'];
+  importance?: number;
+  sourceConversationId?: string;
 }
 
 export interface ExtractDailyMemoriesOptions {
@@ -122,6 +125,24 @@ export function categoryToScope(category: MemoryCategory): MemoryItem['scope'] {
     case 'reminder':
     default:
       return 'personal';
+  }
+}
+
+export function categoryToKind(category: MemoryCategory): MemoryItem['kind'] {
+  switch (category) {
+    case 'preference':
+      return 'preference';
+    case 'project':
+      return 'project';
+    case 'contact':
+      return 'contact';
+    case 'routine':
+      return 'routine';
+    case 'reminder':
+      return 'reminder';
+    case 'fact':
+    default:
+      return 'fact';
   }
 }
 
@@ -505,6 +526,8 @@ function parseAgyJson(raw: string, fallbackDate: string): ExtractedMemoryCandida
       sourceType,
       source: `agy:${category}`,
       subjectKey: inferSubjectKey(content, category),
+      kind: categoryToKind(category),
+      importance: confidence,
     });
   }
   return results;
@@ -515,7 +538,7 @@ async function runAgyExtraction(ctx: ScannedContext, model?: string): Promise<Ex
   const modelFlag = model && model.startsWith('gemini') ? model : 'gemini-4-hydrogen-medium';
   const { stdout } = await execFileAsync(
     'agy',
-    ['-p', '--output-format', 'text', '--disable-slash-commands', '--model', modelFlag, prompt],
+    ['--settings={"modelProvider":null}', '-p', '--output-format', 'text', '--disable-slash-commands', '--model', modelFlag, prompt],
     { timeout: 15000, maxBuffer: 2 * 1024 * 1024 }
   );
   if (!stdout || !stdout.trim()) return [];
@@ -558,6 +581,9 @@ export function extractHeuristicFromTurn(
       sourceType,
       source: `heuristic:${threadId}`,
       subjectKey: subjectKey || inferSubjectKey(c, category),
+      kind: categoryToKind(category),
+      importance: confidence,
+      sourceConversationId: threadId,
     });
   };
 
@@ -783,11 +809,6 @@ function inferSubjectKey(content: string, category: MemoryCategory): string | un
 
 function loadExistingMemories(db: DatabaseSync): MemoryItem[] {
   if (!tableExists(db, 'memories')) return [];
-  const cols = getTableColumns(db, 'memories');
-  const hasSourceType = cols.has('source_type');
-  const hasExtractedDate = cols.has('extracted_date');
-  const hasConfidence = cols.has('confidence');
-
   const rows = db.prepare('SELECT * FROM memories ORDER BY createdAt DESC').all() as Record<string, unknown>[];
   return rows.map((r) => ({
     id: String(r.id),
@@ -795,52 +816,57 @@ function loadExistingMemories(db: DatabaseSync): MemoryItem[] {
     scope: (r.scope as MemoryItem['scope']) || 'personal',
     status: (r.status as MemoryItem['status']) || 'accepted',
     source: String(r.source || 'daily-memory'),
-    sourceType: hasSourceType && r.source_type ? (String(r.source_type) as MemoryItem['sourceType']) : undefined,
-    extractedDate: hasExtractedDate && r.extracted_date ? String(r.extracted_date) : undefined,
-    confidence: hasConfidence && r.confidence != null ? Number(r.confidence) : undefined,
+    sourceType: r.source_type ? (String(r.source_type) as MemoryItem['sourceType']) : undefined,
+    extractedDate: r.extracted_date ? String(r.extracted_date) : undefined,
+    confidence: r.confidence != null ? Number(r.confidence) : undefined,
+    kind: r.kind ? (String(r.kind) as MemoryItem['kind']) : undefined,
+    subjectKey: r.subject_key ? String(r.subject_key) : undefined,
+    importance: r.importance != null ? Number(r.importance) : undefined,
+    lastSeenAt: r.last_seen_at ? String(r.last_seen_at) : undefined,
+    sourceConversationId: r.source_conversation_id ? String(r.source_conversation_id) : undefined,
     createdAt: String(r.createdAt || new Date().toISOString()),
   }));
 }
 
 function persistMemory(db: DatabaseSync, item: MemoryItem): void {
   if (!tableExists(db, 'memories')) return;
-  const cols = getTableColumns(db, 'memories');
-  const hasExtended = cols.has('source_type') && cols.has('extracted_date') && cols.has('confidence');
-
-  if (hasExtended) {
-    db.prepare(`
-      INSERT INTO memories (id, content, scope, status, source, source_type, extracted_date, confidence, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        content = excluded.content,
-        scope = excluded.scope,
-        status = excluded.status,
-        source = excluded.source,
-        source_type = excluded.source_type,
-        extracted_date = excluded.extracted_date,
-        confidence = excluded.confidence
-    `).run(
-      item.id,
-      item.content,
-      item.scope,
-      item.status,
-      item.source,
-      item.sourceType ?? null,
-      item.extractedDate ?? null,
-      item.confidence ?? null,
-      item.createdAt
-    );
-  } else {
-    db.prepare(`
-      INSERT INTO memories (id, content, scope, status, source, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        content = excluded.content,
-        scope = excluded.scope,
-        status = excluded.status,
-        source = excluded.source
-    `).run(item.id, item.content, item.scope, item.status, item.source, item.createdAt);
-  }
+  db.prepare(`
+    INSERT INTO memories (
+      id, content, scope, status, source, source_type, extracted_date, confidence,
+      kind, subject_key, importance, last_seen_at, source_conversation_id, updated_at, createdAt
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      content = excluded.content,
+      scope = excluded.scope,
+      status = excluded.status,
+      source = excluded.source,
+      source_type = COALESCE(excluded.source_type, memories.source_type),
+      extracted_date = COALESCE(excluded.extracted_date, memories.extracted_date),
+      confidence = COALESCE(excluded.confidence, memories.confidence),
+      kind = COALESCE(excluded.kind, memories.kind),
+      subject_key = COALESCE(excluded.subject_key, memories.subject_key),
+      importance = COALESCE(excluded.importance, memories.importance),
+      last_seen_at = COALESCE(excluded.last_seen_at, memories.last_seen_at),
+      source_conversation_id = COALESCE(excluded.source_conversation_id, memories.source_conversation_id),
+      updated_at = excluded.updated_at
+  `).run(
+    item.id,
+    item.content,
+    item.scope,
+    item.status,
+    item.source,
+    item.sourceType ?? null,
+    item.extractedDate ?? null,
+    item.confidence ?? null,
+    item.kind ?? null,
+    item.subjectKey ?? null,
+    item.importance ?? null,
+    item.lastSeenAt ?? null,
+    item.sourceConversationId ?? null,
+    item.updatedAt ?? new Date().toISOString(),
+    item.createdAt
+  );
 }
 
 function deduplicateBatch(candidates: ExtractedMemoryCandidate[]): ExtractedMemoryCandidate[] {
@@ -936,6 +962,11 @@ function deduplicateAndSave(
         sourceType: cand.sourceType,
         extractedDate: cand.extractedDate,
         confidence: cand.confidence,
+        kind: cand.kind ?? categoryToKind(cand.category),
+        subjectKey: cand.subjectKey ?? prev.item.subjectKey,
+        importance: cand.importance ?? cand.confidence,
+        lastSeenAt: nowIso,
+        sourceConversationId: cand.sourceConversationId ?? prev.item.sourceConversationId,
       };
       persistMemory(db, updated);
       existingMeta[matchIdx] = {
@@ -958,7 +989,13 @@ function deduplicateAndSave(
       sourceType: cand.sourceType,
       extractedDate: cand.extractedDate,
       confidence: cand.confidence,
+      kind: cand.kind ?? categoryToKind(cand.category),
+      subjectKey: cand.subjectKey,
+      importance: cand.importance ?? cand.confidence,
+      lastSeenAt: nowIso,
+      sourceConversationId: cand.sourceConversationId,
       createdAt: nowIso,
+      updatedAt: nowIso,
     };
     persistMemory(db, newItem);
     existingMeta.push({
@@ -1104,6 +1141,88 @@ export async function extractDailyMemories(
       notes: ctx.notes.length,
     },
   };
+}
+
+export interface ConsolidationResult {
+  scanned: number;
+  mergedCount: number;
+  decayedCount: number;
+}
+
+/**
+ * Cross-corpus consolidation: merge near-duplicate memories (by subject key or
+ * token overlap), keep the strongest/most reinforced version, sum reinforcement,
+ * and gently decay facts that have not been touched in a long time so stale
+ * entries sink in retrieval without being lost.
+ */
+export function consolidateMemories(db: DatabaseSync = defaultDb): ConsolidationResult {
+  const memories = loadExistingMemories(db).filter((m) => m.status !== 'rejected');
+  const now = Date.now();
+  const nowIso = new Date().toISOString();
+
+  const clusters: MemoryItem[][] = [];
+  for (const m of memories) {
+    const mKey = m.subjectKey || inferSubjectKey(m.content, scopeToApproxCategory(m.scope));
+    const mTokens = tokenSet(m.content);
+    let placed = false;
+    for (const cluster of clusters) {
+      const rep = cluster[0];
+      const rKey = rep.subjectKey || inferSubjectKey(rep.content, scopeToApproxCategory(rep.scope));
+      if (mKey && rKey && mKey === rKey) {
+        cluster.push(m);
+        placed = true;
+        break;
+      }
+      if (jaccardSimilarity(tokenSet(rep.content), mTokens) >= 0.82) {
+        cluster.push(m);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) clusters.push([m]);
+  }
+
+  let mergedCount = 0;
+  let decayedCount = 0;
+
+  for (const cluster of clusters) {
+    if (cluster.length > 1) {
+      const sorted = [...cluster].sort(
+        (a, b) =>
+          (b.importance ?? b.confidence ?? 0) - (a.importance ?? a.confidence ?? 0) ||
+          (b.lastSeenAt || b.createdAt).localeCompare(a.lastSeenAt || a.createdAt)
+      );
+      const canon = sorted[0];
+      const totalAccess = cluster.reduce((sum, m) => sum + (m.accessCount || 0), 0);
+      const lastSeen = cluster.map((m) => m.lastSeenAt || m.createdAt).sort().slice(-1)[0];
+      const maxImportance = Math.max(...cluster.map((m) => m.importance ?? m.confidence ?? 0.6));
+      const keepAccepted = cluster.some((m) => m.status === 'accepted' && (m.confidence ?? 0.8) >= 0.7);
+      persistMemory(db, {
+        ...canon,
+        importance: maxImportance,
+        accessCount: totalAccess,
+        lastSeenAt: lastSeen,
+        status: keepAccepted ? 'accepted' : canon.status,
+        updatedAt: nowIso,
+      });
+      for (const m of cluster) {
+        if (m.id === canon.id) continue;
+        persistMemory(db, { ...m, status: 'rejected', updatedAt: nowIso });
+        mergedCount += 1;
+      }
+    }
+
+    for (const m of cluster) {
+      const importance = m.importance ?? m.confidence ?? 0.6;
+      const ageDays = (now - Date.parse(m.lastSeenAt || m.createdAt)) / 86400000;
+      if (m.status === 'accepted' && (m.accessCount || 0) === 0 && ageDays > 90 && importance > 0.2) {
+        persistMemory(db, { ...m, importance: Math.max(0.15, importance * 0.6), updatedAt: nowIso });
+        decayedCount += 1;
+      }
+    }
+  }
+
+  return { scanned: memories.length, mergedCount, decayedCount };
 }
 
 export async function maybeAutoExtractForTurn(

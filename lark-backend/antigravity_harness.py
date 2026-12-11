@@ -51,6 +51,7 @@ def build_agy_cli_cmd(
     """Build an agy CLI command without conflicting --effort flags on tiered model IDs."""
     cmd = [
         agy_bin,
+        '--settings={"modelProvider":null}',
         f"--output-format={output_format}",
         "--disable-slash-commands",
         f"--model={model}",
