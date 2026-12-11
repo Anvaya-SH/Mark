@@ -6,6 +6,7 @@ import type {
   BillingSummary,
   ChatMessage,
   ConnectorItem,
+  ConversationSummaryItem,
   HomeCardsResponse,
   MemoryItem,
   ProjectItem,
@@ -14,20 +15,30 @@ import type {
   UserPreferences,
   WalletCardData,
 } from '@shared/types';
+import { MotionConfig } from 'framer-motion';
 import { api } from './lib/api';
+import { usePerf } from './lib/perf';
 import { SkyCanvas } from './components/SkyCanvas';
+import { GlassMotionProvider } from './components/liquid-glass/glass-motion';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { HomeRail } from './components/HomeRail';
 import { ChatView, type LiveRunState } from './components/ChatView';
-import { ProjectsView, SiteViewer } from './components/ProjectsView';
-import { SearchModal } from './components/SearchModal';
-import { SettingsView, type SettingsSection } from './components/SettingsView';
-import { LiveConversationModal } from './components/LiveConversationModal';
-import { SovereignWorkspaceModal, type WorkspacePaneTab } from './components/SovereignWorkspaceModal';
+import type { SettingsSection } from './components/SettingsView';
+import type { WorkspacePaneTab } from './components/SovereignWorkspaceModal';
+
+// Heavy, on-demand views are code-split so first paint parses far less JS
+// (the whole app was one ~1.8 MB chunk). Core chat/rail stay eager.
+const ProjectsView = React.lazy(() => import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView })));
+const SiteViewer = React.lazy(() => import('./components/ProjectsView').then((m) => ({ default: m.SiteViewer })));
+const SearchModal = React.lazy(() => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const LiveConversationModal = React.lazy(() => import('./components/LiveConversationModal').then((m) => ({ default: m.LiveConversationModal })));
+const SovereignWorkspaceModal = React.lazy(() => import('./components/SovereignWorkspaceModal').then((m) => ({ default: m.SovereignWorkspaceModal })));
 
 const MAIN_CONV_ID = 'conv-main';
 
 export function App() {
+  const perf = usePerf();
   const [homeOpen, setHomeOpen] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('hub');
@@ -47,6 +58,8 @@ export function App() {
 
   const [mainMessages, setMainMessages] = useState<ChatMessage[]>([]);
   const [projectMessages, setProjectMessages] = useState<ChatMessage[]>([]);
+  const [conversations, setConversations] = useState<ConversationSummaryItem[]>([]);
+  const [activeMainConvId, setActiveMainConvId] = useState<string>(MAIN_CONV_ID);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [siteProjectId, setSiteProjectId] = useState<string | null>(null);
   const [highlightMsgId, setHighlightMsgId] = useState<string | null>(null);
@@ -58,7 +71,16 @@ export function App() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
   const activeConversationId =
-    activeTab === 'projects' && activeProject ? activeProject.conversationId : MAIN_CONV_ID;
+    activeTab === 'projects' && activeProject ? activeProject.conversationId : activeMainConvId;
+
+  const refreshConversations = useCallback(async () => {
+    try {
+      const res = await api.listConversations();
+      setConversations(res.conversations || []);
+    } catch {
+      // ignore fetch error
+    }
+  }, []);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -113,7 +135,8 @@ export function App() {
 
     refreshBootstrap();
     refreshHomeCards();
-  }, [refreshBootstrap, refreshHomeCards]);
+    refreshConversations();
+  }, [refreshBootstrap, refreshHomeCards, refreshConversations]);
 
   // Global keyboard shortcut Cmd/Ctrl+K for Search
   useEffect(() => {
@@ -156,20 +179,23 @@ export function App() {
             setPendingPanelSkeletons([]);
           }
           refreshHomeCards(prefsRef.current?.lat, prefsRef.current?.lon, prefsRef.current?.location);
+        } else if (parsed.type === 'conversations_updated') {
+          refreshConversations();
         } else {
           refreshBootstrap();
+          refreshConversations();
         }
       } catch {
         // ignore parse noise
       }
     });
     return () => es.close();
-  }, [refreshBootstrap, refreshHomeCards]);
+  }, [refreshBootstrap, refreshHomeCards, refreshConversations]);
 
   // SSE stream for active Conversation
   useEffect(() => {
     const convId = activeConversationId;
-    const isMain = convId === MAIN_CONV_ID;
+    const isMain = convId === activeMainConvId;
     const setMsgs = isMain ? setMainMessages : setProjectMessages;
 
     const es = new EventSource(`/api/sync/conversation?conversationId=${encodeURIComponent(convId)}`);
@@ -180,6 +206,7 @@ export function App() {
     es.addEventListener('message_added', (ev) => {
       const msg = JSON.parse(ev.data) as ChatMessage;
       setMsgs((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      refreshConversations();
     });
     es.addEventListener('message_updated', (ev) => {
       const msg = JSON.parse(ev.data) as ChatMessage;
@@ -194,7 +221,7 @@ export function App() {
     });
 
     return () => es.close();
-  }, [activeConversationId]);
+  }, [activeConversationId, activeMainConvId, refreshConversations]);
 
   const navigateRoute = (path: string) => {
     if (window.location.pathname !== path) {
@@ -209,10 +236,31 @@ export function App() {
     setActiveTab('chat');
     navigateRoute('/chat');
     try {
-      await api.sendMessage(MAIN_CONV_ID, { content, ...opts });
+      await api.sendMessage(activeMainConvId, { content, ...opts });
+      refreshConversations();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to send message');
     }
+  };
+
+  const handleNewChat = async () => {
+    setActiveTab('chat');
+    navigateRoute('/chat');
+    try {
+      const { conversation } = await api.createConversation('New Chat');
+      setMainMessages([]);
+      setActiveMainConvId(conversation.id);
+      await refreshConversations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not start new chat');
+    }
+  };
+
+  const handleSelectConversation = (convId: string) => {
+    setActiveTab('chat');
+    navigateRoute('/chat');
+    setMainMessages([]);
+    setActiveMainConvId(convId);
   };
 
   const handleSendToProject = async (
@@ -260,6 +308,7 @@ export function App() {
   }
 
   return (
+    <MotionConfig reducedMotion={perf.reduceMotion ? 'always' : 'user'}>
     <div className="relative h-dvh w-full overflow-hidden">
       <SkyCanvas
         wallpaperMode={preferences.wallpaperMode || 'ambient'}
@@ -275,6 +324,8 @@ export function App() {
 
       <GlassToaster side="bottom" align="end" title="Notifications" />
 
+      {/* The animated liquid glass runs on the main screen only (top bar, rail, chat). */}
+      <GlassMotionProvider enabled>
       <TopBar
         homeOpen={homeOpen}
         onToggleHome={() => {
@@ -315,11 +366,13 @@ export function App() {
         avatarText={preferences.avatarText}
         blurredForCreatePanel={creatingPanel}
       />
+      </GlassMotionProvider>
 
       {/* Page Views turned with Liquid Glass sweepPage */}
       {activeTab === 'chat' && (
         <div key="view-chat" className="absolute inset-0">
-            {/* Home Left Rail (shown cleanly on Chat view) */}
+          <GlassMotionProvider enabled={false}>
+            {/* Home Left Rail (static frosted glass so sidebar cards don't spike drawImage) */}
             <HomeRail
           open={homeOpen}
           data={homeCards}
@@ -357,29 +410,34 @@ export function App() {
             await refreshHomeCards(preferences.lat, preferences.lon, preferences.location);
           }}
         />
+          </GlassMotionProvider>
 
+          <GlassMotionProvider enabled>
         {/* Chat Stage */}
         <ChatView
-          conversationId={MAIN_CONV_ID}
+          conversationId={activeMainConvId}
           messages={mainMessages}
-          liveRun={liveRuns[MAIN_CONV_ID] || { active: false, narrative: '', steps: [] }}
+          conversations={conversations}
+          onNewChat={handleNewChat}
+          onSelectConversation={handleSelectConversation}
+          liveRun={liveRuns[activeMainConvId] || { active: false, narrative: '', steps: [] }}
           homeOpen={homeOpen}
           blurredForCreatePanel={creatingPanel}
           highlightMessageId={highlightMsgId}
           onSendMessage={handleSendToMain}
           onSubmitChoices={async (msgId, ans, sum) => {
-            await api.submitChoices(MAIN_CONV_ID, msgId, ans, sum);
+            await api.submitChoices(activeMainConvId, msgId, ans, sum);
           }}
           onToggleActionItem={async (msgId, itemId) => {
-            await api.toggleActionItem(MAIN_CONV_ID, msgId, itemId);
+            await api.toggleActionItem(activeMainConvId, msgId, itemId);
           }}
           onPayOrder={async (msgId) => {
-            const res = await api.payOrder(MAIN_CONV_ID, msgId);
+            const res = await api.payOrder(activeMainConvId, msgId);
             setWallet(res.wallet);
             toast.success('Order authorized with Lark Card');
           }}
           onEndCall={async (msgId) => {
-            await api.endCall(MAIN_CONV_ID, msgId);
+            await api.endCall(activeMainConvId, msgId);
             toast('Call ended');
           }}
           onOpenSite={(projectId) => {
@@ -427,12 +485,14 @@ export function App() {
             toast.success('Account connected');
           }}
         />
+          </GlassMotionProvider>
         </div>
       )}
 
       {/* Projects Stage */}
       {activeTab === 'projects' && (
         <div key="view-projects" className="absolute inset-0">
+        <React.Suspense fallback={null}>
         <ProjectsView
           projects={projects}
           activeProjectId={activeProjectId}
@@ -485,12 +545,14 @@ export function App() {
             await refreshBootstrap();
           }}
         />
+        </React.Suspense>
         </div>
       )}
 
       {/* Standalone Page Site Viewer */}
       {activeTab === 'site' && (
         <div key="view-site" className="absolute inset-0">
+        <React.Suspense fallback={null}>
         <SiteViewer
           project={projects.find((p) => p.id === siteProjectId) || null}
           onBack={() => {
@@ -505,12 +567,14 @@ export function App() {
             await refreshBootstrap();
           }}
         />
+        </React.Suspense>
         </div>
       )}
 
       {/* Settings & Plans Overlay */}
       {activeTab === 'settings' && (
         <div key="view-settings" className="absolute inset-0">
+        <React.Suspense fallback={null}>
         <SettingsView
           section={settingsSection}
           onNavigate={(sec) => {
@@ -584,10 +648,12 @@ export function App() {
             await refreshBootstrap();
           }}
         />
+        </React.Suspense>
         </div>
       )}
 
       {/* Search Modal */}
+      <React.Suspense fallback={null}>
       <SearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
@@ -600,6 +666,7 @@ export function App() {
             setActiveTab('projects');
             navigateRoute(`/project/${ownerProj.id}/${msgId}`);
           } else {
+            setActiveMainConvId(convId);
             setActiveTab('chat');
             navigateRoute(`/chat/${msgId}`);
           }
@@ -610,8 +677,10 @@ export function App() {
           navigateRoute(`/project/${projId}`);
         }}
       />
+      </React.Suspense>
 
       {/* Live Voice Conversation Modal (Gemini 4 Live / Push-to-Talk) */}
+      <React.Suspense fallback={null}>
       <LiveConversationModal
         open={liveModalOpen}
         onClose={() => setLiveModalOpen(false)}
@@ -626,8 +695,10 @@ export function App() {
           refreshBootstrap();
         }}
       />
+      </React.Suspense>
 
       {/* Sovereign Terminal, Zen-Synced Browser & Blind Vault Modal */}
+      <React.Suspense fallback={null}>
       <SovereignWorkspaceModal
         open={workspaceOpen}
         onClose={() => setWorkspaceOpen(false)}
@@ -638,7 +709,9 @@ export function App() {
           setPreferences(updated);
         }}
       />
+      </React.Suspense>
     </div>
+    </MotionConfig>
   );
 }
 

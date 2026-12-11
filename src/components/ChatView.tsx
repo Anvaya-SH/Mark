@@ -2,32 +2,38 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AttachmentItem, ChatMessage, ToolRunStep } from '@shared/types';
+import type { AttachmentItem, ChatMessage, ConversationSummaryItem, ToolRunStep } from '@shared/types';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  ArrowDown01Icon,
   Attachment01Icon,
   Camera01Icon,
-  Cancel01Icon,
-  ComputerTerminal01Icon,
-  Copy01Icon,
-  File01Icon,
   FolderAddIcon,
   LayoutGridIcon,
-  MailReply01Icon,
-  Mic01Icon,
-  MicOff01Icon,
   Plug01Icon,
-  PlusSignIcon,
-  SparklesIcon,
-  Tick01Icon,
 } from '@hugeicons/core-free-icons';
+import {
+  HarkArchiveIcon,
+  HarkCheckIcon,
+  HarkCircleLoader,
+  HarkClockIcon,
+  HarkCloseIcon,
+  HarkCopyIcon,
+  HarkDocumentIcon,
+  HarkDownArrowIcon,
+  HarkMicIcon,
+  HarkMicOffIcon,
+  HarkPlusIcon,
+  HarkSendIcon,
+  HarkSparkleIcon,
+  HarkTerminalIcon,
+  HarkUndoReplyIcon,
+} from './HarkIcons';
 import { api } from '../lib/api';
-import { GlassActionButton } from './liquid-glass/glass-action-button';
 import { GlassBadge } from './liquid-glass/glass-badge';
 import { GlassButton } from './liquid-glass/glass-button';
 import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
 import { GlassCard } from './liquid-glass/glass-card';
+import { GlassMotionProvider } from './liquid-glass/glass-motion';
 import {
   GlassDialog,
   GlassDialogClose,
@@ -95,6 +101,9 @@ function formatMessageTime(iso: string): string {
 interface ChatViewProps {
   conversationId: string;
   messages: ChatMessage[];
+  conversations?: ConversationSummaryItem[];
+  onNewChat?: () => void;
+  onSelectConversation?: (conversationId: string) => void;
   liveRun: LiveRunState;
   homeOpen: boolean;
   embedded?: boolean;
@@ -128,6 +137,9 @@ function formatDateDivider(iso: string): string {
 export const ChatView: React.FC<ChatViewProps> = ({
   conversationId,
   messages,
+  conversations = [],
+  onNewChat,
+  onSelectConversation,
   liveRun,
   homeOpen,
   embedded = false,
@@ -412,7 +424,64 @@ export const ChatView: React.FC<ChatViewProps> = ({
       } ${blurredForCreatePanel ? 'creating-panel-stage-blur' : ''}`}
       data-testid="chat-column"
     >
+      {!embedded && onNewChat && onSelectConversation && (
+        <div className="mx-auto flex w-full max-w-[512px] items-center justify-between gap-2 px-4 pt-2 pb-1.5">
+          <GlassDropdownMenu>
+            <GlassDropdownMenuTrigger asChild>
+              <GlassButton
+                type="button"
+                size="sm"
+                material="clear"
+                data-testid="session-switcher-btn"
+                icon={<HarkClockIcon size={13} />}
+                iconPosition="start"
+                className="max-w-[320px] truncate text-[12px]"
+              >
+                <span className="truncate">
+                  {conversations.find((conversation) => conversation.id === conversationId)?.title || 'Main Chat'}
+                </span>
+              </GlassButton>
+            </GlassDropdownMenuTrigger>
+            <GlassDropdownMenuContent align="start" className="max-h-80 w-[320px] max-w-[90vw] overflow-y-auto lark-scroll">
+              {conversations.filter((conversation) => !conversation.projectId).map((conversation) => (
+                <GlassDropdownMenuItem
+                  key={conversation.id}
+                  onSelect={() => onSelectConversation(conversation.id)}
+                  className="!h-auto items-start py-2 gap-2 text-[var(--text-primary)]"
+                  data-testid={`session-item-${conversation.id}`}
+                >
+                  <span className="flex min-w-0 flex-1 flex-col text-left">
+                    <span className="truncate font-medium text-[var(--text-primary)]">
+                      {conversation.title || 'New Chat'}
+                    </span>
+                    {conversation.precis && (
+                      <span className="line-clamp-2 text-[11px] font-normal text-[var(--text-secondary)]">
+                        {conversation.precis}
+                      </span>
+                    )}
+                  </span>
+                  {conversation.id === conversationId && (
+                    <HarkCheckIcon size={13} className="mt-0.5 shrink-0 text-[var(--color-info)]" />
+                  )}
+                </GlassDropdownMenuItem>
+              ))}
+            </GlassDropdownMenuContent>
+          </GlassDropdownMenu>
+          <GlassButton
+            type="button"
+            size="sm"
+            material="clear"
+            className="w-8 !px-0 shrink-0"
+            onClick={onNewChat}
+            aria-label="New Chat"
+            title="New Chat"
+            data-testid="new-chat-btn"
+            icon={<HarkPlusIcon size={13} />}
+          />
+        </div>
+      )}
       {/* Message List cleanly bounded between header and composer */}
+      <GlassMotionProvider enabled={false}>
       <div
         ref={listRef}
         onScroll={handleScroll}
@@ -552,7 +621,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
                   <GlassButtonGroup size="sm" material="clear" aria-label="Message actions">
                     <GlassButtonGroupItem onClick={() => setReplyTo(msg)} aria-label="Reply">
-                      <HugeiconsIcon icon={MailReply01Icon} />
+                      <HarkUndoReplyIcon size={14} />
                     </GlassButtonGroupItem>
                     <GlassButtonGroupItem
                       onClick={() => {
@@ -562,14 +631,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       }}
                       aria-label={copiedId === msg.id ? 'Copied' : 'Copy message'}
                     >
-                      <HugeiconsIcon icon={copiedId === msg.id ? Tick01Icon : Copy01Icon} />
+                      {copiedId === msg.id ? <HarkCheckIcon size={14} /> : <HarkCopyIcon size={14} />}
                     </GlassButtonGroupItem>
                     {!isUser && msg.toolRuns && msg.toolRuns.length > 0 && (
                       <GlassButtonGroupItem
                         onClick={() => setInspectedRuns(msg.toolRuns || null)}
                         aria-label={`Inspect ${msg.toolRuns.length} tool run(s)`}
                       >
-                        <HugeiconsIcon icon={ComputerTerminal01Icon} />
+                        <HarkTerminalIcon size={14} />
                       </GlassButtonGroupItem>
                     )}
                   </GlassButtonGroup>
@@ -611,7 +680,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       data-testid="reply-chain"
                       className="mb-1 flex items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1 text-[11.5px] text-[var(--text-secondary)] max-w-[82%]"
                     >
-                      <HugeiconsIcon icon={MailReply01Icon} className="size-3 shrink-0" />
+                      <HarkUndoReplyIcon size={12} className="shrink-0" />
                       <span className="truncate">{quoted.content}</span>
                     </div>
                   )}
@@ -896,36 +965,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
             );
           })}
 
-          {/* Borderless Ambient Tool Activity Whisper (only rendered when concrete tool narration is active) */}
+          {/* Hark Blur-Slide & Shimmer Tool Activity Pill (Memory / Computer Use / Docs / Recall) */}
           <AnimatePresence>
-            {liveRun.active && Boolean(liveRun.narrative?.trim()) && (
-              <motion.div
-                data-testid="live-run-pill"
-                initial={{ opacity: 0, y: 6, filter: 'blur(4px)' }}
-                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, y: -4, filter: 'blur(4px)' }}
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                className="flex items-start pl-1"
-              >
-                <GlassButton
-                  type="button"
-                  size="sm"
-                  material="clear"
-                  disabled={liveRun.steps.length === 0}
-                  onClick={() => liveRun.steps.length > 0 && setInspectedRuns(liveRun.steps)}
+            {liveRun.active && Boolean(liveRun.narrative?.trim()) && (() => {
+              const lowerNarr = (liveRun.narrative || '').toLowerCase();
+              const isMemory = /memory|remember|dream|extract/.test(lowerNarr);
+              const isComputer = /computer|desktop|terminal|browser|micro-vm|command/.test(lowerNarr);
+              const isDoc = /summary|brief|document|writing|crafting|panel/.test(lowerNarr);
+              const isRecall = /recall|session/.test(lowerNarr);
+              const pillIcon = isMemory ? (
+                <HarkArchiveIcon size={14} className="shrink-0 text-[var(--color-info)]" />
+              ) : isComputer ? (
+                <HarkTerminalIcon size={14} className="shrink-0 text-[var(--color-info)]" />
+              ) : isDoc ? (
+                <HarkDocumentIcon size={14} className="shrink-0 text-[var(--color-info)]" />
+              ) : isRecall ? (
+                <HarkClockIcon size={14} className="shrink-0 text-[var(--color-info)]" />
+              ) : (
+                <HarkCircleLoader size={14} className="text-[var(--text-secondary)]" />
+              );
+
+              return (
+                <motion.div
+                  data-testid="live-run-pill"
+                  initial={{ opacity: 0, y: -8, scale: 0.95, filter: 'blur(4px)' }}
+                  animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+                  exit={{ opacity: 0, y: -4, scale: 0.96, filter: 'blur(4px)' }}
+                  transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+                  className="flex items-start pl-1"
                 >
-                  <span className="flex items-end gap-[2.5px] h-3" aria-hidden="true">
-                    <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
-                    <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
-                    <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
-                  </span>
-                  <span className="lark-thinking-shimmer font-medium">{liveRun.narrative}</span>
-                </GlassButton>
-              </motion.div>
-            )}
+                  <button
+                    type="button"
+                    disabled={liveRun.steps.length === 0}
+                    onClick={() => liveRun.steps.length > 0 && setInspectedRuns(liveRun.steps)}
+                    className="glass-regular hark-activity-pill hark-shimmer-surface inline-flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)] shadow-xs transition-transform active:scale-[0.98]"
+                  >
+                    {pillIcon}
+                    <span className="hark-text-shimmer">{liveRun.narrative}</span>
+                  </button>
+                </motion.div>
+              );
+            })()}
           </AnimatePresence>
         </div>
       </div>
+      </GlassMotionProvider>
 
       {/* Scroll to bottom floating button */}
       {!atBottom && (
@@ -938,7 +1022,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onClick={() => scrollToBottom('smooth')}
             data-testid="scroll-to-bottom"
             aria-label="Scroll to latest"
-            icon={<HugeiconsIcon icon={ArrowDown01Icon} />}
+            icon={<HarkDownArrowIcon size={16} />}
           />
         </div>
       )}
@@ -951,7 +1035,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="mb-2 flex flex-wrap items-center gap-2">
               {replyTo && (
                 <div className="glass-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] pl-3 pr-1 py-1 text-[12px] text-[var(--text-primary)]">
-                  <HugeiconsIcon icon={MailReply01Icon} className="size-3.5 text-[var(--text-secondary)]" />
+                  <HarkUndoReplyIcon size={13} className="text-[var(--text-secondary)]" />
                   <span className="max-w-[260px] truncate">{replyTo.content}</span>
                   <GlassButton
                     type="button"
@@ -960,7 +1044,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="w-8 !px-0"
                     onClick={() => setReplyTo(null)}
                     aria-label="Clear reply"
-                    icon={<HugeiconsIcon icon={Cancel01Icon} />}
+                    icon={<HarkCloseIcon size={13} />}
                   />
                 </div>
               )}
@@ -978,7 +1062,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="w-8 !px-0"
                     onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
                     aria-label={`Remove ${att.name}`}
-                    icon={<HugeiconsIcon icon={Cancel01Icon} />}
+                    icon={<HarkCloseIcon size={13} />}
                   />
                 </div>
               ))}
@@ -995,7 +1079,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {/* Main Composer Capsule (40px md action row spaced by gap-2 >= 8px) */}
           <div
-            className="glass-regular modeT flex min-h-[54px] items-center gap-2 rounded-[26px] border border-[var(--stroke-composer)] px-3 py-1.5 transition-[height,box-shadow] duration-300 shadow-lg"
+            className={`glass-regular modeT flex min-h-[54px] items-center gap-2 rounded-[26px] border border-[var(--stroke-composer)] px-3 py-1.5 transition-[height,box-shadow] duration-300 shadow-lg ${
+              sending ? 'hark-sending-composer' : ''
+            }`}
             style={{
               backgroundColor: 'var(--composer-bg)',
               boxShadow: composerFocused || liveRun.active ? 'var(--handoff-inner-glow)' : undefined,
@@ -1029,7 +1115,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="w-10 !px-0"
                     aria-label="Add attachment or tool"
                     data-testid="composer-plus-btn"
-                    icon={<HugeiconsIcon icon={PlusSignIcon} />}
+                    icon={<HarkPlusIcon size={15} />}
                   />
                 </GlassDropdownMenuTrigger>
                 <GlassDropdownMenuContent align="end" side="top">
@@ -1041,7 +1127,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       }
                     }}
                   >
-                    <HugeiconsIcon icon={File01Icon} />
+                    <HarkDocumentIcon size={15} />
                     <span>Upload file</span>
                   </GlassDropdownMenuItem>
                   <GlassDropdownMenuItem
@@ -1080,22 +1166,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onClick={toggleDictation}
                   aria-label={transcribing ? 'Transcribing audio' : recording ? 'Stop recording' : 'Voice dictation'}
                   data-testid="composer-mic-btn"
-                  icon={<HugeiconsIcon icon={recording ? MicOff01Icon : Mic01Icon} />}
+                  icon={recording ? <HarkMicOffIcon size={16} /> : <HarkMicIcon size={16} />}
                 />
               ) : (
-                <GlassActionButton
+                <GlassButton
+                  type="button"
                   size="md"
                   material="tinted"
-                  className="bg-[#3291FF] text-white"
-                  pendingLabel="Sending"
-                  successLabel="Sent"
-                  resetAfter={600}
-                  onAction={handleSubmit}
+                  className={`w-10 !px-0 bg-[#3291FF] text-white transition-transform duration-150 ${
+                    sending ? 'scale-90 opacity-80' : 'hover:scale-[1.03]'
+                  }`}
+                  onClick={() => void handleSubmit()}
                   disabled={sending}
+                  aria-label="Send"
                   data-testid="composer-send-btn"
-                >
-                  Send
-                </GlassActionButton>
+                  icon={<HarkSendIcon size={15} />}
+                />
               )}
             </div>
           </div>
@@ -1109,7 +1195,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           data-testid="expanded-aaw-footprint"
         >
           <div className="flex items-center gap-2">
-            <HugeiconsIcon icon={SparklesIcon} className="size-4 text-[var(--color-info)]" />
+            <HarkSparkleIcon size={16} className="text-[var(--color-info)]" />
             <GlassDialogTitle>
               Lark Agent Activity ({inspectedRuns?.length || 0} steps)
             </GlassDialogTitle>
