@@ -17,13 +17,11 @@
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "framer-motion": "^12.16.0",
-    "lucide-react": "^0.511.0",
     "multer": "^2.0.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "sonner": "^2.0.5",
     "sucrase": "^3.35.0"
   },
   "devDependencies": {
