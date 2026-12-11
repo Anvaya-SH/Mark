@@ -1,7 +1,9 @@
 @import "tailwindcss";
+@custom-variant dark (&:is(.dark, .theme-dark, [data-theme="dark"] *));
 
 :root,
-.theme-dark {
+.theme-dark,
+.dark {
   --text: #ffffff;
   --text-5: rgba(255, 255, 255, 0.06);
   --text-10: rgba(255, 255, 255, 0.12);

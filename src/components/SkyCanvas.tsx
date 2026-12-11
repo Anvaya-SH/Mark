@@ -96,7 +96,9 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
     const root = document.documentElement;
     root.classList.remove('theme-light', 'theme-dark');
     root.classList.add(resolved === 'light' ? 'theme-light' : 'theme-dark');
+    root.classList.toggle('dark', resolved === 'dark');
     root.setAttribute('data-theme', resolved);
+    root.style.colorScheme = resolved;
   }, [wallpaperMode, themePreference, lastLum, onResolvedThemeChange]);
 
   // Sync wallpaper hour & weather overrides smoothly when theme or simulator changes
@@ -157,10 +159,30 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
             style={{
               background:
                 resolvedLocal === 'light'
-                  ? 'linear-gradient(to top, rgba(246,241,232,0.44) 0%, rgba(246,241,232,0.18) 32%, rgba(246,241,232,0.03) 68%, rgba(246,241,232,0.08) 100%)'
-                  : 'radial-gradient(95% 78% at 52% 48%, rgba(8,10,16,0.22) 0%, rgba(8,10,16,0.34) 100%), linear-gradient(to top, rgba(6,8,12,0.46) 0%, rgba(6,8,12,0.12) 28%, transparent 56%)',
+                  ? 'radial-gradient(48% 36% at 18% 12%, rgba(92,162,255,0.22) 0%, transparent 72%), radial-gradient(44% 34% at 84% 14%, rgba(255,158,92,0.18) 0%, transparent 72%), radial-gradient(56% 36% at 50% 94%, rgba(120,174,255,0.16) 0%, transparent 76%), linear-gradient(to top, rgba(246,241,232,0.44) 0%, rgba(246,241,232,0.18) 32%, rgba(246,241,232,0.03) 68%, rgba(246,241,232,0.08) 100%)'
+                  : 'radial-gradient(50% 34% at 16% 12%, rgba(56,128,255,0.24) 0%, transparent 70%), radial-gradient(44% 34% at 84% 14%, rgba(168,85,247,0.2) 0%, transparent 70%), radial-gradient(54% 34% at 50% 96%, rgba(14,165,233,0.18) 0%, transparent 74%), radial-gradient(95% 78% at 52% 48%, rgba(8,10,16,0.22) 0%, rgba(8,10,16,0.34) 100%), linear-gradient(to top, rgba(6,8,12,0.46) 0%, rgba(6,8,12,0.12) 28%, transparent 56%)',
             }}
           />
+          {/* Subtle vector caustic arcs behind top chrome & dock so clear glass refracts crisp geometry */}
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            preserveAspectRatio="none"
+            viewBox="0 0 1440 900"
+          >
+            <path
+              d="M-80 120 Q 360 36 740 128 T 1520 96"
+              fill="none"
+              stroke={resolvedLocal === 'light' ? 'rgba(30,90,190,0.14)' : 'rgba(130,190,255,0.18)'}
+              strokeWidth="1.5"
+            />
+            <path
+              d="M-60 820 Q 420 740 820 828 T 1500 790"
+              fill="none"
+              stroke={resolvedLocal === 'light' ? 'rgba(195,95,45,0.12)' : 'rgba(192,132,252,0.16)'}
+              strokeWidth="1.5"
+            />
+          </svg>
         </div>
       ) : (
         <>

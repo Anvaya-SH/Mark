@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { Toaster, toast } from 'sonner';
+import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { runWithSweep } from './lib/sweep';
 import type {
   AttachmentItem,
   BillingSummary,
@@ -230,7 +230,7 @@ export function App() {
 
   const handleRetryLocation = () => {
     if (!navigator.geolocation) {
-      toast.info('Refreshing atmospheric weather');
+      toast('Refreshing atmospheric weather');
       refreshHomeCards(preferences?.lat, preferences?.lon, preferences?.location);
       return;
     }
@@ -245,7 +245,7 @@ export function App() {
       },
       () => {
         refreshHomeCards(preferences?.lat, preferences?.lon, preferences?.location);
-        toast.info('Using configured location for weather');
+        toast('Using configured location for weather');
       },
       { timeout: 4000 }
     );
@@ -253,14 +253,14 @@ export function App() {
 
   if (!preferences || !billing || !wallet) {
     return (
-      <div className="relative h-full w-full bg-[#0d1424] flex items-center justify-center text-white/70 text-sm">
+      <div className="relative h-dvh w-full bg-[#08090a] flex items-center justify-center text-white/70 text-sm">
         Loading Lark…
       </div>
     );
   }
 
   return (
-    <div className="relative h-full w-full overflow-hidden">
+    <div className="relative h-dvh w-full overflow-hidden">
       <SkyCanvas
         wallpaperMode={preferences.wallpaperMode || 'ambient'}
         grainOverlay={preferences.grainOverlay ?? true}
@@ -273,34 +273,40 @@ export function App() {
         onResolvedThemeChange={setResolvedTheme}
       />
 
-      <Toaster theme={resolvedTheme} position="bottom-right" richColors />
+      <GlassToaster side="bottom" align="end" title="Notifications" />
 
       <TopBar
         homeOpen={homeOpen}
         onToggleHome={() => {
           if (activeTab !== 'chat') {
-            setActiveTab('chat');
-            setHomeOpen(true);
-            navigateRoute('/chat');
+            runWithSweep(() => {
+              setActiveTab('chat');
+              setHomeOpen(true);
+              navigateRoute('/chat');
+            });
           } else {
             setHomeOpen((o) => !o);
           }
         }}
         activeTab={activeTab}
         onSwitchTab={(tab) => {
-          setActiveTab(tab);
-          if (tab === 'chat') {
-            navigateRoute('/chat');
-          } else {
-            setHomeOpen(false);
-            navigateRoute(activeProjectId ? `/project/${activeProjectId}` : '/projects');
-          }
+          runWithSweep(() => {
+            setActiveTab(tab);
+            if (tab === 'chat') {
+              navigateRoute('/chat');
+            } else {
+              setHomeOpen(false);
+              navigateRoute(activeProjectId ? `/project/${activeProjectId}` : '/projects');
+            }
+          });
         }}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenSettings={() => {
-          setSettingsSection('hub');
-          setActiveTab('settings');
-          navigateRoute('/settings');
+          runWithSweep(() => {
+            setSettingsSection('hub');
+            setActiveTab('settings');
+            navigateRoute('/settings');
+          });
         }}
         onOpenWorkspace={() => {
           setWorkspaceTab('terminal');
@@ -310,17 +316,9 @@ export function App() {
         blurredForCreatePanel={creatingPanel}
       />
 
-      {/* Page Views with Hark crossfade */}
-      <AnimatePresence mode="wait">
-        {activeTab === 'chat' && (
-          <motion.div
-            key="view-chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
+      {/* Page Views turned with Liquid Glass sweepPage */}
+      {activeTab === 'chat' && (
+        <div key="view-chat" className="absolute inset-0">
             {/* Home Left Rail (shown cleanly on Chat view) */}
             <HomeRail
           open={homeOpen}
@@ -382,36 +380,46 @@ export function App() {
           }}
           onEndCall={async (msgId) => {
             await api.endCall(MAIN_CONV_ID, msgId);
-            toast.info('Call ended');
+            toast('Call ended');
           }}
           onOpenSite={(projectId) => {
-            setSiteProjectId(projectId);
-            setActiveTab('site');
-            navigateRoute(`/site/${projectId}`);
+            runWithSweep(() => {
+              setSiteProjectId(projectId);
+              setActiveTab('site');
+              navigateRoute(`/site/${projectId}`);
+            });
           }}
           onOpenConnectors={() => {
-            setSettingsSection('connected-accounts');
-            setActiveTab('settings');
-            navigateRoute('/settings/connected-accounts');
+            runWithSweep(() => {
+              setSettingsSection('connected-accounts');
+              setActiveTab('settings');
+              navigateRoute('/settings/connected-accounts');
+            });
           }}
           onOpenSettings={() => {
-            setSettingsSection('api-keys');
-            setActiveTab('settings');
-            navigateRoute('/settings/api-keys');
+            runWithSweep(() => {
+              setSettingsSection('api-keys');
+              setActiveTab('settings');
+              navigateRoute('/settings/api-keys');
+            });
           }}
           onOpenCreatePanel={() => {
             setHomeOpen(true);
             setTimeout(() => document.querySelector<HTMLButtonElement>('[data-testid="create-panel-trigger"]')?.click(), 80);
           }}
           onOpenNewProject={() => {
-            setActiveProjectId(null);
-            setActiveTab('projects');
-            navigateRoute('/projects/new');
+            runWithSweep(() => {
+              setActiveProjectId(null);
+              setActiveTab('projects');
+              navigateRoute('/projects/new');
+            });
           }}
           onOpenScheduledTask={() => {
-            setSettingsSection('scheduled-tasks');
-            setActiveTab('settings');
-            navigateRoute('/settings/scheduled-tasks');
+            runWithSweep(() => {
+              setSettingsSection('scheduled-tasks');
+              setActiveTab('settings');
+              navigateRoute('/settings/scheduled-tasks');
+            });
           }}
           onConnectConnector={async (id) => {
             await api.toggleConnector(id, true);
@@ -419,19 +427,12 @@ export function App() {
             toast.success('Account connected');
           }}
         />
-          </motion.div>
-        )}
+        </div>
+      )}
 
-        {/* Projects Stage */}
-        {activeTab === 'projects' && (
-          <motion.div
-            key="view-projects"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
+      {/* Projects Stage */}
+      {activeTab === 'projects' && (
+        <div key="view-projects" className="absolute inset-0">
         <ProjectsView
           projects={projects}
           activeProjectId={activeProjectId}
@@ -484,53 +485,45 @@ export function App() {
             await refreshBootstrap();
           }}
         />
-          </motion.div>
-        )}
+        </div>
+      )}
 
-        {/* Standalone Page Site Viewer */}
-        {activeTab === 'site' && (
-          <motion.div
-            key="view-site"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
+      {/* Standalone Page Site Viewer */}
+      {activeTab === 'site' && (
+        <div key="view-site" className="absolute inset-0">
         <SiteViewer
           project={projects.find((p) => p.id === siteProjectId) || null}
           onBack={() => {
-            if (siteProjectId) setActiveProjectId(siteProjectId);
-            setActiveTab('projects');
-            navigateRoute(siteProjectId ? `/project/${siteProjectId}` : '/projects');
+            runWithSweep(() => {
+              if (siteProjectId) setActiveProjectId(siteProjectId);
+              setActiveTab('projects');
+              navigateRoute(siteProjectId ? `/project/${siteProjectId}` : '/projects');
+            });
           }}
           onAddComment={async (projectId, text) => {
             await api.addProjectComment(projectId, text);
             await refreshBootstrap();
           }}
         />
-          </motion.div>
-        )}
+        </div>
+      )}
 
-        {/* Settings & Plans Overlay */}
-        {activeTab === 'settings' && (
-          <motion.div
-            key="view-settings"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
+      {/* Settings & Plans Overlay */}
+      {activeTab === 'settings' && (
+        <div key="view-settings" className="absolute inset-0">
         <SettingsView
           section={settingsSection}
           onNavigate={(sec) => {
-            setSettingsSection(sec);
-            navigateRoute(sec === 'plans' ? '/plans' : sec === 'hub' ? '/settings' : `/settings/${sec}`);
+            runWithSweep(() => {
+              setSettingsSection(sec);
+              navigateRoute(sec === 'plans' ? '/plans' : sec === 'hub' ? '/settings' : `/settings/${sec}`);
+            });
           }}
           onClose={() => {
-            setActiveTab('chat');
-            navigateRoute('/chat');
+            runWithSweep(() => {
+              setActiveTab('chat');
+              navigateRoute('/chat');
+            });
           }}
           preferences={preferences}
           billing={billing}
@@ -591,9 +584,8 @@ export function App() {
             await refreshBootstrap();
           }}
         />
-          </motion.div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
 
       {/* Search Modal */}
       <SearchModal
