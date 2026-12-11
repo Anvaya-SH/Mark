@@ -91,7 +91,7 @@ export async function runAgentTurn(opts: {
   const projectRootPath = activeProject?.rootPath;
   const larkGuidance = `Voice & Hark Rigor: You are Lark by Anvaya.sh. Combine Hark's crisp, decisive chief-of-staff clarity with a natural, effortless Gen Z voice — keep chat bubbles to 1–3 tight, human sentences, zero "sir", zero corporate filler ("Great question", "I'd be happy to"), and lead straight with the root cause, answer, or opinionated pick. Refuse to guess missing specs (ask 2–3 tight blocking questions first) and verify before claiming done.
 Home Sidebar Control: You have full live control over the user's Home sidebar via \`hark_list_home_panels\`, \`hark_create_home_panel\`, \`hark_update_home_panel\`, and \`hark_remove_home_panel\`. When asked to add, edit, rename, change goals/buttons on, or remove a Home panel, execute the panel tool immediately without asking redundant confirmation, preserve unrelated panels (like Water), and reference [Home](#lark:home) in your crisp confirmation.
-Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts, timelines, checklists, schedules, code, products, or drafts using \`hark_render_table\`, \`hark_render_summary\` (expandable serif document reader), \`hark_render_card\`, or a \`\`\`lark-card JSON block with { "content": "...", "presentation": ... } supporting kinds: "table", "summary", "metrics", "timeline", "chart", "action_items", "product_grid", "flight_list", "code", "choices", "calendar", "call_plan", "order_summary", "text_template", "links", plus optional triggeredChip ({ verb, text, brand }) and ctaButton ({ label, brand, actionPrompt, connectConnectorId }). When pairing a table with a long 2+ sentence recommendation or pairing a Document/Summary preview with next-steps text, keep commentary clean and direct — it renders below the card automatically.`;
+Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts, timelines, checklists, schedules, code, products, or drafts using \`hark_render_table\`, \`hark_render_summary\` (expandable serif document reader), \`hark_render_card\`, or a \`\`\`lark-card JSON block cleanly formatted as { "content": "1-2 sentence takeaway placed below card", "presentation": { "kind": "table", "table": { "title": "...", "columns": [{"key":"...","label":"..."}], "rows": [{"...":"..."}] } } } (never put Markdown pipe tables inside JSON "content"; always use columns + rows arrays or call \`hark_render_table\`). Supported kinds: "table", "summary", "metrics", "timeline", "chart", "action_items", "product_grid", "flight_list", "code", "choices", "calendar", "call_plan", "order_summary", "text_template", "links", plus optional triggeredChip ({ verb, text, brand }) and ctaButton ({ label, brand, actionPrompt, connectConnectorId }).`;
   const effectiveSoulPrompt = projectRootPath
     ? `${prefs.soulPrompt}\n\n${larkGuidance}\n\n[Project Workspace Directory: ${projectRootPath}. Read and write project files inside this directory.]`
     : `${prefs.soulPrompt}\n\n${larkGuidance}`;
@@ -1349,17 +1349,101 @@ function parseMarkdownTableToPresentation(raw: string): { content: string; prese
   };
 }
 
-function parseMaybeCardResponse(raw: string): { content: string; presentation?: MessagePresentation } {
+function normalizePresentationPayload(
+  rawPres: Record<string, unknown>,
+  innerContent: string,
+  outsideText: string
+): { content: string; presentation?: MessagePresentation } {
+  const pres = { ...rawPres } as Record<string, unknown>;
+  const rawKind = String(pres.kind || pres.type || '').trim().toLowerCase();
+  const kindAlias: Record<string, MessagePresentation['kind']> = {
+    comparison: 'table',
+    table: 'table',
+    document: 'summary',
+    brief: 'summary',
+    report: 'summary',
+    note: 'summary',
+    summary: 'summary',
+    kpi: 'metrics',
+    metrics: 'metrics',
+    timeline: 'timeline',
+    roadmap: 'timeline',
+    chart: 'chart',
+    checklist: 'checklist',
+    action_items: 'action_items',
+    code: 'code',
+    choices: 'choices',
+    calendar: 'calendar',
+    flight_list: 'flight_list',
+    product_grid: 'product_grid',
+    product_list: 'product_list',
+    order_summary: 'order_summary',
+    call_plan: 'call_plan',
+    text_template: 'text_template',
+    links: 'links',
+    images: 'images',
+    website_hero: 'website_hero',
+    text: 'text',
+  };
+  const kind = kindAlias[rawKind] || (pres.table ? 'table' : pres.markdown ? 'summary' : pres.source ? 'code' : undefined);
+  if (!kind) {
+    return { content: [innerContent, outsideText].filter(Boolean).join('\n\n').trim() };
+  }
+  pres.kind = kind;
+
+  if (kind === 'table' && !pres.table) {
+    const mdCandidate = parseMarkdownTableToPresentation(
+      [typeof pres.markdown === 'string' ? pres.markdown : '', innerContent, outsideText].filter(Boolean).join('\n\n')
+    );
+    if (mdCandidate?.presentation?.table) {
+      pres.table = {
+        ...mdCandidate.presentation.table,
+        ...(typeof pres.title === 'string' && pres.title.trim() ? { title: pres.title.trim() } : {}),
+      };
+      const cleanComment = outsideText && !outsideText.includes('|---') ? outsideText : mdCandidate.content;
+      return { content: cleanComment.trim(), presentation: pres as unknown as MessagePresentation };
+    }
+  }
+
+  if ((kind === 'summary' || kind === 'document') && !pres.markdown) {
+    const bodyText = innerContent || (typeof pres.body === 'string' ? pres.body : '');
+    if (bodyText.trim()) {
+      pres.markdown = bodyText.trim();
+      return { content: outsideText.trim(), presentation: pres as unknown as MessagePresentation };
+    }
+  }
+
+  if (kind === 'code' && !pres.source && innerContent.trim()) {
+    pres.source = innerContent.trim();
+    return { content: outsideText.trim(), presentation: pres as unknown as MessagePresentation };
+  }
+
+  const combined =
+    innerContent && outsideText && innerContent !== outsideText
+      ? `${innerContent}\n\n${outsideText}`
+      : innerContent || outsideText;
+
+  return {
+    content: combined.trim(),
+    presentation: pres as unknown as MessagePresentation,
+  };
+}
+
+export function parseMaybeCardResponse(raw: string): { content: string; presentation?: MessagePresentation } {
   const m = raw.match(/```(?:lark-card|json)\s*\n([\s\S]*?)\n```/);
   if (m) {
     try {
-      const parsed = JSON.parse(m[1]) as { content?: string; presentation?: MessagePresentation };
-      if (parsed && parsed.presentation) {
-        const outside = raw.replace(m[0], '').trim();
-        return {
-          content: String(parsed.content || outside || '').trim(),
-          presentation: parsed.presentation,
-        };
+      const parsed = JSON.parse(m[1]) as {
+        content?: string;
+        presentation?: Record<string, unknown>;
+        kind?: string;
+        type?: string;
+      };
+      const outside = raw.replace(m[0], '').trim();
+      const rawPres = parsed?.presentation || (parsed?.kind || parsed?.type ? (parsed as Record<string, unknown>) : null);
+      if (rawPres && typeof rawPres === 'object') {
+        const norm = normalizePresentationPayload(rawPres, String(parsed.content || '').trim(), outside);
+        if (norm.presentation) return norm;
       }
     } catch {
       // fall through

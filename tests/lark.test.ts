@@ -1000,5 +1000,24 @@ describe('Lark Backend API & Agent Synthesis', () => {
     expect(parsed.mOk).toBe(true);
     expect(parsed.mKind).toBe('metrics');
     expect(parsed.sDocType).toBe('brief');
+
+    const { parseMaybeCardResponse } = await import('../server/agent.ts');
+    const weirdCard = parseMaybeCardResponse(
+      [
+        '```lark-card',
+        JSON.stringify({
+          content:
+            '| Keyboard | Layout | Price |\n| :--- | :--- | ---: |\n| Keychron K2 Max | 75% | $100 |\n| AULA F75 | 75% | $75 |',
+          presentation: { type: 'comparison', title: '75% Mechanical Keyboard Showdown' },
+        }),
+        '```',
+        '',
+        'Grab the AULA F75 for acoustics or Keychron K2 Max for QMK/VIA.',
+      ].join('\n')
+    );
+    expect(weirdCard.presentation?.kind).toBe('table');
+    expect(weirdCard.presentation?.table?.title).toBe('75% Mechanical Keyboard Showdown');
+    expect((weirdCard.presentation?.table as { rows: unknown[] })?.rows).toHaveLength(2);
+    expect(weirdCard.content).toContain('Grab the AULA F75');
   });
 });
