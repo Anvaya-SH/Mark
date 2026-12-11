@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <!-- Obsidian squircle background -->
+    <linearGradient id="obsidianBg" x1="28" y1="16" x2="228" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191B24"/>
+      <stop offset="50%" stop-color="#0D0F14"/>
+      <stop offset="100%" stop-color="#06070A"/>
+    </linearGradient>
+
+    <!-- Subtle inner rim highlight -->
+    <linearGradient id="rimStroke" x1="32" y1="20" x2="224" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="45%" stop-color="#94A3B8" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+
+    <!-- Atmospheric core glow -->
+    <radialGradient id="coreGlow" cx="50%" cy="48%" r="42%" fx="54%" fy="42%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#06070A" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Luminous crescent gradient -->
+    <linearGradient id="crescentGrad" x1="68" y1="74" x2="188" y2="186" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+
+    <!-- Orbit arc gradient -->
+    <linearGradient id="orbitGrad" x1="48" y1="176" x2="208" y2="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.08"/>
+      <stop offset="35%" stop-color="#93C5FD" stop-opacity="0.55"/>
+      <stop offset="75%" stop-color="#F8FAFC" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#7DD3FC" stop-opacity="0.20"/>
+    </linearGradient>
+
+    <!-- Soft emblem drop glow -->
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer squircle base -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#obsidianBg)"/>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#coreGlow)"/>
+  <rect x="13" y="13" width="230" height="230" rx="53" stroke="url(#rimStroke)" stroke-width="2"/>
+
+  <!-- Subtle concentric horizon ring -->
+  <circle cx="128" cy="128" r="74" stroke="#E2E8F0" stroke-opacity="0.06" stroke-width="1.25"/>
+
+  <!-- Tilted luminous orbit -->
+  <g transform="rotate(-26 128 128)">
+    <ellipse cx="128" cy="128" rx="82" ry="30" stroke="url(#orbitGrad)" stroke-width="3.2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Luminous Lark crescent emblem -->
+  <g filter="url(#softGlow)">
+    <path
+      d="M156 70C123 64 89 83 80 116C71 149 90 183 123 192C143 197 163 191 177 177C158 184 136 180 121 165C101 145 101 112 121 92C132 81 145 75 156 70Z"
+      fill="url(#crescentGrad)"
+    />
+  </g>
+
+  <!-- Orbital beacon node -->
+  <circle cx="182" cy="89" r="9" fill="#38BDF8" fill-opacity="0.24"/>
+  <circle cx="182" cy="89" r="4.5" fill="#F8FAFC"/>
+</svg>

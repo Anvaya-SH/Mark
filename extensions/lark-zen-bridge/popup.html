@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Lark Zen Bridge</title>
+  <style>
+    body { width: 260px; margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #14161e; color: #f5f6fa; font-size: 13px; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #16c680; display: inline-block; margin-right: 6px; }
+    .dot.off { background: #f56066; }
+    button { width: 100%; border: 0; border-radius: 999px; padding: 8px 12px; font-weight: 600; cursor: pointer; background: #f5f6fa; color: #12141a; }
+    button:hover { opacity: 0.9; }
+    small { display: block; margin-top: 8px; color: rgba(245,246,250,0.65); line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <strong>Lark Zen Bridge</strong>
+    <span id="status"><span class="dot off"></span>Checking…</span>
+  </div>
+  <button id="syncBtn">Sync Tabs &amp; Session to Lark</button>
+  <small>Anvaya.sh · Origin-pinned blind Vault autofill &amp; tab relay enabled when bridge is active.</small>
+  <script src="popup.js"></script>
+</body>
+</html>
