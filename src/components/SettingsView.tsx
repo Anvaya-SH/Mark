@@ -18,43 +18,62 @@ import type {
   VaultSecretItem,
   WalletCardData,
 } from '@shared/types';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Activity,
-  ArrowLeft,
-  Brain,
-  CalendarClock,
-  Camera,
-  Check,
-  ChevronRight,
-  Cpu,
-  CreditCard,
-  Database,
-  Download,
-  ExternalLink,
-  Globe,
-  KeyRound,
-  Laptop,
-  Lock,
-  Monitor,
-  Moon,
-  OctagonAlert,
-  Palette,
-  Play,
-  Plug,
-  Plus,
-  RefreshCw,
-  Shield,
-  Sparkles,
-  Sun,
-  Terminal,
-  Trash2,
-  User,
-  X,
-  Zap,
-} from 'lucide-react';
+  Activity01Icon,
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  ArrowUpRight01Icon,
+  Brain01Icon,
+  Calendar01Icon,
+  Camera01Icon,
+  Cancel01Icon,
+  ColorsIcon,
+  ComputerTerminal01Icon,
+  CpuIcon,
+  CreditCardIcon,
+  Database01Icon,
+  Delete01Icon,
+  Download01Icon,
+  Globe02Icon,
+  HelpCircleIcon,
+  Key01Icon,
+  LaptopIcon,
+  LockIcon,
+  PlayIcon,
+  Plug01Icon,
+  PlusSignIcon,
+  RefreshIcon,
+  Search01Icon,
+  Shield01Icon,
+  SparklesIcon,
+  UserIcon,
+  ZapIcon,
+} from '@hugeicons/core-free-icons';
 import { api } from '../lib/api';
 import { HostControlConfirmModal } from './ComputerUseModal';
-import { Squircle } from './Squircle';
+import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordionTrigger } from './liquid-glass/glass-accordion';
+import { GlassActionButton } from './liquid-glass/glass-action-button';
+import { GlassBadge } from './liquid-glass/glass-badge';
+import { GlassButton } from './liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
+import { GlassCard } from './liquid-glass/glass-card';
+import { GlassDateReel } from './liquid-glass/glass-date-reel';
+import { GlassInput } from './liquid-glass/glass-input';
+import {
+  GlassPopover,
+  GlassPopoverContent,
+  GlassPopoverDescription,
+  GlassPopoverTitle,
+  GlassPopoverTrigger,
+} from './liquid-glass/glass-popover';
+import { GlassSelect } from './liquid-glass/glass-select';
+import { GlassSlideToConfirm } from './liquid-glass/glass-slide-to-confirm';
+import { GlassTabs } from './liquid-glass/glass-tabs';
+import { toast } from './liquid-glass/glass-toast';
+import { Checkbox } from './liquid-glass/controls/Checkbox';
+import { RangeSlider } from './liquid-glass/controls/RangeSlider';
+import { Switch } from './liquid-glass/controls/Switch';
 
 export type SettingsSection =
   | 'hub'
@@ -103,17 +122,27 @@ const SettingsRow: React.FC<{
   testId?: string;
   onClick?: () => void;
 }> = ({ icon, title, subtitle, trailing, testId, onClick }) => (
-  <button
-    type="button"
+  <div
+    role={onClick ? 'button' : undefined}
+    tabIndex={onClick ? 0 : undefined}
     onClick={onClick}
-    disabled={!onClick}
+    onKeyDown={
+      onClick
+        ? (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onClick();
+            }
+          }
+        : undefined
+    }
     data-testid={testId}
     className={`flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors ${
       onClick ? 'hover:bg-[var(--hover-wash)] cursor-pointer' : 'cursor-default'
     }`}
   >
     <div className="flex items-center gap-3 min-w-0">
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
         {icon}
       </span>
       <div className="min-w-0">
@@ -123,9 +152,9 @@ const SettingsRow: React.FC<{
     </div>
     <div className="flex items-center gap-2 shrink-0 text-[var(--text-secondary)]">
       {trailing}
-      {onClick && !trailing && <ChevronRight className="h-4 w-4 opacity-60" />}
+      {onClick && !trailing && <HugeiconsIcon icon={ArrowRight01Icon} className="size-4 opacity-60" />}
     </div>
-  </button>
+  </div>
 );
 
 const ConnectorBrandIcon: React.FC<{ name: string; domain: string; color: string }> = ({
@@ -136,7 +165,7 @@ const ConnectorBrandIcon: React.FC<{ name: string; domain: string; color: string
   const [imgFailed, setImgFailed] = useState(false);
   return (
     <span
-      className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--stroke-secondary)]"
+      className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--stroke-secondary)]"
       style={{ backgroundColor: imgFailed ? color : 'var(--cell-bg)' }}
     >
       {!imgFailed && domain ? (
@@ -144,7 +173,7 @@ const ConnectorBrandIcon: React.FC<{ name: string; domain: string; color: string
           src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`}
           alt={name}
           onError={() => setImgFailed(true)}
-          className="h-5 w-5 rounded-sm object-contain"
+          className="size-5 rounded-sm object-contain"
         />
       ) : (
         <span className="text-[13px] font-semibold text-white">{name.charAt(0).toUpperCase()}</span>
@@ -183,10 +212,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newTaskName, setNewTaskName] = useState('');
   const [newTaskPrompt, setNewTaskPrompt] = useState('');
   const [newTaskSchedule, setNewTaskSchedule] = useState('Every day at 9:00 AM');
+  const [newTaskTime, setNewTaskTime] = useState<string | null>('09:00');
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
   const [newMemoryText, setNewMemoryText] = useState('');
   const [pro3Mult, setPro3Mult] = useState<'10x' | '20x'>(billing.multiplier === '20x' ? '20x' : '10x');
-  const [savedNotice, setSavedNotice] = useState('');
   const [agyStatus, setAgyStatus] = useState<{
     authenticated: boolean;
     models: { id: string; label: string }[];
@@ -205,6 +234,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [extractingMemories, setExtractingMemories] = useState(false);
   const [dailyExtractResult, setDailyExtractResult] = useState<DailyMemoryExtractResult | null>(null);
   const [memoryError, setMemoryError] = useState('');
+
+  // Controlled local states for Profile / Soul / API Keys / Security fields
+  const [profileName, setProfileName] = useState(preferences.name);
+  const [profileHonorific, setProfileHonorific] = useState(preferences.preferredHonorific);
+  const [profileLocation, setProfileLocation] = useState(preferences.location);
+  const [soulText, setSoulText] = useState(preferences.soulPrompt);
+  const [modelInput, setModelInput] = useState(preferences.activeModel);
+  const [liveModelInput, setLiveModelInput] = useState(preferences.liveModel || 'gemini-4-live');
+  const [pinInput, setPinInput] = useState(preferences.projectLockPin || '1234');
+  const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({
+    groq: preferences.apiKeys.groq || '',
+    gemini: preferences.apiKeys.gemini || '',
+    openai: preferences.apiKeys.openai || '',
+    anthropic: preferences.apiKeys.anthropic || '',
+  });
 
   // Computer Use, Browser CDP & Micro-VM state
   const [computerUseStatus, setComputerUseStatus] = useState<ComputerUseStatus | null>(null);
@@ -231,17 +275,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [vaultBusy, setVaultBusy] = useState(false);
   const [vaultError, setVaultError] = useState('');
 
-  // Handoff² & Specialties (Computer Use)
+  // Handoff² & Specialties
   const [handoffRuns, setHandoffRuns] = useState<HandoffRunEntry[]>([]);
   const [specialties, setSpecialties] = useState<SpecialtyItem[]>([]);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [lastHandoffResult, setLastHandoffResult] = useState<HandoffBatchResult | null>(null);
 
   useEffect(() => {
+    setProfileName(preferences.name);
+    setProfileHonorific(preferences.preferredHonorific);
+    setProfileLocation(preferences.location);
+    setSoulText(preferences.soulPrompt);
+    setModelInput(preferences.activeModel);
+    setLiveModelInput(preferences.liveModel || 'gemini-4-live');
+    setPinInput(preferences.projectLockPin || '1234');
     if (preferences.connectedBrowserCdpUrl) {
       setCdpUrlInput(preferences.connectedBrowserCdpUrl);
     }
-  }, [preferences.connectedBrowserCdpUrl]);
+  }, [preferences]);
 
   useEffect(() => {
     if (section !== 'api-keys') return;
@@ -343,30 +394,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [dailyExtractResult, memories]);
 
   const flashSaved = (msg = 'Saved') => {
-    setSavedNotice(msg);
-    setTimeout(() => setSavedNotice(''), 1800);
+    toast.success(msg);
+  };
+
+  const saveVaultEntry = async () => {
+    if (!vaultLabel.trim() || !vaultValue.trim() || vaultBusy) return;
+    setVaultBusy(true);
+    setVaultError('');
+    try {
+      await api.saveVaultSecret({
+        label: vaultLabel.trim(),
+        domain: vaultDomain.trim() || undefined,
+        kind: vaultKind,
+        loginId: vaultLoginId.trim() || undefined,
+        value: vaultValue.trim(),
+        totpSecret: vaultTotp.trim() || undefined,
+        approved: true,
+      });
+      setVaultLabel('');
+      setVaultDomain('');
+      setVaultLoginId('');
+      setVaultValue('');
+      setVaultTotp('');
+      await refreshVault();
+      flashSaved('Saved to Vault');
+    } catch (err) {
+      setVaultError(err instanceof Error ? err.message : 'Failed to save secret');
+    } finally {
+      setVaultBusy(false);
+    }
   };
 
   if (section === 'plans') {
     return (
       <div className="lark-scroll fixed inset-0 z-40 overflow-y-auto px-4 pt-20 pb-16" data-testid="plans-view">
         <div className="mx-auto max-w-[920px]">
-          <div className="mb-8 flex items-center justify-between">
-            <button
+          <div className="mb-8 flex items-center justify-between gap-2">
+            <GlassButton
               type="button"
+              size="md"
+              material="clear"
+              icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
               onClick={() => onNavigate('hub')}
-              className="glass-regular flex items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
             >
-              <ArrowLeft className="h-4 w-4" />
-              <span>Settings</span>
-            </button>
-            <button
+              Settings
+            </GlassButton>
+            <GlassButton
               type="button"
+              size="md"
+              material="clear"
+              className="w-10 !px-0"
+              aria-label="Close Plans"
+              icon={<HugeiconsIcon icon={Cancel01Icon} />}
               onClick={onClose}
-              className="glass-regular flex h-9 w-9 items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            />
           </div>
 
           <h1
@@ -377,82 +458,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </h1>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Pro */}
-            <Squircle radius={24} className="glass-solid modeT p-6 flex flex-col justify-between">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 flex flex-col justify-between backdrop-blur-xl">
               <div>
                 <div className="text-[22px] font-medium text-[var(--text-primary)]">lark pro</div>
                 <div className="mt-2 text-[28px] font-semibold tabular-nums text-[var(--text-primary)]">
                   $20<span className="text-[13px] font-normal text-[var(--text-secondary)]"> / mo</span>
                 </div>
                 <ul className="mt-5 space-y-2.5 text-[13px] text-[var(--text-secondary)]">
-                  <li>· Full Generative UI chat & Home panels</li>
+                  <li>· Full Generative UI chat &amp; Home panels</li>
                   <li>· 1,000 monthly agent runs</li>
-                  <li>· Unlimited Projects & live Pages</li>
+                  <li>· Unlimited Projects &amp; live Pages</li>
                 </ul>
               </div>
-              <button
+              <GlassButton
                 type="button"
+                size="lg"
+                material={billing.plan === 'pro' ? 'clear' : 'tinted'}
+                className={`mt-6 w-full ${billing.plan === 'pro' ? '' : 'bg-[#3291FF] text-white'}`}
+                disabled={billing.plan === 'pro'}
                 onClick={() => onSwitchPlan('pro')}
-                className={`mt-6 w-full rounded-full py-2.5 text-[13px] font-medium cursor-pointer ${
-                  billing.plan === 'pro'
-                    ? 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                    : 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'
-                }`}
               >
                 {billing.plan === 'pro' ? 'Current plan' : 'Switch to pro'}
-              </button>
-            </Squircle>
+              </GlassButton>
+            </div>
 
-            {/* Pro^2 */}
-            <Squircle radius={24} className="glass-solid modeT p-6 flex flex-col justify-between border border-[var(--stroke-primary)]">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 flex flex-col justify-between backdrop-blur-xl">
               <div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[22px] font-medium text-[var(--text-primary)]">lark pro²</span>
-                  <span className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
-                    Popular
-                  </span>
+                  <GlassBadge dotColor="#3291FF">Top</GlassBadge>
                 </div>
                 <div className="mt-2 text-[28px] font-semibold tabular-nums text-[var(--text-primary)]">
                   $100<span className="text-[13px] font-normal text-[var(--text-secondary)]"> / mo</span>
                 </div>
                 <ul className="mt-5 space-y-2.5 text-[13px] text-[var(--text-secondary)]">
-                  <li>· 5× capacity & priority model routing</li>
-                  <li>· Automated voice calls & scheduled monitors</li>
+                  <li>· 5× capacity &amp; priority model routing</li>
+                  <li>· Automated voice calls &amp; scheduled monitors</li>
                   <li>· Multi-step parallel research swarms</li>
                 </ul>
               </div>
-              <button
+              <GlassButton
                 type="button"
+                size="lg"
+                material={billing.plan === 'pro2' ? 'clear' : 'tinted'}
+                className={`mt-6 w-full ${billing.plan === 'pro2' ? '' : 'bg-[#3291FF] text-white'}`}
+                disabled={billing.plan === 'pro2'}
                 onClick={() => onSwitchPlan('pro2')}
-                className={`mt-6 w-full rounded-full py-2.5 text-[13px] font-medium cursor-pointer ${
-                  billing.plan === 'pro2'
-                    ? 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                    : 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'
-                }`}
               >
                 {billing.plan === 'pro2' ? 'Current plan' : 'Upgrade to pro²'}
-              </button>
-            </Squircle>
+              </GlassButton>
+            </div>
 
-            {/* Pro^3 */}
-            <Squircle radius={24} className="glass-solid modeT p-6 flex flex-col justify-between">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 flex flex-col justify-between backdrop-blur-xl">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[22px] font-medium text-[var(--text-primary)]">lark pro³</span>
-                  <div className="flex rounded-full bg-[var(--fill-tertiary)] p-0.5 text-[11px] font-medium">
-                    {(['10x', '20x'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setPro3Mult(m)}
-                        className={`rounded-full px-2 py-0.5 cursor-pointer ${
-                          pro3Mult === m ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]' : 'text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {m.replace('x', '×')}
-                      </button>
-                    ))}
-                  </div>
+                  <GlassTabs<'10x' | '20x'>
+                    aria-label="Pro3 multiplier"
+                    size="sm"
+                    value={pro3Mult}
+                    onValueChange={setPro3Mult}
+                    options={[
+                      { value: '10x', label: '10×' },
+                      { value: '20x', label: '20×' },
+                    ]}
+                  />
                 </div>
                 <div className="mt-2 text-[28px] font-semibold tabular-nums text-[var(--text-primary)]">
                   {pro3Mult === '20x' ? '$400' : '$200'}
@@ -461,21 +531,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <ul className="mt-5 space-y-2.5 text-[13px] text-[var(--text-secondary)]">
                   <li>· {pro3Mult === '20x' ? '20×' : '10×'} sustained throughput ceiling</li>
                   <li>· Dedicated background autonomous runtime</li>
-                  <li>· Custom domains & full organization memory</li>
+                  <li>· Custom domains &amp; full organization memory</li>
                 </ul>
               </div>
-              <button
+              <GlassButton
                 type="button"
+                size="lg"
+                material={billing.plan === 'pro3' ? 'clear' : 'tinted'}
+                className={`mt-6 w-full ${billing.plan === 'pro3' ? '' : 'bg-[#3291FF] text-white'}`}
+                disabled={billing.plan === 'pro3'}
                 onClick={() => onSwitchPlan('pro3', pro3Mult)}
-                className={`mt-6 w-full rounded-full py-2.5 text-[13px] font-medium cursor-pointer ${
-                  billing.plan === 'pro3'
-                    ? 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                    : 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'
-                }`}
               >
                 {billing.plan === 'pro3' ? 'Current plan' : 'Upgrade to pro³'}
-              </button>
-            </Squircle>
+              </GlassButton>
+            </div>
           </div>
         </div>
       </div>
@@ -493,55 +562,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="lark-scroll fixed inset-0 z-40 overflow-y-auto px-4 pt-20 pb-20" data-testid="settings-view">
-      <div className="mx-auto max-w-[600px]">
-        {/* Header Bar */}
-        <div className="mb-5 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+      <div className="mx-auto max-w-[620px]">
+        {/* Header Bar (40px md row) */}
+        <div className="mb-5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             {section !== 'hub' ? (
-              <button
+              <GlassButton
                 type="button"
+                size="md"
+                material="clear"
+                icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
                 onClick={() => onNavigate('hub')}
-                className="glass-regular flex h-9 items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
               >
-                <ArrowLeft className="h-4 w-4" />
-                <span>Settings</span>
-              </button>
+                Settings
+              </GlassButton>
             ) : (
               <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            {savedNotice && <span className="text-[12px] text-emerald-400 font-medium">{savedNotice}</span>}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Back to Chat"
-              className="glass-regular flex h-9 w-9 items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <GlassButton
+            type="button"
+            size="md"
+            material="clear"
+            className="w-10 !px-0"
+            onClick={onClose}
+            aria-label="Back to Chat"
+            icon={<HugeiconsIcon icon={Cancel01Icon} />}
+          />
         </div>
 
         {/* HUB */}
         {section === 'hub' && (
           <div className="space-y-4">
-            {/* Usage & Plan Card */}
-            <Squircle radius={22} className="glass-solid modeT p-4">
-              <div className="flex items-center justify-between">
+            <GlassCard className="rounded-[22px] p-4">
+              <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-[15px] font-semibold text-[var(--text-primary)]">{billing.planLabel}</div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
                     Resets in {billing.resetsInDays}d {billing.resetsInHours}h · {billing.usedCredits} / {billing.totalCredits} credits
                   </div>
                 </div>
-                <button
+                <GlassButton
                   type="button"
+                  size="md"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white"
                   onClick={() => onNavigate('plans')}
-                  className="rounded-full bg-[var(--fill-primary)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
                 >
                   Upgrade
-                </button>
+                </GlassButton>
               </div>
               <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[var(--fill-tertiary)]">
                 <div
@@ -553,80 +622,80 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>{billing.usagePercent}% used</span>
                 <span>Active cycle · Auto-renew</span>
               </div>
-            </Squircle>
+            </GlassCard>
 
-            <Squircle radius={22} className="glass-solid modeT divide-y divide-[var(--stroke-secondary)]">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
               <SettingsRow
-                icon={<User className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={UserIcon} className="size-4" />}
                 title="Profile & Identity"
                 subtitle={`${preferences.name} · ${preferences.location}`}
                 onClick={() => onNavigate('profile')}
               />
               <SettingsRow
-                icon={<CalendarClock className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={Calendar01Icon} className="size-4" />}
                 title="Scheduled Tasks"
                 subtitle={`${scheduledTasks.filter((t) => t.enabled).length} active automations`}
                 onClick={() => onNavigate('scheduled-tasks')}
               />
               <SettingsRow
-                icon={<Plug className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={Plug01Icon} className="size-4" />}
                 title="Connected Accounts"
                 subtitle={`${connectedList.length} connected · ${connectors.length - connectedList.length} suggested`}
                 onClick={() => onNavigate('connected-accounts')}
               />
               <SettingsRow
-                icon={<CreditCard className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={CreditCardIcon} className="size-4" />}
                 title="Wallet & Lark Card"
                 subtitle={`•••• ${wallet.last4} · Balance $${(wallet.balanceCents / 100).toFixed(2)}`}
                 onClick={() => onNavigate('wallet')}
               />
               <SettingsRow
-                icon={<Brain className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={Brain01Icon} className="size-4" />}
                 title="Memory"
                 subtitle={`${memories.filter((m) => m.status === 'accepted').length} facts · ${memories.filter((m) => m.status === 'pending').length} pending review`}
                 onClick={() => onNavigate('memory')}
               />
-            </Squircle>
+            </div>
 
-            <Squircle radius={22} className="glass-solid modeT divide-y divide-[var(--stroke-secondary)]">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
               <SettingsRow
-                icon={<Sparkles className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={SparklesIcon} className="size-4" />}
                 title="Lark Soul & Personality"
                 subtitle="System prompt, tone, and executive style"
                 onClick={() => onNavigate('soul')}
               />
               <SettingsRow
-                icon={<KeyRound className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={Key01Icon} className="size-4" />}
                 title="API Keys & Models"
                 subtitle={`Active: ${preferences.activeProvider} (${preferences.activeModel})`}
                 onClick={() => onNavigate('api-keys')}
               />
               <SettingsRow
-                icon={<Laptop className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={LaptopIcon} className="size-4" />}
                 title="Computer Use, Browser & Micro-VM"
                 subtitle={`Mode: ${preferences.computerUseMode || 'microvm'} · Host Control ${preferences.hostControlAllowed ? 'Enabled' : 'Off'}`}
                 testId="settings-computer-use-row"
                 onClick={() => onNavigate('computer-use')}
               />
               <SettingsRow
-                icon={<Palette className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={ColorsIcon} className="size-4" />}
                 title="Theme"
                 subtitle={preferences.theme.charAt(0).toUpperCase() + preferences.theme.slice(1)}
                 onClick={() => onNavigate('theme')}
               />
               <SettingsRow
-                icon={<Database className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={Database01Icon} className="size-4" />}
                 title="Data & Export"
                 subtitle="Download archive of threads, pages, and memory"
                 onClick={() => onNavigate('data')}
               />
               <SettingsRow
-                icon={<Shield className="h-4 w-4" />}
+                icon={<HugeiconsIcon icon={Shield01Icon} className="size-4" />}
                 title="Security & Project Lock"
                 subtitle="Manage workspace PIN & active sessions"
                 onClick={() => onNavigate('security')}
               />
-            </Squircle>
+            </div>
           </div>
         )}
 
@@ -634,7 +703,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {section === 'theme' && (
           <div className="space-y-4">
             <h2 className="px-1 text-[20px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">Theme</h2>
-            <Squircle radius={22} className="glass-solid modeT divide-y divide-[var(--stroke-secondary)]">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
               {(
                 [
                   { id: 'auto', label: 'Auto' },
@@ -645,162 +714,153 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ).map((opt) => {
                 const selected = preferences.theme === opt.id;
                 return (
-                  <button
+                  <div
                     key={opt.id}
-                    type="button"
                     role="radio"
+                    tabIndex={0}
                     aria-checked={selected}
                     onClick={() => onUpdatePreferences({ theme: opt.id as ThemePreference })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void onUpdatePreferences({ theme: opt.id as ThemePreference });
+                      }
+                    }}
                     data-testid={`theme-option-${opt.id}`}
-                    className="flex h-[58px] w-full items-center justify-between px-4 text-left hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
+                    className="flex h-[56px] w-full items-center justify-between px-4 hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
                   >
-                    <span
-                      className={`text-[14.5px] font-normal tracking-[-0.01em] ${
-                        opt.id === 'auto' && !selected ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {opt.label}
-                    </span>
-                    <span
-                      className={`flex h-[18px] w-[18px] items-center justify-center rounded-full border transition-colors ${
-                        selected
-                          ? 'border-[var(--text-primary)]'
-                          : 'border-[var(--stroke-primary)]'
-                      }`}
-                    >
-                      {selected && <span className="h-[10px] w-[10px] rounded-full bg-[var(--text-primary)]" />}
-                    </span>
-                  </button>
+                    <span className="text-[14.5px] font-normal text-[var(--text-primary)]">{opt.label}</span>
+                    <Checkbox
+                      checked={selected}
+                      shape="circle"
+                      size="sm"
+                      color="#3291FF"
+                      onChange={() => onUpdatePreferences({ theme: opt.id as ThemePreference })}
+                    />
+                  </div>
                 );
               })}
-            </Squircle>
+            </div>
 
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="text-[14px] font-medium text-[var(--text-primary)]">Backdrop & Granular Finish</div>
-                <button
-                  type="button"
-                  onClick={() => onUpdatePreferences({ grainOverlay: !(preferences.grainOverlay ?? true) })}
-                  data-testid="grain-toggle-btn"
-                  className={`rounded-full px-3 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${
-                    (preferences.grainOverlay ?? true)
-                      ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'
-                      : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  Grain: {(preferences.grainOverlay ?? true) ? 'On' : 'Off'}
-                </button>
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
+              <div className="flex items-center justify-between gap-2" data-testid="grain-toggle-btn">
+                <div>
+                  <div className="text-[14px] font-medium text-[var(--text-primary)]">Backdrop &amp; Granular Finish</div>
+                  <div className="text-[12px] text-[var(--text-secondary)]">Organic matte film grain overlay</div>
+                </div>
+                <Switch
+                  checked={preferences.grainOverlay ?? true}
+                  onChange={(next) => onUpdatePreferences({ grainOverlay: next })}
+                  size="md"
+                  color="#3291FF"
+                />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {(
                   [
                     { id: 'ambient', label: 'Default (Black Hole & Alpine)', desc: 'Black Hole (Dark) / Etched Alpine (Light)' },
-                    { id: 'kerr', label: 'Deep Space & Luminous Black Hole', desc: 'Nebula (Dark) / Luminous Black Hole (Light)' },
+                    { id: 'kerr', label: 'Deep Space & Luminous', desc: 'Nebula (Dark) / Luminous Black Hole (Light)' },
                     { id: 'twilight', label: 'Twilight Horizon', desc: 'Diffused dusk mist artwork' },
                     { id: 'sky', label: 'Live Sky', desc: 'Real-time WebGL solar/lunar' },
                   ] as const
                 ).map((wp) => {
                   const selected = (preferences.wallpaperMode || 'ambient') === wp.id;
                   return (
-                    <button
+                    <div
                       key={wp.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => onUpdatePreferences({ wallpaperMode: wp.id })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void onUpdatePreferences({ wallpaperMode: wp.id });
+                        }
+                      }}
                       data-testid={`wallpaper-mode-${wp.id}`}
                       className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
                         selected
-                          ? 'border-[var(--text-primary)] bg-[var(--fill-tertiary)]'
+                          ? 'border-[#3291FF]/60 bg-[var(--fill-tertiary)]'
                           : 'border-[var(--stroke-secondary)] hover:bg-[var(--hover-wash)]'
                       }`}
                     >
-                      <div className="text-[13px] font-medium text-[var(--text-primary)]">{wp.label}</div>
-                      <div className="text-[11.5px] text-[var(--text-secondary)]">{wp.desc}</div>
-                    </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-medium text-[var(--text-primary)]">{wp.label}</span>
+                        {selected && <GlassBadge dotColor="#3291FF">Active</GlassBadge>}
+                      </div>
+                      <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">{wp.desc}</div>
+                    </div>
                   );
                 })}
               </div>
-            </Squircle>
+            </div>
 
-            {/* Atmospheric Shader Preview Controls */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3">
-              <div className="flex items-center justify-between">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
+              <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Atmospheric Sky Time Preview</div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
-                    Scrub WebGL solar altitude & weather simulation live
+                    Scrub solar altitude &amp; weather simulation live
                   </div>
                 </div>
                 {preferences.skySimHour !== null && (
-                  <button
+                  <GlassButton
                     type="button"
+                    size="sm"
+                    material="clear"
                     onClick={() => onUpdatePreferences({ skySimHour: null, skySimWmoCode: null })}
-                    className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-primary)] cursor-pointer"
                   >
                     Reset to Live
-                  </button>
+                  </GlassButton>
                 )}
               </div>
 
-              <div>
-                <div className="flex justify-between text-[12px] text-[var(--text-secondary)] mb-1">
-                  <span>Solar Hour</span>
-                  <span className="tabular-nums">
-                    {preferences.skySimHour === null
-                      ? 'Live local clock'
-                      : `${Math.floor(preferences.skySimHour)}:${String(Math.round((preferences.skySimHour % 1) * 60)).padStart(2, '0')}`}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={23.75}
-                  step={0.25}
-                  value={preferences.skySimHour ?? 7.2}
-                  onChange={(e) => onUpdatePreferences({ skySimHour: Number(e.target.value) })}
-                  className="w-full accent-[var(--fill-primary)]"
-                />
-              </div>
+              <RangeSlider
+                label="Solar Hour"
+                min={0}
+                max={23.75}
+                step={0.25}
+                value={preferences.skySimHour ?? 7.2}
+                onChange={(val) => onUpdatePreferences({ skySimHour: val })}
+                size="md"
+                color="#3291FF"
+                startIcon="moon"
+                endIcon="sun"
+                showValue
+              />
 
-              <div className="flex flex-wrap gap-1.5">
+              <GlassButtonGroup size="sm" material="clear" aria-label="Weather simulation">
                 {[
                   { label: 'Live', code: null },
-                  { label: 'Clear Sky', code: 0 },
-                  { label: 'Partly Cloudy', code: 2 },
+                  { label: 'Clear', code: 0 },
+                  { label: 'Cloudy', code: 2 },
                   { label: 'Haze', code: 48 },
                   { label: 'Rain', code: 63 },
                   { label: 'Storm', code: 95 },
                 ].map((w) => (
-                  <button
+                  <GlassButtonGroupItem
                     key={w.label}
-                    type="button"
                     onClick={() => onUpdatePreferences({ skySimWmoCode: w.code })}
-                    className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer ${
-                      preferences.skySimWmoCode === w.code
-                        ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'
-                        : 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]'
-                    }`}
                   >
                     {w.label}
-                  </button>
+                  </GlassButtonGroupItem>
                 ))}
-              </div>
-            </Squircle>
+              </GlassButtonGroup>
+            </div>
           </div>
         )}
 
         {/* WALLET & LARK CARD */}
         {section === 'wallet' && (
           <div className="space-y-4">
-            {/* Metallic Card Preview */}
-            <Squircle
-              radius={24}
-              className="relative overflow-hidden bg-gradient-to-br from-zinc-700 via-zinc-900 to-black p-6 text-white shadow-xl"
+            <GlassCard
+              material="tinted"
+              className="rounded-[24px] bg-gradient-to-br from-zinc-700 via-zinc-900 to-black p-6 text-white shadow-xl"
             >
               <div className="flex items-center justify-between">
                 <span className="text-[18px] font-semibold tracking-tight">Lark Card</span>
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-medium">
-                  {Math.round(wallet.cashbackRate * 100)}% Cash Back
-                </span>
+                <GlassBadge dotColor="#10b981">{`${Math.round(wallet.cashbackRate * 100)}%`}</GlassBadge>
               </div>
               <div className="mt-8 text-[28px] font-semibold tracking-tight tabular-nums">
                 ${(wallet.balanceCents / 100).toFixed(2)}
@@ -810,37 +870,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span className="font-mono tracking-widest">•••• •••• •••• {wallet.last4}</span>
                 <span className="font-medium uppercase text-white/80">{wallet.holderName}</span>
               </div>
-            </Squircle>
+            </GlassCard>
 
-            <div className="grid grid-cols-3 gap-2.5">
-              <button
-                type="button"
-                onClick={() => onTopupWallet(50)}
-                className="glass-solid rounded-2xl border border-[var(--stroke-primary)] py-3 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-              >
+            <div className="flex flex-wrap items-center gap-2">
+              <GlassButton type="button" size="md" material="tinted" className="flex-1 bg-[#3291FF] text-white" onClick={() => onTopupWallet(50)}>
                 + Add $50
-              </button>
-              <button
-                type="button"
-                onClick={onRedeemRewards}
-                className="glass-solid rounded-2xl border border-[var(--stroke-primary)] py-3 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-              >
+              </GlassButton>
+              <GlassButton type="button" size="md" material="clear" className="flex-1" onClick={onRedeemRewards}>
                 Redeem ${(wallet.rewardsCents / 100).toFixed(2)}
-              </button>
-              <button
+              </GlassButton>
+              <GlassButton
                 type="button"
+                size="md"
+                material={wallet.frozen ? 'tinted' : 'clear'}
+                className={`flex-1 ${wallet.frozen ? 'bg-rose-600 text-white' : ''}`}
                 onClick={() => onUpdateWallet({ frozen: !wallet.frozen })}
-                className={`rounded-2xl border py-3 text-[13px] font-medium cursor-pointer ${
-                  wallet.frozen
-                    ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
-                    : 'glass-solid border-[var(--stroke-primary)] text-[var(--text-primary)]'
-                }`}
               >
                 {wallet.frozen ? 'Unfreeze Card' : 'Freeze Card'}
-              </button>
+              </GlassButton>
             </div>
 
-            <Squircle radius={22} className="glass-solid modeT p-4">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl">
               <div className="mb-3 text-[13px] font-semibold text-[var(--text-primary)]">Recent Activity</div>
               <div className="space-y-2.5">
                 {wallet.transactions.map((tx) => (
@@ -857,26 +907,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 ))}
               </div>
-            </Squircle>
+            </div>
 
             {/* Vault Secrets & Saved Cards */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3" data-testid="wallet-vault-section">
+            <div
+              className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl"
+              data-testid="wallet-vault-section"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-[var(--text-primary)]" />
+                  <HugeiconsIcon icon={LockIcon} className="size-4 text-[var(--text-primary)]" />
                   <div>
                     <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
                       Vault Secrets &amp; Saved Cards
                     </div>
                     <div className="text-[11.5px] text-[var(--text-secondary)]">
-                      Model-blind AES-256-GCM Vault — login IDs, passwords &amp; TOTP inject server-side ({vaultKeyStorage?.storage || 'file'} KEK)
+                      Model-blind AES-256-GCM Vault ({vaultKeyStorage?.storage || 'file'} KEK)
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {vaultKeyStorage?.secretToolAvailable && vaultKeyStorage.storage !== 'keychain' && (
-                    <button
+                    <GlassButton
                       type="button"
+                      size="sm"
+                      material="clear"
                       onClick={async () => {
                         const r = await api.migrateVaultKeyToKeychain();
                         if (r.ok) {
@@ -886,14 +941,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           setVaultError(r.error || 'Keychain wrap failed');
                         }
                       }}
-                      className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
                     >
                       Move KEK to Keyring
-                    </button>
+                    </GlassButton>
                   )}
-                  <span className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                    {vaultSecrets.length} stored
-                  </span>
+                  <GlassBadge>{String(vaultSecrets.length)}</GlassBadge>
                 </div>
               </div>
 
@@ -923,14 +975,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {sec.handle && (
                             <span className="font-mono text-[10.5px] text-[var(--text-tertiary)]">{sec.handle}</span>
                           )}
-                          <span className="rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] uppercase font-medium text-[var(--text-secondary)]">
-                            {sec.kind.replace('_', ' ')}
-                          </span>
-                          {sec.hasTotp && (
-                            <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                              TOTP
-                            </span>
-                          )}
+                          {sec.hasTotp && <GlassBadge dotColor="#10b981">TOTP</GlassBadge>}
                         </div>
                         <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
                           {sec.domain && <span className="truncate">{sec.domain} ·</span>}
@@ -938,8 +983,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <span className="font-mono">{sec.maskedValue}</span>
                         </div>
                       </div>
-                      <button
+                      <GlassButton
                         type="button"
+                        size="sm"
+                        material="clear"
+                        className="w-8 !px-0 shrink-0"
                         onClick={async () => {
                           await api.deleteVaultSecret(sec.id);
                           await refreshVault();
@@ -947,10 +995,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }}
                         aria-label={`Delete ${sec.label}`}
                         data-testid={`delete-vault-secret-${sec.id}`}
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-rose-400 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        icon={<HugeiconsIcon icon={Delete01Icon} />}
+                      />
                     </div>
                   ))
                 )}
@@ -958,88 +1004,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <form
                 data-testid="vault-add-form"
-                onSubmit={async (e) => {
+                onSubmit={(e) => {
                   e.preventDefault();
-                  if (!vaultLabel.trim() || !vaultValue.trim() || vaultBusy) return;
-                  setVaultBusy(true);
-                  setVaultError('');
-                  try {
-                    await api.saveVaultSecret({
-                      label: vaultLabel.trim(),
-                      domain: vaultDomain.trim() || undefined,
-                      kind: vaultKind,
-                      loginId: vaultLoginId.trim() || undefined,
-                      value: vaultValue.trim(),
-                      totpSecret: vaultTotp.trim() || undefined,
-                      approved: true,
-                    });
-                    setVaultLabel('');
-                    setVaultDomain('');
-                    setVaultLoginId('');
-                    setVaultValue('');
-                    setVaultTotp('');
-                    await refreshVault();
-                    flashSaved('Saved to Vault');
-                  } catch (err) {
-                    setVaultError(err instanceof Error ? err.message : 'Failed to save secret');
-                  } finally {
-                    setVaultBusy(false);
-                  }
+                  void saveVaultEntry();
                 }}
-                className="space-y-2 pt-2 border-t border-[var(--stroke-secondary)]"
+                className="space-y-3 pt-2 border-t border-[var(--stroke-secondary)]"
               >
                 <div className="text-[12px] font-medium text-[var(--text-primary)]">Add Secret / Card</div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <select
-                    value={vaultKind}
-                    onChange={(e) => setVaultKind(e.target.value as VaultSecretItem['kind'])}
-                    data-testid="vault-kind-select"
-                    className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none"
-                  >
-                    <option value="login">Login</option>
-                    <option value="api_key">API Key</option>
-                    <option value="payment_card">Payment Card</option>
-                  </select>
-                  <input
-                    type="text"
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                  <div data-testid="vault-kind-select">
+                    <GlassSelect
+                      label="Type"
+                      className="w-full"
+                      value={vaultKind}
+                      onValueChange={(val) => {
+                        if (val) setVaultKind(val as VaultSecretItem['kind']);
+                      }}
+                      options={[
+                        { value: 'login', label: 'Login' },
+                        { value: 'api_key', label: 'API Key' },
+                        { value: 'payment_card', label: 'Payment Card' },
+                      ]}
+                    />
+                  </div>
+                  <GlassInput
+                    size="lg"
                     value={vaultLabel}
-                    onChange={(e) => setVaultLabel(e.target.value)}
-                    placeholder="Label (e.g. GitHub, Visa)"
+                    onValueChange={setVaultLabel}
+                    placeholder="Label (e.g. GitHub)"
+                    aria-label="Vault secret label"
                     data-testid="vault-label-input"
-                    className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none"
                   />
-                  <input
-                    type="text"
+                  <GlassInput
+                    size="lg"
                     value={vaultDomain}
-                    onChange={(e) => setVaultDomain(e.target.value)}
+                    onValueChange={setVaultDomain}
                     placeholder="Domain (optional)"
+                    aria-label="Vault domain"
                     data-testid="vault-domain-input"
-                    className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:outline-none"
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
+                  <GlassInput
+                    size="md"
                     value={vaultLoginId}
-                    onChange={(e) => setVaultLoginId(e.target.value)}
-                    placeholder="Login ID / Email (optional, blind to AI)"
+                    onValueChange={setVaultLoginId}
+                    placeholder="Login ID / Email (blind to AI)"
+                    aria-label="Vault login ID"
                     data-testid="vault-login-input"
-                    className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
                   />
-                  <input
+                  <GlassInput
+                    size="md"
                     type="password"
                     value={vaultTotp}
-                    onChange={(e) => setVaultTotp(e.target.value)}
-                    placeholder="2FA TOTP Base32 or otpauth:// (optional)"
+                    onValueChange={setVaultTotp}
+                    placeholder="2FA TOTP Base32 (optional)"
+                    aria-label="Vault TOTP secret"
                     data-testid="vault-totp-input"
-                    className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
                   />
                 </div>
-                <div className="flex gap-2">
-                  <input
+                <div className="flex items-center gap-2">
+                  <GlassInput
+                    size="lg"
+                    className="flex-1"
                     type="password"
                     value={vaultValue}
-                    onChange={(e) => setVaultValue(e.target.value)}
+                    onValueChange={setVaultValue}
                     placeholder={
                       vaultKind === 'payment_card'
                         ? 'Card number (masked after save)'
@@ -1047,74 +1077,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           ? 'Secret API key'
                           : 'Password or token'
                     }
+                    aria-label="Vault secret value"
                     data-testid="vault-value-input"
-                    className="flex-1 rounded-full border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3.5 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
                   />
-                  <button
-                    type="submit"
+                  <GlassActionButton
+                    size="lg"
+                    material="tinted"
+                    className="bg-[#3291FF] text-white shrink-0"
+                    pendingLabel="Saving"
+                    successLabel="Saved"
+                    resetAfter={900}
+                    onAction={saveVaultEntry}
                     disabled={vaultBusy || !vaultLabel.trim() || !vaultValue.trim()}
                     data-testid="vault-save-btn"
-                    className="press-scale rounded-full bg-[var(--fill-primary)] px-4 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-40"
                   >
-                    {vaultBusy ? 'Saving…' : 'Save'}
-                  </button>
+                    Save
+                  </GlassActionButton>
                 </div>
               </form>
-            </Squircle>
+            </div>
           </div>
         )}
 
         {/* CONNECTED ACCOUNTS */}
         {section === 'connected-accounts' && (
           <div className="space-y-4" data-testid="connectors-section">
-            {/* Hark Connected | Suggested Segmented Pill Header */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div
-                className="glass-regular inline-flex items-center rounded-full border border-[var(--stroke-primary)] p-1"
-                role="tablist"
+              <GlassTabs<'connected' | 'suggested'>
                 aria-label="Connector views"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={connectorsTab === 'connected'}
-                  data-testid="connectors-tab-connected"
-                  onClick={() => setConnectorsTab('connected')}
-                  className={`rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
-                    connectorsTab === 'connected'
-                      ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shadow-sm'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Connected ({connectedList.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={connectorsTab === 'suggested'}
-                  data-testid="connectors-tab-suggested"
-                  onClick={() => setConnectorsTab('suggested')}
-                  className={`rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
-                    connectorsTab === 'suggested'
-                      ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shadow-sm'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Suggested ({connectors.filter((c) => !c.connected).length})
-                </button>
-              </div>
+                size="md"
+                value={connectorsTab}
+                onValueChange={setConnectorsTab}
+                options={[
+                  { value: 'connected', label: `Connected (${connectedList.length})` },
+                  { value: 'suggested', label: `Suggested (${connectors.filter((c) => !c.connected).length})` },
+                ]}
+              />
               <span className="text-[12px] text-[var(--text-secondary)]">
                 {connectors.length} integrations
               </span>
             </div>
 
-            <input
-              type="text"
+            <GlassInput
+              size="lg"
+              start={<HugeiconsIcon icon={Search01Icon} />}
               value={accountQuery}
-              onChange={(e) => setAccountQuery(e.target.value)}
+              onValueChange={setAccountQuery}
               placeholder="Search accounts & integrations…"
+              aria-label="Search accounts and integrations"
               data-testid="connectors-search-input"
-              className="glass-solid w-full rounded-full border border-[var(--stroke-primary)] px-4 py-2.5 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
             />
 
             {connectorsTab === 'connected' ? (
@@ -1128,25 +1139,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 );
                 if (filteredConnected.length === 0) {
                   return (
-                    <Squircle radius={22} className="glass-solid modeT p-6 text-center space-y-2.5">
+                    <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-6 text-center space-y-2.5 backdrop-blur-xl">
                       <div className="text-[14px] font-medium text-[var(--text-primary)]">
                         {connectedList.length === 0 ? 'No connected accounts yet' : 'No matching connected accounts'}
                       </div>
                       <p className="text-[12.5px] text-[var(--text-secondary)]">
                         Connect apps from Suggested so Lark can read context and act on your behalf.
                       </p>
-                      <button
+                      <GlassButton
                         type="button"
+                        size="md"
+                        material="tinted"
+                        className="bg-[#3291FF] text-white"
                         onClick={() => setConnectorsTab('suggested')}
-                        className="rounded-full bg-[var(--fill-primary)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
                       >
                         Browse Suggested
-                      </button>
-                    </Squircle>
+                      </GlassButton>
+                    </div>
                   );
                 }
                 return (
-                  <Squircle radius={22} className="glass-solid modeT divide-y divide-[var(--stroke-secondary)]">
+                  <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
                     {filteredConnected.map((c) => (
                       <div
                         key={c.id}
@@ -1165,28 +1178,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <div className="truncate text-[12px] text-[var(--text-secondary)]">
                               {c.accountLabel || c.domain} · {c.description}
                             </div>
-                            {c.capabilities && c.capabilities.length > 0 && (
-                              <div className="mt-1 truncate text-[11px] text-[var(--text-tertiary)]">
-                                {c.capabilities.slice(0, 3).join(' · ')}
-                              </div>
-                            )}
                           </div>
                         </div>
-                        <button
+                        <GlassButton
                           type="button"
+                          size="sm"
+                          material="clear"
                           onClick={() => onToggleConnector(c.id, false)}
                           data-testid={`connector-toggle-${c.id}`}
-                          className="press-scale shrink-0 rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
                         >
                           Disconnect
-                        </button>
+                        </GlassButton>
                       </div>
                     ))}
-                  </Squircle>
+                  </div>
                 );
               })()
             ) : (
-              <Squircle radius={22} className="glass-solid modeT divide-y divide-[var(--stroke-secondary)]">
+              <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
                 {suggestedList.length === 0 ? (
                   <div className="p-6 text-center text-[13px] text-[var(--text-secondary)]">
                     No suggested connectors match your search.
@@ -1208,25 +1217,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </span>
                           </div>
                           <div className="truncate text-[12px] text-[var(--text-secondary)]">{c.description}</div>
-                          {c.capabilities && c.capabilities.length > 0 && (
-                            <div className="mt-1 truncate text-[11px] text-[var(--text-tertiary)]">
-                              {c.capabilities.slice(0, 3).join(' · ')}
-                            </div>
-                          )}
                         </div>
                       </div>
-                      <button
+                      <GlassButton
                         type="button"
+                        size="sm"
+                        material="tinted"
+                        className="bg-[#3291FF] text-white shrink-0"
                         onClick={() => onToggleConnector(c.id, true)}
                         data-testid={`connector-toggle-${c.id}`}
-                        className="press-scale shrink-0 rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer"
                       >
                         Connect
-                      </button>
+                      </GlassButton>
                     </div>
                   ))
                 )}
-              </Squircle>
+              </div>
             )}
           </div>
         )}
@@ -1234,32 +1240,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* SCHEDULED TASKS */}
         {section === 'scheduled-tasks' && (
           <div className="space-y-4">
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-2.5">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
               <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">New Scheduled Automation</div>
-              <input
-                type="text"
+              <GlassInput
+                size="md"
                 value={newTaskName}
-                onChange={(e) => setNewTaskName(e.target.value)}
+                onValueChange={setNewTaskName}
                 placeholder="Task title (e.g., Daily Hacker News Digest)"
-                className="w-full rounded-xl bg-[var(--cell-bg)] px-3 py-2 text-[13px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+                aria-label="Scheduled task title"
               />
-              <input
-                type="text"
+              <GlassInput
+                size="md"
                 value={newTaskPrompt}
-                onChange={(e) => setNewTaskPrompt(e.target.value)}
+                onValueChange={setNewTaskPrompt}
                 placeholder="Prompt for Lark to run"
-                className="w-full rounded-xl bg-[var(--cell-bg)] px-3 py-2 text-[13px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+                aria-label="Scheduled task prompt"
               />
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newTaskSchedule}
-                  onChange={(e) => setNewTaskSchedule(e.target.value)}
-                  className="flex-1 rounded-xl bg-[var(--cell-bg)] px-3 py-2 text-[13px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+              <div className="flex flex-wrap items-center gap-3">
+                <GlassDateReel
+                  mode="time"
+                  minuteStep={5}
+                  value={newTaskTime}
+                  onValueChange={(next) => {
+                    setNewTaskTime(next);
+                    if (next) setNewTaskSchedule(`Every day at ${next}`);
+                  }}
+                  aria-label="Run time"
                 />
-                <button
-                  type="button"
-                  onClick={async () => {
+                <GlassInput
+                  size="md"
+                  className="flex-1 min-w-[160px]"
+                  value={newTaskSchedule}
+                  onValueChange={setNewTaskSchedule}
+                  aria-label="Schedule description"
+                />
+                <GlassActionButton
+                  size="md"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white shrink-0"
+                  pendingLabel="Creating"
+                  successLabel="Added"
+                  resetAfter={900}
+                  disabled={!newTaskName.trim() || !newTaskPrompt.trim()}
+                  onAction={async () => {
                     if (!newTaskName.trim() || !newTaskPrompt.trim()) return;
                     await onCreateScheduledTask({
                       name: newTaskName,
@@ -1270,16 +1293,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     setNewTaskPrompt('');
                     flashSaved('Task created');
                   }}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-primary)] px-4 py-2 text-[12.5px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
+                  icon={<HugeiconsIcon icon={PlusSignIcon} />}
                 >
-                  <Plus className="h-3.5 w-3.5" /> Add
-                </button>
+                  Add Task
+                </GlassActionButton>
               </div>
-            </Squircle>
+            </div>
 
             <div className="space-y-3">
               {scheduledTasks.map((t) => (
-                <Squircle key={t.id} radius={22} className="glass-solid modeT p-4">
+                <div
+                  key={t.id}
+                  className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{t.name}</div>
@@ -1287,8 +1313,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <div className="mt-1 text-[12.5px] text-[var(--text-secondary)]">{t.prompt}</div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
+                      <Switch
+                        checked={t.enabled}
+                        onChange={(next) => onToggleScheduledTask(t.id, next)}
+                        size="sm"
+                        color="#10b981"
+                        label={t.enabled ? 'On' : 'Paused'}
+                        labelSide="left"
+                      />
+                      <GlassButton
                         type="button"
+                        size="sm"
+                        material="tinted"
+                        className="bg-[#3291FF] text-white"
                         disabled={runningTaskId === t.id}
                         onClick={async () => {
                           setRunningTaskId(t.id);
@@ -1299,20 +1336,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             setRunningTaskId(null);
                           }
                         }}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-primary)] px-3 py-1 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-40"
+                        icon={<HugeiconsIcon icon={PlayIcon} />}
                       >
-                        <Play className="h-3 w-3" />
-                        <span>{runningTaskId === t.id ? 'Running…' : 'Run now'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleScheduledTask(t.id, !t.enabled)}
-                        className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer ${
-                          t.enabled ? 'bg-emerald-500/20 text-emerald-400' : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {t.enabled ? 'On' : 'Paused'}
-                      </button>
+                        {runningTaskId === t.id ? 'Running…' : 'Run now'}
+                      </GlassButton>
                     </div>
                   </div>
                   {t.runs.length > 0 && (
@@ -1327,7 +1354,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       ))}
                     </div>
                   )}
-                </Squircle>
+                </div>
               ))}
             </div>
           </div>
@@ -1336,36 +1363,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* MEMORY */}
         {section === 'memory' && (
           <div className="space-y-4">
-            {/* Daily Memory Extraction Card */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 space-y-3 backdrop-blur-xl">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Daily Memory Extraction</div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
-                    Distill preferences, facts, projects, contacts, routines &amp; reminders from today&apos;s activity
+                    Distill preferences, facts, projects, contacts, routines &amp; reminders
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const next = !(preferences.dailyMemoryAutoExtract ?? true);
-                      await onUpdatePreferences({ dailyMemoryAutoExtract: next });
-                      flashSaved(next ? 'Auto-extract enabled' : 'Auto-extract paused');
-                    }}
-                    data-testid="daily-memory-auto-toggle"
-                    className={`rounded-full px-3 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${
-                      (preferences.dailyMemoryAutoExtract ?? true)
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    Auto-Extract: {(preferences.dailyMemoryAutoExtract ?? true) ? 'On' : 'Off'}
-                  </button>
-                  <button
-                    type="button"
+                <div className="flex items-center gap-3">
+                  <div data-testid="daily-memory-auto-toggle">
+                    <Switch
+                      checked={preferences.dailyMemoryAutoExtract ?? true}
+                      onChange={async (next) => {
+                        await onUpdatePreferences({ dailyMemoryAutoExtract: next });
+                        flashSaved(next ? 'Auto-extract enabled' : 'Auto-extract paused');
+                      }}
+                      size="sm"
+                      color="#10b981"
+                      label="Auto"
+                      labelSide="left"
+                    />
+                  </div>
+                  <GlassActionButton
+                    size="md"
+                    material="tinted"
+                    className="bg-[#3291FF] text-white"
+                    pendingLabel="Extracting"
+                    successLabel="Extracted"
+                    resetAfter={1400}
                     disabled={extractingMemories}
-                    onClick={async () => {
+                    onAction={async () => {
                       setExtractingMemories(true);
                       setMemoryError('');
                       try {
@@ -1378,12 +1406,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         setExtractingMemories(false);
                       }
                     }}
+                    icon={<HugeiconsIcon icon={SparklesIcon} />}
                     data-testid="extract-daily-memory-btn"
-                    className="press-scale inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer disabled:opacity-45"
                   >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>{extractingMemories ? 'Extracting…' : 'Extract Daily Memories Now'}</span>
-                  </button>
+                    Extract Now
+                  </GlassActionButton>
                 </div>
               </div>
 
@@ -1400,28 +1427,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="font-medium text-[var(--text-primary)]">
                       Extracted {dailyExtractResult.extractedCount} item{dailyExtractResult.extractedCount === 1 ? '' : 's'} ({dailyExtractResult.date})
                     </span>
-                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300">
-                      daily-digest
-                    </span>
+                    <GlassBadge dotColor="#10b981">Digest</GlassBadge>
                   </div>
                   {dailyExtractResult.summary && (
                     <p className="text-[12px] text-[var(--text-secondary)]">{dailyExtractResult.summary}</p>
                   )}
-                  <div className="flex flex-wrap gap-1.5">
-                    {(['preference', 'fact', 'project', 'contact', 'routine', 'reminder'] as const).map((cat) => (
-                      <span
-                        key={cat}
-                        className="rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
-                      >
-                        {cat}
-                      </span>
-                    ))}
-                  </div>
                 </div>
               )}
-            </Squircle>
+            </div>
 
-            <Squircle radius={22} className="glass-solid modeT p-4">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl">
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1430,25 +1445,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   setNewMemoryText('');
                   flashSaved('Memory added');
                 }}
-                className="flex gap-2"
+                className="flex items-center gap-2"
               >
-                <input
-                  type="text"
+                <GlassInput
+                  size="lg"
+                  className="flex-1"
                   value={newMemoryText}
-                  onChange={(e) => setNewMemoryText(e.target.value)}
+                  onValueChange={setNewMemoryText}
                   placeholder="Add a permanent fact for Lark to remember…"
-                  className="flex-1 rounded-full bg-[var(--cell-bg)] px-4 py-2 text-[13.5px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+                  aria-label="New memory fact"
                 />
-                <button
+                <GlassButton
                   type="submit"
-                  className="rounded-full bg-[var(--fill-primary)] px-4 py-2 text-[12.5px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
+                  size="lg"
+                  material="tinted"
+                  className="bg-[#3291FF] text-white shrink-0"
+                  disabled={!newMemoryText.trim()}
                 >
                   Save
-                </button>
+                </GlassButton>
               </form>
-            </Squircle>
+            </div>
 
-            <Squircle radius={22} className="glass-solid modeT divide-y divide-[var(--stroke-secondary)]">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] divide-y divide-[var(--stroke-secondary)] overflow-hidden backdrop-blur-xl">
               {displayedMemories.map((m) => (
                 <div key={m.id} className="flex items-start justify-between gap-3 px-4 py-3.5">
                   <div>
@@ -1461,116 +1480,127 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {m.sourceType || m.source}
                         </span>
                       )}
-                      {typeof m.confidence === 'number' && (
-                        <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-300 tabular-nums">
-                          {Math.round(m.confidence * 100)}% conf
-                        </span>
-                      )}
-                      {m.status === 'pending' && (
-                        <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-[10.5px] font-medium text-amber-300">
-                          Proposal
-                        </span>
-                      )}
+                      {m.status === 'pending' && <GlassBadge dotColor="#f59e0b">Review</GlassBadge>}
                     </div>
                     <div className="mt-1 text-[13.5px] text-[var(--text-primary)]">{m.content}</div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     {m.status === 'pending' && (
-                      <button
+                      <GlassButton
                         type="button"
+                        size="sm"
+                        material="tinted"
+                        className="bg-[#3291FF] text-white"
                         onClick={() => onUpdateMemory(m.id, { status: 'accepted' })}
-                        className="rounded-full bg-[var(--fill-primary)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--fill-primary-on)] cursor-pointer"
                       >
                         Approve
-                      </button>
+                      </GlassButton>
                     )}
-                    <button
+                    <GlassButton
                       type="button"
+                      size="sm"
+                      material="clear"
+                      className="w-8 !px-0"
+                      aria-label="Delete memory"
                       onClick={() => onDeleteMemory(m.id)}
-                      className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      icon={<HugeiconsIcon icon={Delete01Icon} />}
+                    />
                   </div>
                 </div>
               ))}
-            </Squircle>
+            </div>
           </div>
         )}
 
         {/* PROFILE */}
         {section === 'profile' && (
-          <Squircle radius={22} className="glass-solid modeT p-5 space-y-3">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onUpdatePreferences({
+                name: profileName,
+                avatarText: profileName.charAt(0).toUpperCase() || 'V',
+                preferredHonorific: profileHonorific,
+                location: profileLocation,
+              });
+              flashSaved('Profile updated');
+            }}
+            className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl"
+          >
             <div>
-              <label className="text-[12px] text-[var(--text-secondary)]">Display Name</label>
-              <input
-                type="text"
-                defaultValue={preferences.name}
-                onBlur={(e) => {
-                  onUpdatePreferences({ name: e.target.value, avatarText: e.target.value.charAt(0).toUpperCase() || 'V' });
-                  flashSaved();
-                }}
-                className="mt-1 w-full rounded-xl bg-[var(--cell-bg)] px-3.5 py-2 text-[14px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+              <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">Display Name</label>
+              <GlassInput
+                size="md"
+                value={profileName}
+                onValueChange={setProfileName}
+                aria-label="Display Name"
               />
             </div>
             <div>
-              <label className="text-[12px] text-[var(--text-secondary)]">Honorific</label>
-              <input
-                type="text"
-                defaultValue={preferences.preferredHonorific}
-                onBlur={(e) => {
-                  onUpdatePreferences({ preferredHonorific: e.target.value });
-                  flashSaved();
-                }}
-                className="mt-1 w-full rounded-xl bg-[var(--cell-bg)] px-3.5 py-2 text-[14px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+              <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">Honorific</label>
+              <GlassInput
+                size="md"
+                value={profileHonorific}
+                onValueChange={setProfileHonorific}
+                aria-label="Honorific"
               />
             </div>
             <div>
-              <label className="text-[12px] text-[var(--text-secondary)]">City / Weather Location</label>
-              <input
-                type="text"
-                defaultValue={preferences.location}
-                onBlur={(e) => {
-                  onUpdatePreferences({ location: e.target.value });
-                  flashSaved();
-                }}
-                className="mt-1 w-full rounded-xl bg-[var(--cell-bg)] px-3.5 py-2 text-[14px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+              <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">City / Weather Location</label>
+              <GlassInput
+                size="md"
+                value={profileLocation}
+                onValueChange={setProfileLocation}
+                aria-label="City or Weather Location"
               />
             </div>
-          </Squircle>
+            <div className="flex justify-end">
+              <GlassButton type="submit" size="md" material="tinted" className="bg-[#3291FF] text-white">
+                Save Profile
+              </GlassButton>
+            </div>
+          </form>
         )}
 
         {/* SOUL */}
         {section === 'soul' && (
-          <Squircle radius={22} className="glass-solid modeT p-5 space-y-3">
-            <div className="text-[14px] font-medium text-[var(--text-primary)]">Lark Soul & Instructions</div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onUpdatePreferences({ soulPrompt: soulText });
+              flashSaved('Soul updated');
+            }}
+            className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-3 backdrop-blur-xl"
+          >
+            <div className="text-[14px] font-medium text-[var(--text-primary)]">Lark Soul &amp; Instructions</div>
             <p className="text-[12.5px] text-[var(--text-secondary)]">
               Defines Lark’s core demeanor, honorifics, and when it produces Generative UI widgets and Pages.
             </p>
             <textarea
               rows={6}
-              defaultValue={preferences.soulPrompt}
-              onBlur={(e) => {
-                onUpdatePreferences({ soulPrompt: e.target.value });
-                flashSaved('Soul updated');
-              }}
+              value={soulText}
+              onChange={(e) => setSoulText(e.target.value)}
               className="w-full rounded-2xl bg-[var(--cell-bg)] p-3.5 text-[13.5px] leading-relaxed text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
             />
-          </Squircle>
+            <div className="flex justify-end">
+              <GlassButton type="submit" size="md" material="tinted" className="bg-[#3291FF] text-white">
+                Save Soul
+              </GlassButton>
+            </div>
+          </form>
         )}
 
         {/* API KEYS & MODELS */}
         {section === 'api-keys' && (
-          <Squircle radius={22} className="glass-solid modeT p-5 space-y-4">
-            {/* Lark Engine (Anvaya.sh — Forked Hermes Headless Core) Live Card */}
+          <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl">
             <div
               className="rounded-2xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3.5 space-y-2"
               data-testid="lark-engine-card"
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
-                    <Cpu className="h-4 w-4" />
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
+                    <HugeiconsIcon icon={CpuIcon} className="size-4" />
                   </span>
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
@@ -1581,15 +1611,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
                 </div>
-                <span
-                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                    larkEngineStatus?.available
-                      ? 'bg-emerald-500/20 text-emerald-400'
-                      : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {larkEngineStatus === null ? 'Checking…' : larkEngineStatus.available ? 'Online' : 'Standby'}
-                </span>
+                <GlassBadge dotColor={larkEngineStatus?.available ? '#10b981' : '#94a3b8'}>
+                  {larkEngineStatus === null ? 'Sync' : larkEngineStatus.available ? 'Online' : 'Idle'}
+                </GlassBadge>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-secondary)] pt-1 border-t border-[var(--stroke-secondary)]">
                 <span>Agent: <strong className="text-[var(--text-primary)]">Lark</strong></span>
@@ -1599,12 +1623,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span className="tabular-nums">
                   Toolsets: <strong className="text-[var(--text-primary)]">{larkEngineStatus?.toolsCount ?? '—'}</strong>
                 </span>
-                {larkEngineStatus?.version && (
-                  <>
-                    <span>·</span>
-                    <span className="font-mono">v{larkEngineStatus.version}</span>
-                  </>
-                )}
               </div>
             </div>
 
@@ -1613,227 +1631,223 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                    Google Antigravity OAuth ({agyStatus?.oauth?.connected ? 'Connected' : agyStatus?.authenticated ? 'CLI Active' : 'Not Connected'})
+                    Google Antigravity OAuth
                   </div>
                   <div className="text-[12px] text-[var(--text-secondary)] truncate">
                     {agyStatus?.oauth?.connected
-                      ? `OmniRoute OAuth · ${agyStatus.oauth.email || 'Authenticated'}${agyStatus.oauth.projectId ? ` · ${agyStatus.oauth.projectId}` : ''}`
+                      ? `OmniRoute OAuth · ${agyStatus.oauth.email || 'Authenticated'}`
                       : agyStatus?.authenticated
-                        ? `Authenticated via agy CLI (${agyStatus.models.length} models) — connect OAuth for direct Cloud Code SSE`
-                        : 'Sign in with Google Antigravity OAuth or paste refresh token / callback URL'}
+                        ? `Authenticated via agy CLI (${agyStatus.models.length} models)`
+                        : 'Sign in with Google Antigravity OAuth or paste refresh token'}
                   </div>
                 </div>
-                <span
-                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                    agyStatus?.oauth?.connected || agyStatus?.authenticated
-                      ? 'bg-emerald-500/20 text-emerald-400'
-                      : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {agyStatus?.oauth?.connected ? 'OAuth Active' : agyStatus?.authenticated ? 'Active' : 'Connect'}
-                </span>
+                <GlassBadge dotColor={agyStatus?.oauth?.connected || agyStatus?.authenticated ? '#10b981' : '#94a3b8'}>
+                  {agyStatus?.oauth?.connected || agyStatus?.authenticated ? 'Active' : 'Setup'}
+                </GlassBadge>
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={oauthBusy}
-                  onClick={async () => {
-                    setOauthBusy(true);
-                    setOauthError('');
-                    try {
-                      const { authUrl } = await api.startAntigravityOAuth();
-                      window.open(authUrl, '_blank', 'noopener,noreferrer');
-                    } catch (err) {
-                      setOauthError(err instanceof Error ? err.message : 'Unable to start Google OAuth');
-                    } finally {
-                      setOauthBusy(false);
-                    }
-                  }}
-                  className="rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-50"
-                >
-                  {agyStatus?.oauth?.connected ? 'Reconnect Google' : 'Connect Google Antigravity'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowOauthImport((v) => !v)}
-                  className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] text-[var(--text-primary)] cursor-pointer"
-                >
-                  {showOauthImport ? 'Hide Paste Import' : 'Paste Callback / Refresh Token'}
-                </button>
-                {agyStatus?.oauth?.connected && (
-                  <button
-                    type="button"
+                <GlassButtonGroup size="lg" material="clear" aria-label="Antigravity OAuth actions">
+                  <GlassButtonGroupItem
                     disabled={oauthBusy}
                     onClick={async () => {
                       setOauthBusy(true);
+                      setOauthError('');
                       try {
-                        await api.logoutAntigravityOAuth();
-                        const next = await fetch('/api/antigravity/status').then((r) => r.json());
-                        setAgyStatus(next);
-                        flashSaved('OAuth disconnected');
+                        const { authUrl } = await api.startAntigravityOAuth();
+                        window.open(authUrl, '_blank', 'noopener,noreferrer');
+                      } catch (err) {
+                        setOauthError(err instanceof Error ? err.message : 'Unable to start Google OAuth');
                       } finally {
                         setOauthBusy(false);
                       }
                     }}
-                    className="rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] text-rose-400 cursor-pointer"
                   >
-                    Disconnect
-                  </button>
-                )}
-              </div>
-              {showOauthImport && (
-                <div className="space-y-2 pt-1">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={vaultLoginId}
-                    onChange={(e) => setVaultLoginId(e.target.value)}
-                    placeholder="Login ID / Email (optional, blind to AI)"
-                    data-testid="vault-login-input"
-                    className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
-                  />
-                  <input
-                    type="password"
-                    value={vaultTotp}
-                    onChange={(e) => setVaultTotp(e.target.value)}
-                    placeholder="2FA TOTP Base32 or otpauth:// (optional)"
-                    data-testid="vault-totp-input"
-                    className="rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
-                  />
-                </div>
-                <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={oauthTokenInput}
-                      onChange={(e) => setOauthTokenInput(e.target.value)}
-                      placeholder="Paste http://.../callback?code=... or 1//... refresh_token"
-                      className="flex-1 rounded-xl bg-[var(--regular-bg)] px-3 py-2 text-[12.5px] font-mono text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={oauthBusy || !oauthTokenInput.trim()}
+                    {agyStatus?.oauth?.connected ? 'Reconnect Google' : 'Connect Google Antigravity'}
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem onClick={() => setShowOauthImport((v) => !v)}>
+                    {showOauthImport ? 'Hide Paste' : 'Paste Token'}
+                  </GlassButtonGroupItem>
+                  {agyStatus?.oauth?.connected && (
+                    <GlassButtonGroupItem
+                      disabled={oauthBusy}
                       onClick={async () => {
                         setOauthBusy(true);
-                        setOauthError('');
                         try {
-                          await api.importAntigravityOAuth(oauthTokenInput.trim());
-                          setOauthTokenInput('');
-                          setShowOauthImport(false);
+                          await api.logoutAntigravityOAuth();
                           const next = await fetch('/api/antigravity/status').then((r) => r.json());
                           setAgyStatus(next);
-                          flashSaved('Google Antigravity OAuth connected');
-                        } catch (err) {
-                          setOauthError(err instanceof Error ? err.message : 'OAuth import failed');
+                          flashSaved('OAuth disconnected');
                         } finally {
                           setOauthBusy(false);
                         }
                       }}
-                      className="rounded-xl bg-[var(--fill-primary)] px-3.5 py-2 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-50"
                     >
-                      Save Token
-                    </button>
-                  </div>
+                      Disconnect
+                    </GlassButtonGroupItem>
+                  )}
+                </GlassButtonGroup>
+
+                <GlassPopover>
+                  <GlassPopoverTrigger
+                    className="w-12 !px-0"
+                    aria-label="OAuth details"
+                  >
+                    <HugeiconsIcon icon={HelpCircleIcon} />
+                  </GlassPopoverTrigger>
+                  <GlassPopoverContent over="edge" side="bottom" className="w-80">
+                    <GlassPopoverTitle>Google Antigravity &amp; Keys</GlassPopoverTitle>
+                    <GlassPopoverDescription>
+                      Google Antigravity OAuth powers the Lark/Hermes agent harness. Add a Gemini API Key for direct Gemini 4 Live audio streaming, and a Groq API Key for Whisper transcription.
+                    </GlassPopoverDescription>
+                  </GlassPopoverContent>
+                </GlassPopover>
+              </div>
+              {showOauthImport && (
+                <div className="flex items-center gap-2 pt-1">
+                  <GlassInput
+                    size="md"
+                    className="flex-1"
+                    value={oauthTokenInput}
+                    onValueChange={setOauthTokenInput}
+                    placeholder="Paste callback URL or 1//... refresh_token"
+                    aria-label="OAuth token or callback URL"
+                  />
+                  <GlassButton
+                    type="button"
+                    size="md"
+                    material="tinted"
+                    className="bg-[#3291FF] text-white"
+                    disabled={oauthBusy || !oauthTokenInput.trim()}
+                    onClick={async () => {
+                      setOauthBusy(true);
+                      setOauthError('');
+                      try {
+                        await api.importAntigravityOAuth(oauthTokenInput.trim());
+                        setOauthTokenInput('');
+                        setShowOauthImport(false);
+                        const next = await fetch('/api/antigravity/status').then((r) => r.json());
+                        setAgyStatus(next);
+                        flashSaved('Google Antigravity OAuth connected');
+                      } catch (err) {
+                        setOauthError(err instanceof Error ? err.message : 'OAuth import failed');
+                      } finally {
+                        setOauthBusy(false);
+                      }
+                    }}
+                  >
+                    Save Token
+                  </GlassButton>
                 </div>
               )}
               {oauthError && <div className="text-[11.5px] text-rose-400">{oauthError}</div>}
             </div>
 
-            <div>
-              <label className="text-[12px] text-[var(--text-secondary)]">Active Agent Runtime</label>
-              <select
-                value={preferences.activeProvider}
-                onChange={(e) => {
-                  const provider = e.target.value as UserPreferences['activeProvider'];
-                  const defaultModel =
-                    provider === 'antigravity'
-                      ? 'gemini-4-hydrogen-low'
-                      : provider === 'lark-core'
-                        ? larkEngineStatus?.activeModel || 'gemini-4-hydrogen-low'
-                        : provider === 'openai'
-                          ? 'gpt-4o'
-                          : provider === 'anthropic'
-                            ? 'claude-3-7-sonnet-latest'
-                            : provider === 'gemini'
-                              ? 'gemini-2.5-flash'
-                              : 'lark-agent-v3';
-                  onUpdatePreferences({ activeProvider: provider, activeModel: defaultModel });
-                  flashSaved('Model switched');
-                }}
-                className="mt-1 w-full rounded-xl bg-[var(--cell-bg)] px-3.5 py-2.5 text-[14px] text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
-              >
-                <option value="lark-core">Lark Core (Anvaya.sh — Headless Hermes Engine)</option>
-                <option value="antigravity">Google Antigravity (Background OAuth / agy CLI)</option>
-                <option value="built-in">Lark Built-In Autonomous Engine (Offline Fast)</option>
-                <option value="openai">OpenAI (GPT-4o / o3)</option>
-                <option value="anthropic">Anthropic (Claude Sonnet / Opus)</option>
-                <option value="gemini">Google Gemini (2.5 Flash / Pro)</option>
-              </select>
-            </div>
+            <GlassSelect
+              label="Active Agent Runtime"
+              className="w-full"
+              value={preferences.activeProvider}
+              onValueChange={(val) => {
+                if (!val) return;
+                const provider = val as UserPreferences['activeProvider'];
+                const defaultModel =
+                  provider === 'antigravity'
+                    ? 'gemini-4-hydrogen-low'
+                    : provider === 'lark-core'
+                      ? larkEngineStatus?.activeModel || 'gemini-4-hydrogen-low'
+                      : provider === 'openai'
+                        ? 'gpt-4o'
+                        : provider === 'anthropic'
+                          ? 'claude-3-7-sonnet-latest'
+                          : provider === 'gemini'
+                            ? 'gemini-2.5-flash'
+                            : 'lark-agent-v3';
+                onUpdatePreferences({ activeProvider: provider, activeModel: defaultModel });
+                flashSaved('Runtime switched');
+              }}
+              options={[
+                { value: 'lark-core', label: 'Lark Core (Anvaya.sh — Headless Hermes)' },
+                { value: 'antigravity', label: 'Google Antigravity (Background OAuth)' },
+                { value: 'built-in', label: 'Lark Built-In Autonomous Engine' },
+                { value: 'openai', label: 'OpenAI (GPT-4o / o3)' },
+                { value: 'anthropic', label: 'Anthropic (Claude Sonnet / Opus)' },
+                { value: 'gemini', label: 'Google Gemini (2.5 Flash / Pro)' },
+              ]}
+            />
 
             {preferences.activeProvider === 'antigravity' && agyStatus && agyStatus.models.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {agyStatus.models.map((m) => (
-                  <button
+                  <GlassButton
                     key={m.id}
                     type="button"
+                    size="sm"
+                    material={preferences.activeModel === m.id ? 'tinted' : 'clear'}
+                    className={preferences.activeModel === m.id ? 'bg-[#3291FF] text-white' : ''}
                     onClick={() => {
                       onUpdatePreferences({ activeModel: m.id });
                       flashSaved('Model switched');
                     }}
-                    className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer ${
-                      preferences.activeModel === m.id
-                        ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'
-                        : 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]'
-                    }`}
                   >
                     {m.label}
-                  </button>
+                  </GlassButton>
                 ))}
               </div>
             )}
-            <div>
-              <label className="text-[12px] text-[var(--text-secondary)]">Model Identifier</label>
-              <input
-                type="text"
-                defaultValue={preferences.activeModel}
-                onBlur={(e) => {
-                  onUpdatePreferences({ activeModel: e.target.value });
-                  flashSaved();
-                }}
-                className="mt-1 w-full rounded-xl bg-[var(--cell-bg)] px-3.5 py-2 text-[13.5px] font-mono text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
-              />
+
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">Model Identifier</label>
+                <div className="flex items-center gap-2">
+                  <GlassInput
+                    size="md"
+                    className="flex-1"
+                    value={modelInput}
+                    onValueChange={setModelInput}
+                    aria-label="Model Identifier"
+                  />
+                  <GlassButton
+                    type="button"
+                    size="md"
+                    material="clear"
+                    onClick={async () => {
+                      await onUpdatePreferences({ activeModel: modelInput.trim() });
+                      flashSaved('Model saved');
+                    }}
+                  >
+                    Apply
+                  </GlassButton>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                  Live Voice Model (Gemini Live Bidirectional Audio)
+                </label>
+                <div className="flex items-center gap-2">
+                  <GlassInput
+                    size="md"
+                    className="flex-1"
+                    value={liveModelInput}
+                    onValueChange={setLiveModelInput}
+                    aria-label="Live Voice Model"
+                    data-testid="live-model-input"
+                  />
+                  <GlassButton
+                    type="button"
+                    size="md"
+                    material="clear"
+                    onClick={async () => {
+                      await onUpdatePreferences({ liveModel: liveModelInput.trim() || 'gemini-4-live' });
+                      flashSaved('Live model saved');
+                    }}
+                  >
+                    Apply
+                  </GlassButton>
+                </div>
+              </div>
             </div>
 
-            <div>
-              <label className="text-[12px] text-[var(--text-secondary)]">
-                Live Voice Model (Gemini Live Bidirectional Audio)
-              </label>
-              <input
-                type="text"
-                defaultValue={preferences.liveModel || 'gemini-4-live'}
-                data-testid="live-model-input"
-                onBlur={(e) => {
-                  onUpdatePreferences({ liveModel: e.target.value.trim() || 'gemini-4-live' });
-                  flashSaved('Live model saved');
-                }}
-                className="mt-1 w-full rounded-xl bg-[var(--cell-bg)] px-3.5 py-2 text-[13.5px] font-mono text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
-              />
-            </div>
-
-            {/* Provider & Voice Key Clarification */}
-            <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-3 text-[12px] leading-relaxed text-[var(--text-secondary)] space-y-1">
-              <div>
-                <strong className="text-[var(--text-primary)]">Google Antigravity OAuth</strong> is the sole OAuth provider for the Lark / Hermes agent &amp; chat harness.
-              </div>
-              <div>
-                <strong className="text-[var(--text-primary)]">Gemini API Key</strong> enables real-time <strong className="text-[var(--text-primary)]">Gemini 4 Live</strong> bidirectional audio streaming.
-              </div>
-              <div>
-                <strong className="text-[var(--text-primary)]">Groq API Key</strong> enables <strong className="text-[var(--text-primary)]">Whisper</strong> microphone transcription (<code className="font-mono text-[11px]">whisper-large-v3-turbo</code>).
-              </div>
-            </div>
-
-            <div className="space-y-2.5 pt-2 border-t border-[var(--stroke-secondary)]">
+            <div className="space-y-3 pt-2 border-t border-[var(--stroke-secondary)]">
               {(
                 [
                   { id: 'groq', label: 'GROQ API KEY (Mic Whisper Transcription)' },
@@ -1843,45 +1857,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 ] as const
               ).map((prov) => (
                 <div key={prov.id}>
-                  <label className="text-[12px] uppercase tracking-wider text-[var(--text-secondary)]">
+                  <label className="mb-1.5 block text-[11.5px] uppercase tracking-wider text-[var(--text-secondary)]">
                     {prov.label}
                   </label>
-                  <input
-                    type="password"
-                    defaultValue={preferences.apiKeys[prov.id] || ''}
-                    data-testid={`api-key-${prov.id}-input`}
-                    placeholder={`Enter ${prov.id} key (stored locally in data/lark.db)`}
-                    onBlur={(e) => {
-                      onUpdatePreferences({ apiKeys: { [prov.id]: e.target.value } });
-                      flashSaved('Key saved');
-                    }}
-                    className="mt-1 w-full rounded-xl bg-[var(--cell-bg)] px-3.5 py-2 text-[13px] font-mono text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
-                  />
+                  <div className="flex items-center gap-2">
+                    <GlassInput
+                      size="md"
+                      className="flex-1"
+                      type="password"
+                      value={apiKeyDrafts[prov.id] || ''}
+                      onValueChange={(next) => setApiKeyDrafts((prev) => ({ ...prev, [prov.id]: next }))}
+                      placeholder={`Enter ${prov.id} key (stored locally in data/lark.db)`}
+                      aria-label={prov.label}
+                      data-testid={`api-key-${prov.id}-input`}
+                    />
+                    <GlassButton
+                      type="button"
+                      size="md"
+                      material="clear"
+                      onClick={async () => {
+                        await onUpdatePreferences({ apiKeys: { [prov.id]: apiKeyDrafts[prov.id] || '' } });
+                        flashSaved('Key saved');
+                      }}
+                    >
+                      Save
+                    </GlassButton>
+                  </div>
                 </div>
               ))}
             </div>
-          </Squircle>
+          </div>
         )}
 
         {/* DATA & EXPORT */}
         {section === 'data' && (
-          <Squircle radius={22} className="glass-solid modeT p-5 space-y-4">
+          <div className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl">
             <div className="text-[14px] font-medium text-[var(--text-primary)]">Personal Data Archive</div>
             <p className="text-[13px] text-[var(--text-secondary)]">
               Export every thread, generated card, Page, Home widget, scheduled task, and accepted memory in structured JSON.
             </p>
-            <a
-              href="/api/export"
-              download="lark-data-export.json"
-              className="inline-flex items-center gap-2 rounded-full bg-[var(--fill-primary)] px-4 py-2 text-[13px] font-medium text-[var(--fill-primary-on)]"
+            <GlassButton
+              asChild
+              size="lg"
+              material="tinted"
+              className="bg-[#3291FF] text-white"
+              icon={<HugeiconsIcon icon={Download01Icon} />}
             >
-              <Download className="h-4 w-4" />
-              <span>Export All Data (.json)</span>
-            </a>
-          </Squircle>
+              <a href="/api/export" download="lark-data-export.json">
+                Export All Data (.json)
+              </a>
+            </GlassButton>
+          </div>
         )}
 
-        {/* COMPUTER USE, BROWSER & MICRO-VM */}
+        {/* COMPUTER USE, BROWSER & MICRO-VM (GlassAccordion tiles) */}
         {section === 'computer-use' && (
           <div className="space-y-4" data-testid="computer-use-section">
             {computerUseError && (
@@ -1890,587 +1919,517 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            {/* Execution Mode Selector */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[14px] font-medium text-[var(--text-primary)]">Execution Target Mode</div>
-                  <div className="text-[12px] text-[var(--text-secondary)]">
-                    Choose where Lark performs autonomous GUI and browser actions
+            <GlassAccordion variant="tiles" multiple defaultValue={['mode', 'microvm']}>
+              <GlassAccordionItem value="mode">
+                <GlassAccordionTrigger>
+                  <div className="flex w-full items-center justify-between pr-2">
+                    <span>Execution Target Mode</span>
+                    <GlassBadge dotColor="#3291FF">{preferences.computerUseMode || 'microvm'}</GlassBadge>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void refreshComputerUse()}
-                  title="Refresh status"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: 'microvm', label: 'Micro-VM Isolated', desc: 'Sandboxed Docker Xvfb + Chromium' },
-                    { id: 'browser-cdp', label: 'Connected Logged-In Browser', desc: 'Control active Chromium tabs via CDP' },
-                    { id: 'host', label: 'Full Host Computer', desc: 'Whole-desktop grim / hyprctl / ydotool' },
-                  ] as const
-                ).map((m) => {
-                  const selected = (preferences.computerUseMode || 'microvm') === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      data-testid={`computer-use-mode-${m.id}`}
-                      onClick={async () => {
-                        if (m.id === 'host' && !preferences.hostControlAllowed) {
-                          setHostConfirmOpen(true);
-                          return;
-                        }
-                        await onUpdatePreferences({ computerUseMode: m.id as ComputerUseMode });
-                        flashSaved(`Mode: ${m.label}`);
-                      }}
-                      className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
-                        selected
-                          ? 'border-[var(--text-primary)] bg-[var(--fill-tertiary)]'
-                          : 'border-[var(--stroke-secondary)] hover:bg-[var(--hover-wash)]'
-                      }`}
-                    >
-                      <div className="text-[13px] font-medium text-[var(--text-primary)]">{m.label}</div>
-                      <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">{m.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </Squircle>
-
-            {/* Docker Micro-VM Control */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
-                    <Cpu className="h-4 w-4" />
-                  </span>
-                  <div>
-                    <div className="text-[14px] font-medium text-[var(--text-primary)]">Docker Micro-VM</div>
-                    <div className="text-[12px] text-[var(--text-secondary)]">
-                      {computerUseStatus?.microvm?.containerName || 'lark-microvm'} · CDP :{computerUseStatus?.microvm?.cdpPort ?? 9223}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                      computerUseStatus?.microvm?.running
-                        ? 'bg-emerald-500/20 text-emerald-400'
-                        : computerUseStatus?.microvm?.imageReady === false
-                          ? 'bg-amber-500/20 text-amber-300'
-                          : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {computerUseStatus?.microvm?.running
-                      ? 'Running'
-                      : computerUseStatus?.microvm?.imageReady === false
-                        ? 'Building / Not Built'
-                        : 'Stopped'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={vmBusy}
-                    data-testid="microvm-toggle-btn"
-                    onClick={async () => {
-                      setVmBusy(true);
-                      setComputerUseError('');
-                      try {
-                        if (computerUseStatus?.microvm?.running) {
-                          await api.stopMicroVm();
-                          flashSaved('Micro-VM stopped');
-                        } else {
-                          await api.startMicroVm();
-                          flashSaved('Micro-VM started');
-                        }
-                        await refreshComputerUse();
-                      } catch (err) {
-                        setComputerUseError(err instanceof Error ? err.message : 'Micro-VM toggle failed');
-                      } finally {
-                        setVmBusy(false);
-                      }
-                    }}
-                    className="press-scale rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-40"
-                  >
-                    {vmBusy ? 'Working…' : computerUseStatus?.microvm?.running ? 'Stop VM' : 'Start VM'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={vmBusy}
-                  onClick={async () => {
-                    setVmBusy(true);
-                    setComputerUseError('');
-                    try {
-                      const shot = await api.screenshotMicroVm();
-                      setVmScreenshot(shot.base64Png);
-                      flashSaved('Captured VM screen');
-                    } catch (err) {
-                      setComputerUseError(err instanceof Error ? err.message : 'Screenshot failed');
-                    } finally {
-                      setVmBusy(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer disabled:opacity-40"
-                >
-                  <Camera className="h-3.5 w-3.5" />
-                  <span>Capture Live Screen</span>
-                </button>
-                {computerUseStatus?.microvm?.noVncUrl && (
-                  <a
-                    href={computerUseStatus.microvm.noVncUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)]"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>Open noVNC</span>
-                  </a>
-                )}
-              </div>
-
-              {vmScreenshot && (
-                <div className="overflow-hidden rounded-2xl border border-[var(--stroke-primary)] bg-black/50">
-                  <img
-                    src={vmScreenshot.startsWith('data:') ? vmScreenshot : `data:image/png;base64,${vmScreenshot}`}
-                    alt="Micro-VM Live Screen"
-                    className="w-full max-h-[260px] object-contain"
-                  />
-                </div>
-              )}
-
-              {/* Quick Micro-VM Command Runner */}
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!vmExecCmd.trim() || vmBusy) return;
-                  setVmBusy(true);
-                  setComputerUseError('');
-                  try {
-                    const res = await api.execMicroVmCommand(vmExecCmd.trim());
-                    setVmExecResult(res);
-                  } catch (err) {
-                    setComputerUseError(err instanceof Error ? err.message : 'VM exec failed');
-                  } finally {
-                    setVmBusy(false);
-                  }
-                }}
-                className="flex gap-2 pt-1"
-              >
-                <div className="relative flex-1">
-                  <Terminal className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-secondary)]" />
-                  <input
-                    type="text"
-                    value={vmExecCmd}
-                    onChange={(e) => setVmExecCmd(e.target.value)}
-                    placeholder="Run command inside Micro-VM…"
-                    className="w-full rounded-full border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] pl-8 pr-3.5 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={vmBusy}
-                  className="rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer disabled:opacity-40"
-                >
-                  Run
-                </button>
-              </form>
-
-              {vmExecResult && (
-                <pre className="lark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-black/40 p-2.5 text-[11.5px] font-mono text-[var(--text-primary)] whitespace-pre-wrap">
-                  {vmExecResult.stdout || vmExecResult.stderr || `Exit ${vmExecResult.exitCode}`}
-                </pre>
-              )}
-            </Squircle>
-
-            {/* Interconnected Agent Browser (CDP) */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
-                    <Globe className="h-4 w-4" />
-                  </span>
-                  <div>
-                    <div className="text-[14px] font-medium text-[var(--text-primary)]">
-                      Interconnected Agent Browser (CDP)
-                    </div>
-                    <div className="text-[12px] text-[var(--text-secondary)]">
-                    {computerUseStatus?.browser?.tabs.length ? `${computerUseStatus.browser.tabs.length} CDP tab(s)` : 'CDP'} ·{' '}
-                    {computerUseStatus?.zenBridge?.connected
-                      ? `Zen Live (${computerUseStatus.zenBridge.activeTabs.length} tabs, ${computerUseStatus.zenBridge.syncedCookiesCount} cookies synced)`
-                      : `Zen Bridge ready (${computerUseStatus?.zenBridge?.zenProfilesFound?.length || 0} profile)`}
-                    </div>
-                  </div>
-                </div>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                    computerUseStatus?.browser?.connected || computerUseStatus?.zenBridge?.connected
-                      ? 'bg-emerald-500/20 text-emerald-400'
-                      : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {computerUseStatus?.zenBridge?.connected
-                    ? 'Zen Linked'
-                    : computerUseStatus?.browser?.connected
-                      ? 'CDP Connected'
-                      : 'Ready'}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={browserBusy}
-                  data-testid="launch-cdp-browser-btn"
-                  onClick={async () => {
-                    setBrowserBusy(true);
-                    setComputerUseError('');
-                    try {
-                      await api.launchConnectedBrowser();
-                      await refreshComputerUse();
-                      flashSaved('Agent Browser launched');
-                    } catch (err) {
-                      setComputerUseError(err instanceof Error ? err.message : 'Failed to launch browser');
-                    } finally {
-                      setBrowserBusy(false);
-                    }
-                  }}
-                  className="press-scale rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-40"
-                >
-                  {browserBusy ? 'Launching…' : 'Launch Agent-Controlled Browser'}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const r = await api.openZenDebugging();
-                    flashSaved(r.ok ? 'Opened Zen about:debugging' : 'Zen Native Manifest ready');
-                    await refreshComputerUse();
-                  }}
-                  data-testid="open-zen-bridge-btn"
-                  className="rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                >
-                  Sync / Load Zen Extension
-                </button>
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={cdpUrlInput}
-                  onChange={(e) => setCdpUrlInput(e.target.value)}
-                  placeholder="http://127.0.0.1:9222"
-                  className="flex-1 rounded-full border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] px-3.5 py-1.5 text-[12.5px] font-mono text-[var(--text-primary)] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={browserBusy}
-                  onClick={async () => {
-                    setBrowserBusy(true);
-                    setComputerUseError('');
-                    try {
-                      await onUpdatePreferences({ connectedBrowserCdpUrl: cdpUrlInput.trim() });
-                      await api.attachBrowserCdp(cdpUrlInput.trim());
-                      await refreshComputerUse();
-                      flashSaved('CDP attached');
-                    } catch (err) {
-                      setComputerUseError(err instanceof Error ? err.message : 'Failed to attach CDP');
-                    } finally {
-                      setBrowserBusy(false);
-                    }
-                  }}
-                  className="rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer disabled:opacity-40"
-                >
-                  Attach CDP
-                </button>
-              </div>
-
-              {computerUseStatus?.browser?.tabs && computerUseStatus.browser.tabs.length > 0 && (
-                <div className="lark-scroll max-h-[130px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
-                  {computerUseStatus.browser.tabs.map((tab) => (
-                    <div key={tab.id} className="px-3 py-2 text-[12px]">
-                      <div className="truncate font-medium text-[var(--text-primary)]">{tab.title || 'Untitled tab'}</div>
-                      <div className="truncate font-mono text-[11px] text-[var(--text-secondary)]">{tab.url}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Squircle>
-
-            {/* Full Host Whole-Computer Control Gate & Audit Log */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-[14px] font-medium text-[var(--text-primary)]">
-                    Full Host Whole-Computer Control
-                  </div>
-                  <div className="text-[12px] text-[var(--text-secondary)]">
-                    Off by default. Allows screen capture (grim), OCR (tesseract), window/workspace focus (niri msg), and input (ydotool/wtype).
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={Boolean(preferences.hostControlAllowed)}
-                  data-testid="host-control-toggle"
-                  onClick={async () => {
-                    if (preferences.hostControlAllowed) {
-                      await onUpdatePreferences({
-                        hostControlAllowed: false,
-                        computerUseMode: preferences.computerUseMode === 'host' ? 'microvm' : preferences.computerUseMode,
-                      });
-                      await refreshComputerUse();
-                      flashSaved('Host control disabled');
-                    } else {
-                      setHostConfirmOpen(true);
-                    }
-                  }}
-                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    preferences.hostControlAllowed ? 'bg-amber-500' : 'bg-[var(--fill-tertiary)]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                      preferences.hostControlAllowed ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--stroke-secondary)]">
-                <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-                  <Activity className="h-3.5 w-3.5" />
-                  <span>Live Audit Log ({computerUseLogs.length})</span>
-                </div>
-                <button
-                  type="button"
-                  data-testid="emergency-stop-btn"
-                  onClick={async () => {
-                    await onUpdatePreferences({ hostControlAllowed: false, computerUseMode: 'microvm' });
-                    await api.stopMicroVm().catch(() => {});
-                    await refreshComputerUse();
-                    flashSaved('Emergency Stop Executed');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 border border-rose-500/40 px-3 py-1 text-[12px] font-medium text-rose-300 hover:bg-rose-500/30 cursor-pointer"
-                >
-                  <OctagonAlert className="h-3.5 w-3.5" />
-                  <span>Emergency Stop All</span>
-                </button>
-              </div>
-
-              <div
-                className="lark-scroll max-h-[180px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]"
-                data-testid="computer-use-audit-log"
-              >
-                {computerUseLogs.length === 0 ? (
-                  <div className="px-3 py-4 text-center text-[12px] text-[var(--text-secondary)]">
-                    No computer-use actions recorded yet.
-                  </div>
-                ) : (
-                  computerUseLogs.map((log) => (
-                    <div key={log.id} className="flex items-start justify-between gap-2 px-3 py-2 text-[11.5px]">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono font-medium text-[var(--text-primary)]">{log.action}</span>
-                          <span className="rounded bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                            {log.mode}
-                          </span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              !log.allowed
-                                ? 'bg-rose-500/20 text-rose-300'
-                                : log.ok
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-amber-500/20 text-amber-300'
+                </GlassAccordionTrigger>
+                <GlassAccordionContent>
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'microvm', label: 'Micro-VM Isolated', desc: 'Sandboxed Docker Xvfb + Chromium' },
+                          { id: 'browser-cdp', label: 'Connected Browser', desc: 'Control active Chromium tabs via CDP' },
+                          { id: 'host', label: 'Full Host Computer', desc: 'Whole-desktop grim / hyprctl / ydotool' },
+                        ] as const
+                      ).map((m) => {
+                        const selected = (preferences.computerUseMode || 'microvm') === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            role="button"
+                            tabIndex={0}
+                            data-testid={`computer-use-mode-${m.id}`}
+                            onClick={async () => {
+                              if (m.id === 'host' && !preferences.hostControlAllowed) {
+                                setHostConfirmOpen(true);
+                                return;
+                              }
+                              await onUpdatePreferences({ computerUseMode: m.id as ComputerUseMode });
+                              flashSaved(`Mode: ${m.label}`);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                void onUpdatePreferences({ computerUseMode: m.id as ComputerUseMode });
+                              }
+                            }}
+                            className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#3291FF]/60 bg-[var(--fill-tertiary)]'
+                                : 'border-[var(--stroke-secondary)] hover:bg-[var(--hover-wash)]'
                             }`}
                           >
-                            {!log.allowed ? 'Blocked' : log.ok ? 'OK' : 'Error'}
-                          </span>
-                        </div>
-                        {log.resultSummary && (
-                          <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                            {log.resultSummary}
+                            <div className="text-[13px] font-medium text-[var(--text-primary)]">{m.label}</div>
+                            <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">{m.desc}</div>
                           </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </GlassAccordionContent>
+              </GlassAccordionItem>
+
+              <GlassAccordionItem value="microvm">
+                <GlassAccordionTrigger>
+                  <div className="flex w-full items-center justify-between pr-2">
+                    <span>Docker Micro-VM</span>
+                    <GlassBadge dotColor={computerUseStatus?.microvm?.running ? '#10b981' : '#94a3b8'}>
+                      {computerUseStatus?.microvm?.running ? 'Live' : 'Idle'}
+                    </GlassBadge>
+                  </div>
+                </GlassAccordionTrigger>
+                <GlassAccordionContent>
+                  <div className="space-y-3 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] text-[var(--text-secondary)]">
+                        {computerUseStatus?.microvm?.containerName || 'lark-microvm'} · CDP :{computerUseStatus?.microvm?.cdpPort ?? 9223}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <GlassButton
+                          type="button"
+                          size="sm"
+                          material="tinted"
+                          className="bg-[#3291FF] text-white"
+                          disabled={vmBusy}
+                          data-testid="microvm-toggle-btn"
+                          onClick={async () => {
+                            setVmBusy(true);
+                            setComputerUseError('');
+                            try {
+                              if (computerUseStatus?.microvm?.running) {
+                                await api.stopMicroVm();
+                                flashSaved('Micro-VM stopped');
+                              } else {
+                                await api.startMicroVm();
+                                flashSaved('Micro-VM started');
+                              }
+                              await refreshComputerUse();
+                            } catch (err) {
+                              setComputerUseError(err instanceof Error ? err.message : 'Micro-VM toggle failed');
+                            } finally {
+                              setVmBusy(false);
+                            }
+                          }}
+                        >
+                          {vmBusy ? 'Working…' : computerUseStatus?.microvm?.running ? 'Stop VM' : 'Start VM'}
+                        </GlassButton>
+                        <GlassButton
+                          type="button"
+                          size="sm"
+                          material="clear"
+                          disabled={vmBusy}
+                          icon={<HugeiconsIcon icon={Camera01Icon} />}
+                          onClick={async () => {
+                            setVmBusy(true);
+                            setComputerUseError('');
+                            try {
+                              const shot = await api.screenshotMicroVm();
+                              setVmScreenshot(shot.base64Png);
+                              flashSaved('Captured VM screen');
+                            } catch (err) {
+                              setComputerUseError(err instanceof Error ? err.message : 'Screenshot failed');
+                            } finally {
+                              setVmBusy(false);
+                            }
+                          }}
+                        >
+                          Screenshot
+                        </GlassButton>
+                        {computerUseStatus?.microvm?.noVncUrl && (
+                          <GlassButton
+                            asChild
+                            size="sm"
+                            material="clear"
+                            icon={<HugeiconsIcon icon={ArrowUpRight01Icon} />}
+                            iconPosition="end"
+                          >
+                            <a href={computerUseStatus.microvm.noVncUrl} target="_blank" rel="noreferrer">
+                              noVNC
+                            </a>
+                          </GlassButton>
                         )}
                       </div>
-                      <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-tertiary)]">
-                        {new Date(log.createdAt).toLocaleTimeString()}
-                      </span>
                     </div>
-                  ))
-                )}
-              </div>
-            </Squircle>
 
-            {/* Handoff² & Specialties */}
-            <Squircle radius={22} className="glass-solid modeT p-4 space-y-3" data-testid="handoff-specialties-section">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
-                    <Zap className="h-4 w-4" />
-                  </span>
-                  <div>
-                    <div className="text-[14px] font-medium text-[var(--text-primary)]">
-                      Handoff² &amp; Specialties
-                    </div>
-                    <div className="text-[12px] text-[var(--text-secondary)]">
-                      Batched multi-step browser automation &amp; memorized reusable macros
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={handoffBusy}
-                  data-testid="run-sample-handoff-btn"
-                  onClick={async () => {
-                    setHandoffBusy(true);
-                    setComputerUseError('');
-                    try {
-                      const target =
-                        preferences.computerUseMode === 'browser-cdp' ? 'browser-cdp' : 'microvm';
-                      const res = await api.runHandoffBatch({
-                        target,
-                        goal: 'Sample Handoff² viewport & summary check',
-                        actions: [
-                          { type: 'screenshot', label: 'Capture viewport' },
-                          { type: 'extract', label: 'Summarize DOM' },
-                        ],
-                      });
-                      setLastHandoffResult(res);
-                      await refreshComputerUse();
-                      flashSaved(res.ok ? 'Handoff² batch complete' : 'Handoff² batch finished');
-                    } catch (err) {
-                      setComputerUseError(err instanceof Error ? err.message : 'Sample Handoff² batch failed');
-                    } finally {
-                      setHandoffBusy(false);
-                    }
-                  }}
-                  className="press-scale rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-40"
-                >
-                  {handoffBusy ? 'Running…' : 'Run Sample Handoff Batch'}
-                </button>
-              </div>
+                    {vmScreenshot && (
+                      <div className="overflow-hidden rounded-2xl border border-[var(--stroke-primary)] bg-black/50">
+                        <img
+                          src={vmScreenshot.startsWith('data:') ? vmScreenshot : `data:image/png;base64,${vmScreenshot}`}
+                          alt="Micro-VM Live Screen"
+                          className="w-full max-h-[240px] object-contain"
+                        />
+                      </div>
+                    )}
 
-              {lastHandoffResult && (
-                <div className="rounded-xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] px-3 py-2 text-[12px]">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-[var(--text-primary)]">
-                      Batch {lastHandoffResult.id.slice(0, 8)} · {lastHandoffResult.steps.length} steps
-                    </span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
-                        lastHandoffResult.ok
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-amber-500/20 text-amber-300'
-                      }`}
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!vmExecCmd.trim() || vmBusy) return;
+                        setVmBusy(true);
+                        setComputerUseError('');
+                        try {
+                          const res = await api.execMicroVmCommand(vmExecCmd.trim());
+                          setVmExecResult(res);
+                        } catch (err) {
+                          setComputerUseError(err instanceof Error ? err.message : 'VM exec failed');
+                        } finally {
+                          setVmBusy(false);
+                        }
+                      }}
+                      className="flex items-center gap-2"
                     >
-                      {lastHandoffResult.ok ? `${lastHandoffResult.durationMs}ms` : lastHandoffResult.blockedReason || 'Failed'}
-                    </span>
-                  </div>
-                </div>
-              )}
+                      <GlassInput
+                        size="md"
+                        className="flex-1"
+                        start={<HugeiconsIcon icon={ComputerTerminal01Icon} />}
+                        value={vmExecCmd}
+                        onValueChange={setVmExecCmd}
+                        placeholder="Run command inside Micro-VM…"
+                        aria-label="Micro-VM command"
+                      />
+                      <GlassButton type="submit" size="md" material="clear" disabled={vmBusy}>
+                        Run
+                      </GlassButton>
+                    </form>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Recent Handoff² Runs */}
-                <div className="space-y-1.5">
-                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                    Recent Handoff² Runs ({handoffRuns.length})
-                  </div>
-                  <div className="lark-scroll max-h-[150px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
-                    {handoffRuns.length === 0 ? (
-                      <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">
-                        No batched runs recorded yet.
-                      </div>
-                    ) : (
-                      handoffRuns.map((run) => (
-                        <div key={run.id} className="px-3 py-2 text-[11.5px]">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-medium text-[var(--text-primary)]">
-                              {run.goal || run.target}
-                            </span>
-                            <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                run.needsApproval
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : run.ok
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-rose-500/20 text-rose-300'
-                              }`}
-                            >
-                              {run.needsApproval ? 'Approval' : run.ok ? 'OK' : 'Failed'}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums">
-                            {run.stepsCount} steps · {run.durationMs}ms · {run.target}
-                          </div>
-                        </div>
-                      ))
+                    {vmExecResult && (
+                      <pre className="lark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-black/40 p-2.5 text-[11.5px] font-mono text-[var(--text-primary)] whitespace-pre-wrap">
+                        {vmExecResult.stdout || vmExecResult.stderr || `Exit ${vmExecResult.exitCode}`}
+                      </pre>
                     )}
                   </div>
-                </div>
+                </GlassAccordionContent>
+              </GlassAccordionItem>
 
-                {/* Memorized Specialties */}
-                <div className="space-y-1.5">
-                  <div className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                    Memorized Specialties ({specialties.length})
+              <GlassAccordionItem value="browser">
+                <GlassAccordionTrigger>
+                  <div className="flex w-full items-center justify-between pr-2">
+                    <span>Interconnected Agent Browser (CDP)</span>
+                    <GlassBadge dotColor={computerUseStatus?.browser?.connected || computerUseStatus?.zenBridge?.connected ? '#10b981' : '#94a3b8'}>
+                      {computerUseStatus?.zenBridge?.connected
+                        ? 'Linked'
+                        : computerUseStatus?.browser?.connected
+                          ? 'Active'
+                          : 'Ready'}
+                    </GlassBadge>
                   </div>
-                  <div className="lark-scroll max-h-[150px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
-                    {specialties.length === 0 ? (
-                      <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">
-                        No specialties saved yet.
+                </GlassAccordionTrigger>
+                <GlassAccordionContent>
+                  <div className="space-y-3 pt-1">
+                    <GlassButtonGroup size="sm" material="clear" aria-label="Browser CDP actions">
+                      <GlassButtonGroupItem
+                        disabled={browserBusy}
+                        data-testid="launch-cdp-browser-btn"
+                        onClick={async () => {
+                          setBrowserBusy(true);
+                          setComputerUseError('');
+                          try {
+                            await api.launchConnectedBrowser();
+                            await refreshComputerUse();
+                            flashSaved('Agent Browser launched');
+                          } catch (err) {
+                            setComputerUseError(err instanceof Error ? err.message : 'Failed to launch browser');
+                          } finally {
+                            setBrowserBusy(false);
+                          }
+                        }}
+                      >
+                        <HugeiconsIcon icon={Globe02Icon} />
+                        <span>{browserBusy ? 'Launching…' : 'Launch Agent Browser'}</span>
+                      </GlassButtonGroupItem>
+                      <GlassButtonGroupItem
+                        data-testid="open-zen-bridge-btn"
+                        onClick={async () => {
+                          const r = await api.openZenDebugging();
+                          flashSaved(r.ok ? 'Opened Zen about:debugging' : 'Zen Native Manifest ready');
+                          await refreshComputerUse();
+                        }}
+                      >
+                        Sync / Load Zen Extension
+                      </GlassButtonGroupItem>
+                    </GlassButtonGroup>
+
+                    <div className="flex items-center gap-2">
+                      <GlassInput
+                        size="md"
+                        className="flex-1"
+                        value={cdpUrlInput}
+                        onValueChange={setCdpUrlInput}
+                        placeholder="http://127.0.0.1:9222"
+                        aria-label="Browser CDP URL"
+                      />
+                      <GlassButton
+                        type="button"
+                        size="md"
+                        material="clear"
+                        disabled={browserBusy}
+                        onClick={async () => {
+                          setBrowserBusy(true);
+                          setComputerUseError('');
+                          try {
+                            await onUpdatePreferences({ connectedBrowserCdpUrl: cdpUrlInput.trim() });
+                            await api.attachBrowserCdp(cdpUrlInput.trim());
+                            await refreshComputerUse();
+                            flashSaved('CDP attached');
+                          } catch (err) {
+                            setComputerUseError(err instanceof Error ? err.message : 'Failed to attach CDP');
+                          } finally {
+                            setBrowserBusy(false);
+                          }
+                        }}
+                      >
+                        Attach CDP
+                      </GlassButton>
+                    </div>
+                  </div>
+                </GlassAccordionContent>
+              </GlassAccordionItem>
+
+              <GlassAccordionItem value="host">
+                <GlassAccordionTrigger>
+                  <div className="flex w-full items-center justify-between pr-2">
+                    <span>Host Desktop Control &amp; Audit Log</span>
+                    <GlassBadge dotColor={preferences.hostControlAllowed ? '#f59e0b' : '#94a3b8'}>
+                      {preferences.hostControlAllowed ? 'Active' : 'Safe'}
+                    </GlassBadge>
+                  </div>
+                </GlassAccordionTrigger>
+                <GlassAccordionContent>
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="text-[12px] text-[var(--text-secondary)]">
+                        Off by default. Allows screen capture (grim), OCR (tesseract), window focus, and input.
                       </div>
-                    ) : (
-                      specialties.map((spec) => (
-                        <div key={spec.id} className="px-3 py-2 text-[11.5px]">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-medium text-[var(--text-primary)]">{spec.name}</span>
-                            <span className="shrink-0 rounded bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                              {spec.steps.length} steps
+                      <div data-testid="host-control-toggle">
+                        <Switch
+                          checked={Boolean(preferences.hostControlAllowed)}
+                          size="md"
+                          color="#f59e0b"
+                          onChange={async (next) => {
+                            if (!next) {
+                              await onUpdatePreferences({
+                                hostControlAllowed: false,
+                                computerUseMode: preferences.computerUseMode === 'host' ? 'microvm' : preferences.computerUseMode,
+                              });
+                              await refreshComputerUse();
+                              flashSaved('Host control disabled');
+                            } else {
+                              setHostConfirmOpen(true);
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div data-testid="emergency-stop-btn">
+                      <GlassSlideToConfirm
+                        size="sm"
+                        fillClassName="bg-rose-600 text-white"
+                        pendingLabel="Halting…"
+                        successLabel="Halted"
+                        resetAfter={1600}
+                        icon={<HugeiconsIcon icon={Shield01Icon} />}
+                        onConfirm={async () => {
+                          await onUpdatePreferences({ hostControlAllowed: false, computerUseMode: 'microvm' });
+                          await api.stopMicroVm().catch(() => {});
+                          await refreshComputerUse();
+                          flashSaved('Emergency Stop Executed');
+                        }}
+                      >
+                        Slide for Emergency Stop All
+                      </GlassSlideToConfirm>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <HugeiconsIcon icon={Activity01Icon} className="size-3.5" />
+                        Live Audit Log ({computerUseLogs.length})
+                      </span>
+                      <GlassButton
+                        type="button"
+                        size="sm"
+                        material="clear"
+                        className="w-8 !px-0"
+                        aria-label="Refresh status"
+                        onClick={() => void refreshComputerUse()}
+                        icon={<HugeiconsIcon icon={RefreshIcon} />}
+                      />
+                    </div>
+
+                    <div
+                      className="lark-scroll max-h-[180px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]"
+                      data-testid="computer-use-audit-log"
+                    >
+                      {computerUseLogs.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-[12px] text-[var(--text-secondary)]">
+                          No computer-use actions recorded yet.
+                        </div>
+                      ) : (
+                        computerUseLogs.map((log) => (
+                          <div key={log.id} className="flex items-start justify-between gap-2 px-3 py-2 text-[11.5px]">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono font-medium text-[var(--text-primary)]">{log.action}</span>
+                                <span className="rounded bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                  {log.mode}
+                                </span>
+                                <GlassBadge dotColor={!log.allowed ? '#f43f5e' : log.ok ? '#10b981' : '#f59e0b'}>
+                                  {!log.allowed ? 'Deny' : log.ok ? 'OK' : 'Warn'}
+                                </GlassBadge>
+                              </div>
+                              {log.resultSummary && (
+                                <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
+                                  {log.resultSummary}
+                                </div>
+                              )}
+                            </div>
+                            <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-tertiary)]">
+                              {new Date(log.createdAt).toLocaleTimeString()}
                             </span>
                           </div>
-                          <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                            {spec.description}
-                          </div>
-                        </div>
-                      ))
-                    )}
+                        ))
+                      )}
+                    </div>
                   </div>
-                </div>
-              </div>
-            </Squircle>
+                </GlassAccordionContent>
+              </GlassAccordionItem>
+
+              <GlassAccordionItem value="handoff">
+                <GlassAccordionTrigger>
+                  <div className="flex w-full items-center justify-between pr-2" data-testid="handoff-specialties-section">
+                    <span>Handoff² &amp; Specialties</span>
+                    <GlassBadge>{String(handoffRuns.length)}</GlassBadge>
+                  </div>
+                </GlassAccordionTrigger>
+                <GlassAccordionContent>
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+                        <HugeiconsIcon icon={ZapIcon} className="size-3.5" />
+                        Batched multi-step automation &amp; macros
+                      </span>
+                      <GlassButton
+                        type="button"
+                        size="sm"
+                        material="tinted"
+                        className="bg-[#3291FF] text-white"
+                        disabled={handoffBusy}
+                        data-testid="run-sample-handoff-btn"
+                        onClick={async () => {
+                          setHandoffBusy(true);
+                          setComputerUseError('');
+                          try {
+                            const target =
+                              preferences.computerUseMode === 'browser-cdp' ? 'browser-cdp' : 'microvm';
+                            const res = await api.runHandoffBatch({
+                              target,
+                              goal: 'Sample Handoff² viewport & summary check',
+                              actions: [
+                                { type: 'screenshot', label: 'Capture viewport' },
+                                { type: 'extract', label: 'Summarize DOM' },
+                              ],
+                            });
+                            setLastHandoffResult(res);
+                            await refreshComputerUse();
+                            flashSaved('Handoff² batch complete');
+                          } catch (err) {
+                            setComputerUseError(err instanceof Error ? err.message : 'Sample Handoff² batch failed');
+                          } finally {
+                            setHandoffBusy(false);
+                          }
+                        }}
+                      >
+                        {handoffBusy ? 'Running…' : 'Run Sample Handoff'}
+                      </GlassButton>
+                    </div>
+
+                    {lastHandoffResult && (
+                      <div className="rounded-xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] px-3 py-2 text-[12px] flex items-center justify-between">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          Batch {lastHandoffResult.id.slice(0, 8)} · {lastHandoffResult.steps.length} steps
+                        </span>
+                        <GlassBadge dotColor={lastHandoffResult.ok ? '#10b981' : '#f59e0b'}>
+                          {lastHandoffResult.ok ? 'Done' : 'Fail'}
+                        </GlassBadge>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="lark-scroll max-h-[140px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
+                        {handoffRuns.length === 0 ? (
+                          <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">No batched runs yet.</div>
+                        ) : (
+                          handoffRuns.map((run) => (
+                            <div key={run.id} className="px-3 py-2 text-[11.5px]">
+                              <div className="truncate font-medium text-[var(--text-primary)]">{run.goal || run.target}</div>
+                              <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums">
+                                {run.stepsCount} steps · {run.durationMs}ms
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      <div className="lark-scroll max-h-[140px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
+                        {specialties.length === 0 ? (
+                          <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">No specialties yet.</div>
+                        ) : (
+                          specialties.map((spec) => (
+                            <div key={spec.id} className="px-3 py-2 text-[11.5px]">
+                              <div className="truncate font-medium text-[var(--text-primary)]">{spec.name}</div>
+                              <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
+                                {spec.description}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </GlassAccordionContent>
+              </GlassAccordionItem>
+            </GlassAccordion>
           </div>
         )}
 
         {/* SECURITY & PIN */}
         {section === 'security' && (
-          <Squircle radius={22} className="glass-solid modeT p-5 space-y-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onUpdatePreferences({ projectLockPin: pinInput });
+              flashSaved('PIN updated');
+            }}
+            className="rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-5 space-y-4 backdrop-blur-xl"
+          >
             <div>
               <div className="text-[14px] font-medium text-[var(--text-primary)]">Project Lock PIN</div>
-              <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
+              <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5 mb-2">
                 Used to unlock sensitive projects marked with Project Lock.
               </p>
-              <input
-                type="password"
-                defaultValue={preferences.projectLockPin || '1234'}
-                onBlur={(e) => {
-                  onUpdatePreferences({ projectLockPin: e.target.value });
-                  flashSaved('PIN updated');
-                }}
-                className="mt-2 w-48 rounded-xl bg-[var(--cell-bg)] px-3.5 py-2 text-[14px] font-mono text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
-              />
+              <div className="flex items-center gap-2">
+                <GlassInput
+                  size="md"
+                  className="w-48"
+                  type="password"
+                  value={pinInput}
+                  onValueChange={setPinInput}
+                  aria-label="Project Lock PIN"
+                />
+                <GlassButton type="submit" size="md" material="tinted" className="bg-[#3291FF] text-white">
+                  Save PIN
+                </GlassButton>
+              </div>
             </div>
             <div className="border-t border-[var(--stroke-secondary)] pt-3 text-[12.5px] text-[var(--text-secondary)]">
               Active Session: Linux Desktop · Chrome WebView · SSE Sync Active
             </div>
-          </Squircle>
+          </form>
         )}
       </div>
 
