@@ -1,6 +1,8 @@
 import React from 'react';
-import { motion } from 'framer-motion';
-import { Home, Terminal } from 'lucide-react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { ComputerTerminal01Icon, Home01Icon, Search01Icon } from '@hugeicons/core-free-icons';
+import { GlassButton } from './liquid-glass/glass-button';
+import { GlassTabs } from './liquid-glass/glass-tabs';
 
 export type ActiveTab = 'chat' | 'projects' | 'settings' | 'plans' | 'site';
 
@@ -34,105 +36,86 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header
       data-testid="top-bar"
-      className={`pointer-events-none fixed top-0 left-0 right-0 z-40 h-[76px] px-4 pt-[14px] stage-blur-transition ${
+      className={`pointer-events-none fixed top-0 left-0 right-0 z-40 px-4 pt-3.5 stage-blur-transition ${
         blurredForCreatePanel ? 'creating-panel-stage-blur' : ''
       }`}
     >
-      <div className="relative flex h-[48px] w-full items-center justify-between">
-        {/* Left Home circular button (48x48 exact) */}
-        <div className="pointer-events-auto flex items-center">
-          <button
+      <div className="relative flex w-full items-center justify-between gap-2">
+        {/* Left: Home rail toggle */}
+        <div className="pointer-events-auto flex items-center gap-2">
+          <GlassButton
             type="button"
+            size="lg"
+            material={homeActive ? 'tinted' : 'clear'}
+            tint={homeActive ? 0.25 : 0.08}
+            className={`w-12 !px-0 ${
+              homeActive
+                ? 'bg-white/85 text-neutral-900 dark:bg-white/25 dark:text-white'
+                : ''
+            }`}
+            icon={<HugeiconsIcon icon={Home01Icon} />}
             onClick={onToggleHome}
             aria-label={homeActive ? 'Collapse Home' : 'Open Home'}
             data-testid="home-toggle-btn"
-            className={`press-scale modeT flex h-[48px] w-[48px] items-center justify-center rounded-full cursor-pointer border active:scale-[0.97] ${
-              homeActive
-                ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)] border-transparent shadow-sm hover:opacity-90'
-                : 'glass-regular hover-wash text-[var(--text-primary)] border-[var(--stroke-primary)]'
-            }`}
-          >
-            <Home className="h-[18px] w-[18px]" strokeWidth={1.9} />
-          </button>
+          />
         </div>
 
-        {/* Center segmented capsule (48px tall, centered over chat area when Home rail open) */}
+        {/* Center: Chat / Projects segmented lens */}
         <div
-          className={`pointer-events-auto absolute top-0 left-1/2 -translate-x-1/2 flex h-[48px] items-center rounded-full glass-regular p-[2px] border border-[var(--stroke-primary)] transition-all duration-300 ${
+          className={`pointer-events-auto transition-all duration-300 ${
             homeActive ? 'lg:ml-[180px] xl:ml-[210px]' : ''
           }`}
         >
-          <button
-            type="button"
-            onClick={() => onSwitchTab('chat')}
-            data-testid="nav-chat-btn"
-            className={`press-scale relative h-[44px] rounded-full px-[20px] text-[14px] font-medium transition-colors duration-200 cursor-pointer active:scale-[0.97] ${
-              isChat
-                ? 'text-[var(--fill-primary-on)]'
-                : 'text-[var(--text-primary)] opacity-85 hover:opacity-100 hover:bg-[var(--hover-wash)]'
-            }`}
-          >
-            {isChat && (
-              <motion.span
-                layoutId="topbar-tab-pill"
-                transition={{ type: 'spring', stiffness: 460, damping: 30, mass: 0.85 }}
-                className="absolute inset-0 rounded-full bg-[var(--fill-primary)] shadow-xs"
-              />
-            )}
-            <span className="relative z-10">Chat</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSwitchTab('projects')}
-            data-testid="nav-projects-btn"
-            className={`press-scale relative h-[44px] rounded-full px-[20px] text-[14px] font-medium transition-colors duration-200 cursor-pointer active:scale-[0.97] ${
-              isProjects
-                ? 'text-[var(--fill-primary-on)]'
-                : 'text-[var(--text-primary)] opacity-85 hover:opacity-100 hover:bg-[var(--hover-wash)]'
-            }`}
-          >
-            {isProjects && (
-              <motion.span
-                layoutId="topbar-tab-pill"
-                transition={{ type: 'spring', stiffness: 460, damping: 30, mass: 0.85 }}
-                className="absolute inset-0 rounded-full bg-[var(--fill-primary)] shadow-xs"
-              />
-            )}
-            <span className="relative z-10">Projects</span>
-          </button>
+          <GlassTabs<'chat' | 'projects'>
+            aria-label="Primary views"
+            size="lg"
+            value={isProjects ? 'projects' : 'chat'}
+            onValueChange={(next) => onSwitchTab(next)}
+            options={[
+              { value: 'chat', label: 'Chat', 'aria-label': 'Chat' },
+              { value: 'projects', label: 'Projects', 'aria-label': 'Projects' },
+            ]}
+          />
         </div>
 
-        {/* Right Terminal button, Search pill (height 48px) + Avatar (42x42) */}
-        <div className="pointer-events-auto flex items-center gap-[12px]">
+        {/* Right: Sovereign workspace, Search, Settings avatar */}
+        <div className="pointer-events-auto flex items-center gap-2">
           {onOpenWorkspace && (
-            <button
+            <GlassButton
               type="button"
+              size="lg"
+              material="clear"
+              className="w-12 !px-0"
+              icon={<HugeiconsIcon icon={ComputerTerminal01Icon} />}
               onClick={onOpenWorkspace}
+              aria-label="Open Sovereign Terminal & Browser"
+              title="Sovereign Terminal, Browser & Blind Vault"
               data-testid="top-workspace-btn"
-              title="Lark Terminal, Zen Browser & Vault"
-              aria-label="Open Terminal, Browser & Vault"
-              className="glass-regular press-scale hover-wash modeT flex h-[48px] w-[48px] items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] active:scale-[0.97] cursor-pointer"
-            >
-              <Terminal className="h-[17px] w-[17px]" strokeWidth={1.9} />
-            </button>
+            />
           )}
-          <button
+
+          <GlassButton
             type="button"
+            size="lg"
+            material="clear"
+            icon={<HugeiconsIcon icon={Search01Icon} />}
             onClick={onOpenSearch}
             data-testid="top-search-btn"
-            className="glass-regular press-scale hover-wash modeT flex h-[48px] items-center justify-center rounded-full border border-[var(--stroke-primary)] px-[22px] text-[14px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] active:scale-[0.97] cursor-pointer"
           >
-            <span>Search</span>
-          </button>
-          <button
+            Search
+          </GlassButton>
+
+          <GlassButton
             type="button"
+            size="lg"
+            material="tinted"
+            className="w-12 !px-0 overflow-hidden bg-gradient-to-br from-[#FF6B35] via-[#C84B31] to-[#2B59C3] text-white font-semibold"
             onClick={onOpenSettings}
             data-testid="top-avatar-btn"
             aria-label="Open Settings"
-            className="press-scale flex h-[42px] w-[42px] items-center justify-center rounded-full border border-[var(--stroke-primary)] bg-gradient-to-br from-rose-500 via-indigo-500 to-cyan-500 text-[14px] font-semibold text-white shadow-sm hover:scale-105 hover:brightness-105 active:scale-[0.97] transition-[transform,filter] duration-150 cursor-pointer"
           >
-            {avatarText || 'V'}
-          </button>
+            <span className="truncate px-1">{(avatarText || 'V').slice(0, 2)}</span>
+          </GlassButton>
         </div>
       </div>
     </header>
