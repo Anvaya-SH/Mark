@@ -12,7 +12,6 @@ import {
   Cancel01Icon,
   CloudIcon,
   GitBranchIcon,
-  Home01Icon,
   Mic01Icon,
   PlusSignIcon,
   RainIcon,
@@ -86,30 +85,32 @@ const LiveClockCollapsed: React.FC<{ onClick: () => void }> = ({ onClick }) => {
       animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
       exit={{ opacity: 0, x: -12, filter: 'blur(4px)' }}
       transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-      className="pointer-events-none fixed inset-y-0 left-0 z-20 hidden md:flex flex-col justify-center items-start pl-[36px] lg:pl-[56px] select-none"
+      className="pointer-events-none fixed inset-y-0 left-0 z-20 hidden md:flex flex-col justify-center items-start pl-[36px] lg:pl-[64px] select-none"
     >
-      <GlassCard className="pointer-events-auto rounded-[28px] p-5">
-        <div className="text-[34px] lg:text-[42px] font-normal leading-none tracking-[-0.02em] tabular-nums text-[var(--text-90)]">
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onClick();
+          }
+        }}
+        data-testid="home-collapsed-clock"
+        aria-label="Open Home"
+        className="pointer-events-auto cursor-pointer text-left whitespace-nowrap transition-opacity duration-200 hover:opacity-75"
+      >
+        <div className="text-[40px] lg:text-[44px] font-normal leading-[48px] tracking-[-0.025em] tabular-nums text-[var(--text-90)]">
           {weekday}
         </div>
-        <div className="mt-1 text-[34px] lg:text-[42px] font-normal leading-none tracking-[-0.02em] tabular-nums text-[var(--text-90)]">
+        <div className="text-[40px] lg:text-[44px] font-normal leading-[48px] tracking-[-0.025em] tabular-nums text-[var(--text-90)]">
           {monthDay}
         </div>
-        <div className="mt-1 text-[34px] lg:text-[42px] font-normal leading-none tracking-[-0.02em] tabular-nums text-[var(--text-90)]">
+        <div className="text-[40px] lg:text-[44px] font-normal leading-[48px] tracking-[-0.025em] tabular-nums text-[var(--text-90)]">
           {timeStr}
         </div>
-        <GlassButton
-          type="button"
-          size="sm"
-          material="clear"
-          className="mt-4 w-full"
-          icon={<HugeiconsIcon icon={Home01Icon} />}
-          onClick={onClick}
-          data-testid="home-collapsed-clock"
-        >
-          Open Home
-        </GlassButton>
-      </GlassCard>
+      </div>
     </motion.div>
   );
 };
