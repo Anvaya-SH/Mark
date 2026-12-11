@@ -3,8 +3,19 @@ import { motion } from 'framer-motion';
 import { transform } from 'sucrase';
 import widgetStylesJson from '@shared/widget-styles.json';
 import type { ResolvedTheme, WidgetPresentation } from '@shared/types';
-import { Maximize2, Minimize2, Sparkles, GitBranch, Flame, ShoppingBag, Globe } from 'lucide-react';
-import { Squircle } from './Squircle';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  FlameIcon,
+  GitBranchIcon,
+  Globe02Icon,
+  Maximize01Icon,
+  Minimize01Icon,
+  ShoppingBag01Icon,
+  SparklesIcon,
+} from '@hugeicons/core-free-icons';
+import { GlassButton } from './liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
+import { Switch } from './liquid-glass/controls/Switch';
 
 const HARK_EASE = [0.2, 0.9, 0.3, 1.08] as const;
 
@@ -53,7 +64,6 @@ function adaptRnStyle(input: unknown): React.CSSProperties {
       out[k] = v;
     }
   }
-  // Ensure RN-style flex column defaults when flexDirection is unset and display is not specified
   if (out.display === undefined && (out.gap !== undefined || out.alignItems !== undefined || out.justifyContent !== undefined)) {
     out.display = 'flex';
     if (out.flexDirection === undefined) out.flexDirection = 'column';
@@ -101,36 +111,21 @@ WidgetImage.displayName = 'WidgetImage';
 const WidgetPressable = React.forwardRef<
   HTMLButtonElement,
   { style?: unknown; onPress?: () => void; onClick?: () => void; disabled?: boolean; children?: React.ReactNode }
->(({ style, onPress, onClick, disabled, children, ...rest }, ref) => {
-  const [hovered, setHovered] = useState(false);
-  return (
-    <motion.button
-      ref={ref}
-      type="button"
-      disabled={disabled}
-      whileTap={disabled ? undefined : { scale: 0.97 }}
-      transition={{ duration: 0.14, ease: HARK_EASE }}
-      onClick={() => (onPress || onClick)?.()}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        border: 'none',
-        background: 'transparent',
-        padding: 0,
-        textAlign: 'left',
-        cursor: disabled ? 'default' : 'pointer',
-        opacity: hovered && !disabled ? 0.92 : 1,
-        transition: 'opacity 140ms ease, background-color 140ms ease',
-        ...adaptRnStyle(style),
-      }}
-      {...(rest as Record<string, unknown>)}
-    >
-      {children}
-    </motion.button>
-  );
-});
+>(({ style, onPress, onClick, disabled, children, ...rest }, ref) => (
+  <GlassButton
+    ref={ref as React.Ref<HTMLButtonElement>}
+    type="button"
+    size="sm"
+    material="clear"
+    disabled={disabled}
+    onClick={() => (onPress || onClick)?.()}
+    className="text-left"
+    style={adaptRnStyle(style)}
+    {...(rest as Record<string, unknown>)}
+  >
+    {children}
+  </GlassButton>
+));
 WidgetPressable.displayName = 'WidgetPressable';
 
 const WidgetScrollView = React.forwardRef<
@@ -185,7 +180,12 @@ const ReactNative = {
   Pressable: WidgetPressable,
   ScrollView: WidgetScrollView,
   Switch: ({ value, onValueChange }: { value?: boolean; onValueChange?: (v: boolean) => void }) => (
-    <input type="checkbox" checked={Boolean(value)} onChange={(e) => onValueChange?.(e.target.checked)} />
+    <Switch
+      checked={Boolean(value)}
+      onChange={(next) => onValueChange?.(next)}
+      size="sm"
+      aria-label="Toggle setting"
+    />
   ),
   ActivityIndicator: () => <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />,
   StyleSheet: {
@@ -263,11 +263,11 @@ function relativeTimeLabel(iso: string): string {
 }
 
 function AttributionIcon({ attr }: { attr: { brand?: string; symbol?: string } }) {
-  if (attr.brand === 'GitHub') return <GitBranch className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
-  if (attr.brand === 'Amazon') return <ShoppingBag className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
-  if (attr.symbol === 'flame') return <Flame className="h-3.5 w-3.5 text-orange-400" />;
-  if (attr.brand) return <Globe className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
-  return <Sparkles className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
+  if (attr.brand === 'GitHub') return <HugeiconsIcon icon={GitBranchIcon} className="size-3.5 text-[var(--text-secondary)]" />;
+  if (attr.brand === 'Amazon') return <HugeiconsIcon icon={ShoppingBag01Icon} className="size-3.5 text-[var(--text-secondary)]" />;
+  if (attr.symbol === 'flame') return <HugeiconsIcon icon={FlameIcon} className="size-3.5 text-orange-400" />;
+  if (attr.brand) return <HugeiconsIcon icon={Globe02Icon} className="size-3.5 text-[var(--text-secondary)]" />;
+  return <HugeiconsIcon icon={SparklesIcon} className="size-3.5 text-[var(--text-secondary)]" />;
 }
 
 interface WidgetCardProps {
@@ -319,7 +319,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   const Compiled = useMemo(() => {
     try {
       return compileWidgetComponent(presentation.body);
-    } catch (err) {
+    } catch {
       return () => (
         <div className="p-3 text-xs text-[var(--text-secondary)]">
           <div className="font-medium text-[var(--text-primary)]">{presentation.fallback.title}</div>
@@ -364,19 +364,18 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
       transition={{ duration: 0.26, ease: HARK_EASE, layout: { type: 'spring', stiffness: 168, damping: 23 } }}
       className="w-full"
     >
-      <Squircle
-        radius={22}
-        className="group/card glass-regular modeT w-full transition-colors duration-150"
+      <div
+        className="group/card w-full rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-bg)] backdrop-blur-xl transition-colors duration-150"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         data-testid={`widget-card-${id}`}
         data-folded={isFolded ? 'true' : 'false'}
       >
         {/* Top header */}
-        <div className="flex items-center justify-between px-4 pt-3.5 pb-1.5">
+        <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-1.5">
           <div className="flex items-center gap-2 min-w-0">
             {presentation.header.attributions?.map((attr, idx) => (
-              <span key={idx} className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
+              <span key={idx} className="inline-flex size-5 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
                 <AttributionIcon attr={attr} />
               </span>
             ))}
@@ -386,30 +385,24 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {needsFold && (
-              <motion.button
+              <GlassButton
                 type="button"
-                whileTap={{ scale: 0.92 }}
+                size="sm"
+                material="clear"
+                className="w-8 !px-0"
                 onClick={() => setExpanded((e) => !e)}
-                aria-label={expanded ? 'Collapse' : 'Expand'}
+                aria-label={expanded ? 'Collapse panel' : 'Expand panel'}
                 data-testid={`widget-expand-${id}`}
-                className={`inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-opacity duration-[180ms] cursor-pointer ${
-                  hovered
-                    ? 'opacity-100 pointer-events-auto'
-                    : 'opacity-0 pointer-events-none group-hover/card:opacity-100 group-hover/card:pointer-events-auto group-focus-within/card:opacity-100 group-focus-within/card:pointer-events-auto'
-                }`}
-              >
-                {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              </motion.button>
+                icon={<HugeiconsIcon icon={expanded ? Minimize01Icon : Maximize01Icon} />}
+              />
             )}
-            {(!needsFold || !hovered) && (
-              <span className="text-[11px] text-[var(--text-secondary)]">{relativeTimeLabel(updatedAt)}</span>
-            )}
+            <span className="text-[11px] text-[var(--text-secondary)]">{relativeTimeLabel(updatedAt)}</span>
           </div>
         </div>
 
-        {/* Widget TSX Body with Hark 36px feathered fade mask + [data-feather-blur] */}
+        {/* Widget TSX Body with feathered fold */}
         <motion.div
           ref={bodyRef}
           layout
@@ -438,39 +431,59 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
           </WidgetErrorBoundary>
 
           {isFolded && (
-            <>
-              <div
-                data-feather-blur=""
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[36px] backdrop-blur-[1.5px] transition-opacity duration-200 opacity-100"
-              />
-              <button
-                type="button"
-                onClick={() => setExpanded(true)}
-                aria-label="Expand panel"
-                className="absolute inset-x-0 bottom-0 h-[36px] w-full cursor-pointer bg-transparent"
-              />
-            </>
+            <div
+              data-feather-blur=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[36px] backdrop-blur-[1.5px]"
+            />
           )}
         </motion.div>
 
         {/* Footer actions */}
-        {presentation.actions && presentation.actions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--stroke-secondary)] px-4 py-2.5">
-            {presentation.actions.map((act) => (
-              <motion.button
-                key={act.id}
+        {(isFolded || (presentation.actions && presentation.actions.length > 0)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--stroke-secondary)] px-4 py-2.5">
+            {presentation.actions && presentation.actions.length > 1 ? (
+              <GlassButtonGroup size="sm" material="clear" aria-label="Panel actions">
+                {presentation.actions.map((act) => (
+                  <GlassButtonGroupItem
+                    key={act.id}
+                    onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
+                  >
+                    {act.label}
+                  </GlassButtonGroupItem>
+                ))}
+              </GlassButtonGroup>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {presentation.actions?.map((act) => (
+                  <GlassButton
+                    key={act.id}
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
+                  >
+                    {act.label}
+                  </GlassButton>
+                ))}
+              </div>
+            )}
+
+            {isFolded && (
+              <GlassButton
                 type="button"
-                whileTap={{ scale: 0.97 }}
-                onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
-                className="rounded-lg bg-[var(--fill-tertiary)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer transition-colors duration-150"
+                size="sm"
+                material="clear"
+                icon={<HugeiconsIcon icon={Maximize01Icon} />}
+                onClick={() => setExpanded(true)}
+                aria-label="Expand panel content"
               >
-                {act.label}
-              </motion.button>
-            ))}
+                Expand
+              </GlassButton>
+            )}
           </div>
         )}
-      </Squircle>
+      </div>
     </motion.div>
   );
 };
