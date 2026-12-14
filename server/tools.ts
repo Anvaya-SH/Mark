@@ -232,6 +232,23 @@ export async function searchWebSummary(query: string): Promise<{ heading: string
   };
 }
 
+export const FORBIDDEN_WIDGET_TOKENS = [
+  'fetch',
+  'XMLHttpRequest',
+  'eval',
+  'Function',
+  'window',
+  'document',
+  'globalThis',
+  'localStorage',
+  'sessionStorage',
+  'WebSocket',
+  'import(',
+  'require(',
+  'process',
+  'constructor',
+];
+
 export function validateWidgetTsx(body: string): { ok: true; compiled: string } | { ok: false; error: string } {
   const trimmed = body.trim();
   if (!trimmed) return { ok: false, error: 'Widget TSX must not be empty' };
@@ -250,6 +267,28 @@ function LarkRemoteWidget(props) {
       production: true,
       transforms: ['typescript', 'jsx'],
     });
+    for (const forbiddenToken of FORBIDDEN_WIDGET_TOKENS) {
+      const escapedToken = forbiddenToken.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
+      let forbiddenPattern: RegExp;
+      let forbiddenLabel = forbiddenToken;
+      if (forbiddenToken === 'constructor') {
+        forbiddenLabel = '.constructor';
+        forbiddenPattern = new RegExp(
+          `\\.\\s*${escapedToken}(?![A-Za-z0-9_$])|\\[\\s*['"]${escapedToken}['"]\\s*\\]`
+        );
+      } else if (forbiddenToken.endsWith('(')) {
+        const calleeToken = forbiddenToken.slice(0, -1);
+        forbiddenPattern = new RegExp(`(?<![A-Za-z0-9_$])${calleeToken}\\s*\\(`);
+      } else {
+        forbiddenPattern = new RegExp(`(?<![A-Za-z0-9_$])${escapedToken}(?![A-Za-z0-9_$])`);
+      }
+      if (forbiddenPattern.test(out.code) || forbiddenPattern.test(trimmed)) {
+        return {
+          ok: false,
+          error: `Widget TSX contains forbidden token: ${forbiddenLabel}`,
+        };
+      }
+    }
     return { ok: true, compiled: out.code };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
