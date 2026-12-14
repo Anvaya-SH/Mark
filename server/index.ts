@@ -1286,10 +1286,11 @@ app.delete('/api/memory/:id', (req, res) => {
 });
 
 app.get('/api/export', (_req, res) => {
+  const { apiKeys: _apiKeys, projectLockPin: _projectLockPin, ...safePreferences } = getPreferences();
   res.setHeader('Content-Disposition', 'attachment; filename="lark-data-export.json"');
   res.json({
     exportedAt: new Date().toISOString(),
-    preferences: getPreferences(),
+    preferences: safePreferences,
     billing: getBilling(),
     messages: getMessages('conv-main'),
     projects: getProjects(),
@@ -2164,7 +2165,7 @@ if (isMainModule) {
       console.error('Lark Core startup warning:', err);
     });
   }
-  app.listen(PORT, () => {
+  app.listen(PORT, '127.0.0.1', () => {
     console.log(`Lark API listening on http://localhost:${PORT}`);
   });
   setInterval(async () => {
