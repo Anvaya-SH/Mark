@@ -191,6 +191,21 @@ describe('runDuePacedFollowUps', () => {
     expect(runTurn).toHaveBeenCalledTimes(2);
   });
 
+  it('suppresses a backtick-wrapped NO_MSG reply (model markdown leak)', async () => {
+    const store = new FakeStore();
+    schedulePacedSteps({
+      conversationId: 'conv-1',
+      steps: [{ prompt: 'Silent check', delayMs: 0 }],
+      store,
+      now: T0,
+    });
+    const runTurn = vi
+      .fn<PacedRunTurn>()
+      .mockResolvedValueOnce({ id: 'm-silent', content: '`<NO_MSG>`' });
+    const first = await runDuePacedFollowUps({ store, runTurn, now: T0 });
+    expect(first.outcomes[0].status).toBe('suppressed');
+  });
+
   it('marks a throwing step failed, records the error, and halts the chain', async () => {
     const store = new FakeStore();
     schedulePacedSteps({

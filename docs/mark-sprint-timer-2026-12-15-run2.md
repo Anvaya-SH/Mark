@@ -59,3 +59,4 @@
 - 2026-12-15 17:28 IST: full Vitest run3 2863p/2f (both 5s-default starvations, standalone-pass) -> global testTimeout 30000 harness fix.
 - 2026-12-15 17:43 IST: full Vitest run4 2865/2865 across 144 files exit 0; build exit 0; Python 520 OK.
 - 2026-12-15 17:44 IST: live restart (SIGTERM ignored, SIGKILL, WAL recovered): node+python new code, python ready:true warmup 19.5s, /api/vibe-profile 200 (29 samples, brevity high), live config gemini-3.8-live vibeFragment 529 chars.
+- 2026-12-15 17:55 IST: post-commit audit find - backtick-wrapped NO_MSG sentinel evaded isNoMsgResponse/isSilentReply, leaking 60 silent-check pills into live chat. Fixed both predicates (strip backticks before matching) + 2 regression tests (pacedFollowUps, textChannel); predicate probe 11/11; build + affected suites pass; live restart to load. Historical leaked pills in data/mark.db left untouched (user data).

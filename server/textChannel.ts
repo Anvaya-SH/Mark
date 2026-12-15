@@ -203,11 +203,15 @@ function defaultId(): string {
 function isSilentReply(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return true;
+  // Keep in sync with markCapabilities.isNoMsgResponse: strip markdown
+  // backticks models wrap the sentinel in, or it leaks verbatim.
+  const normalized = trimmed.replace(/`/g, '').trim();
+  if (!normalized) return true;
   return (
-    trimmed === '^)!<NO_MSG>' ||
-    trimmed === '<NO_MSG>' ||
-    trimmed.startsWith('^)!<NO_MSG>') ||
-    trimmed.endsWith('<NO_MSG>')
+    normalized === '^)!<NO_MSG>' ||
+    normalized === '<NO_MSG>' ||
+    normalized.startsWith('^)!<NO_MSG>') ||
+    normalized.endsWith('<NO_MSG>')
   );
 }
 

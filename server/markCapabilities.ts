@@ -51,11 +51,16 @@ function uid(prefix: string): string {
 export function isNoMsgResponse(text?: string | null): boolean {
   const trimmed = (text || '').trim();
   if (!trimmed) return true;
+  // Models frequently wrap the sentinel in markdown backticks
+  // ("`<NO_MSG>`", "^)!`<NO_MSG>`"); normalize them away or the
+  // suppression leaks into chat as a literal pill and saves a message.
+  const normalized = trimmed.replace(/`/g, '').trim();
+  if (!normalized) return true;
   return (
-    trimmed === NO_MSG_SENTINEL ||
-    trimmed === '<NO_MSG>' ||
-    trimmed.startsWith(NO_MSG_SENTINEL) ||
-    trimmed.endsWith('<NO_MSG>')
+    normalized === NO_MSG_SENTINEL ||
+    normalized === '<NO_MSG>' ||
+    normalized.startsWith(NO_MSG_SENTINEL) ||
+    normalized.endsWith('<NO_MSG>')
   );
 }
 

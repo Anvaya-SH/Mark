@@ -122,6 +122,21 @@ describe('text channel (slice C)', () => {
     expect(records[1]).toMatchObject({ to: FROM, delivery: 'delivered' });
   });
 
+  it('backtick-wrapped NO_MSG reply is silent: nothing delivered verbatim', async () => {
+    const { deps } = makeDeps({
+      runTurn: vi.fn(async () => ({ content: '`<NO_MSG>`' })),
+    });
+
+    const result = await handleInboundText({ from: FROM, body: 'ping' }, deps);
+
+    expect(result.reply).toBe('');
+    expect(result.delivery).toMatchObject({
+      delivered: false,
+      queued: false,
+      reason: 'Agent reply was silent (NO_MSG); nothing to deliver',
+    });
+  });
+
   it('outbound with no webhook URL configured is queued and NEVER delivered', async () => {
     const { deps, store } = makeDeps({ webhookUrl: '' });
 
