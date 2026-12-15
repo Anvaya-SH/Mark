@@ -469,6 +469,21 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
                     prebuiltVoiceConfig: { voiceName: 'Aoede' },
                   },
                 },
+                // Lowest-latency thinking on models that expose thinkingLevel.
+                ...(config.liveModel.includes('gemini-4-live') || config.liveModel.includes('gemini-3.1-flash-live')
+                  ? { thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+                  : {}),
+              },
+              // Fast endpointing: default server silence (~800ms) is the main
+              // perceived turn latency; 450ms + sensitive ends cuts it ~350ms.
+              realtimeInputConfig: {
+                automaticActivityDetection: {
+                  disabled: false,
+                  startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+                  endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+                  prefixPaddingMs: 50,
+                  silenceDurationMs: 450,
+                },
               },
               systemInstruction: {
                 parts: [
@@ -530,7 +545,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       audioCtxRef.current = audioCtx;
       if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
       const source = audioCtx.createMediaStreamSource(stream);
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const processor = audioCtx.createScriptProcessor(2048, 1, 1);
       processorRef.current = processor;
 
       processor.onaudioprocess = (e) => {

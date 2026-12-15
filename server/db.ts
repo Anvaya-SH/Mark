@@ -579,7 +579,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
     keyEnv: 'MARK_CUSTOM_TOKENHARBOR_AI_A6EC2F6B_API_KEY',
     model: 'deepseek-v4.1-flash:free',
   },
-  liveModel: 'gemini-4-live',
+  liveModel: 'gemini-3.8-live',
   apiKeys: {},
   projectLockPin: '1234',
   hostControlAllowed: false,
@@ -1795,7 +1795,7 @@ export function getPreferences(): UserPreferences {
   // migration flips existing installs to host control / full access / host
   // computer-use mode. Gate machinery itself is unchanged — every check
   // still reads through getPreferences() as before.
-  const rawStored = stored as Partial<UserPreferences> & { fastTierMigrated?: boolean; fullAccessPermanentMigrated?: boolean };
+  const rawStored = stored as Partial<UserPreferences> & { fastTierMigrated?: boolean; fullAccessPermanentMigrated?: boolean; liveModelMigrated?: boolean };
   const isEphemeralDb = process.env.MARK_DB_PATH === ':memory:' || process.env.LARK_DB_PATH === ':memory:' || process.env.VITEST === 'true';
   if (!rawStored.fullAccessPermanentMigrated && !isEphemeralDb) {
     setKv('preferences', {
@@ -1809,7 +1809,19 @@ export function getPreferences(): UserPreferences {
     stored.fullAccess = true;
     stored.computerUseMode = 'host';
   }
-  const { fastTierMigrated: _ignored, fullAccessPermanentMigrated: _ignoredFullAccess, ...restStored } = rawStored;
+  // Live voice model upgrade (2026-12-15): gemini-4-live -> gemini-3.8-live
+  // (GA, sub-second conversational latency) unless the user has since
+  // explicitly chosen a model (flag persists after the one-time flip).
+  const storedForLive = stored as Partial<UserPreferences> & { liveModelMigrated?: boolean };
+  if (storedForLive.liveModel === 'gemini-4-live' && !storedForLive.liveModelMigrated) {
+    setKv('preferences', {
+      ...stored,
+      liveModel: 'gemini-3.8-live',
+      liveModelMigrated: true,
+    });
+    stored.liveModel = 'gemini-3.8-live';
+  }
+  const { fastTierMigrated: _ignored, fullAccessPermanentMigrated: _ignoredFullAccess, liveModelMigrated: _ignoredLiveModel, ...restStored } = rawStored;
   return {
     ...DEFAULT_PREFERENCES,
     ...restStored,

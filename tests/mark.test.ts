@@ -295,9 +295,9 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(data.needsKey).toBe(true);
   });
 
-  it('serves /api/live/config with gemini-4-live and antigravitySupportsLiveAudio: false', async () => {
+  it('serves /api/live/config with gemini-3.8-live and antigravitySupportsLiveAudio: false', async () => {
     const cfg = await fetch(`${baseUrl}/api/live/config`).then((r) => r.json());
-    expect(cfg.liveModel).toBe('gemini-4-live');
+    expect(cfg.liveModel).toBe('gemini-3.8-live');
     expect(cfg.antigravitySupportsLiveAudio).toBe(false);
     expect(typeof cfg.hasGeminiKey).toBe('boolean');
     expect(cfg.wsEndpoint).toContain('BidiGenerateContent');

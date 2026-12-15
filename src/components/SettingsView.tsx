@@ -417,7 +417,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [profileLocation, setProfileLocation] = useState(preferences.location);
   const [soulText, setSoulText] = useState(preferences.soulPrompt);
   const [modelInput, setModelInput] = useState(preferences.activeModel);
-  const [liveModelInput, setLiveModelInput] = useState(preferences.liveModel || 'gemini-4-live');
+  const [liveModelInput, setLiveModelInput] = useState(preferences.liveModel || 'gemini-3.8-live');
   const [pinInput, setPinInput] = useState(preferences.projectLockPin || '1234');
   const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({
     groq: preferences.apiKeys.groq || '',
@@ -479,7 +479,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setProfileLocation(preferences.location);
     setSoulText(preferences.soulPrompt);
     setModelInput(preferences.activeModel);
-    setLiveModelInput(preferences.liveModel || 'gemini-4-live');
+    setLiveModelInput(preferences.liveModel || 'gemini-3.8-live');
     setPinInput(preferences.projectLockPin || '1234');
     if (preferences.connectedBrowserCdpUrl) {
       setCdpUrlInput(preferences.connectedBrowserCdpUrl);
@@ -2725,7 +2725,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     size="md"
                     material="clear"
                     onClick={async () => {
-                      await onUpdatePreferences({ liveModel: liveModelInput.trim() || 'gemini-4-live' });
+                      await onUpdatePreferences({ liveModel: liveModelInput.trim() || 'gemini-3.8-live' });
                       flashSaved('Live model saved');
                     }}
                   >

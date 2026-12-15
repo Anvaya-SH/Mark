@@ -125,6 +125,7 @@ import { createKvPacedStore, registerPacedFollowUps, runDuePacedFollowUps, type 
 import { registerDreamRuns } from './dreamStore.ts';
 import { registerNotifications } from './notifications.ts';
 import { dreamRunStore, notificationStore, registerAutonomyRoutes, runAutonomyTick, runDreamNow } from './autonomyStores.ts';
+import { registerVibeHook } from './vibeHook.ts';
 import { stalenessDecision, nextRunFor, describeSkip, type ScheduleTaskKind } from './schedulePolicy.ts';
 import { registerTextChannel } from './textChannel.ts';
 import { registerSpendingWatch } from './spendingWatch.ts';
@@ -287,6 +288,7 @@ registerPacedFollowUps(app, { store: pacedStore });
 registerDreamRuns(app, { store: dreamRunStore });
 registerNotifications(app, { store: notificationStore });
 registerAutonomyRoutes(app, { sensitiveWriteAllowed });
+registerVibeHook();
 registerProactiveActions(app, { decide: (prompt) => decideToolFree(prompt) });
 registerSpendingWatch(app);
 registerUsageMeter(app);
@@ -2909,7 +2911,9 @@ app.get('/api/zen-bridge/status', (_req, res) => {
   res.json(getZenBridgeStatus());
 });
 
-app.post('/api/zen-bridge/install-manifest', (_req, res) => {
+app.post('/api/zen-bridge/install-manifest', (req, res) => {
+  // Installing a native-messaging host is a sensitive write: loopback, same-origin only.
+  if (!sensitiveWriteAllowed(req)) { denySensitiveWrite(res); return; }
   res.json(installZenNativeMessagingHost());
 });
 
@@ -2945,7 +2949,9 @@ app.post('/api/zen-bridge/sync-session', async (req, res) => {
   });
 });
 
-app.post('/api/zen-bridge/open-debugging', async (_req, res) => {
+app.post('/api/zen-bridge/open-debugging', async (req, res) => {
+  // Launching Zen is a host action: loopback, same-origin only (like sync-session).
+  if (!sensitiveWriteAllowed(req)) { denySensitiveWrite(res); return; }
   const manifest = installZenNativeMessagingHost();
   const opened = await runComputerUseAction({
     mode: 'host',
@@ -2963,6 +2969,10 @@ app.post('/api/zen-bridge/open-debugging', async (_req, res) => {
 });
 
 app.post('/api/zen-bridge/extension-reply', (req, res) => {
+  // Replies can carry synced cookies: same sensitive-write gate as sync-session.
+  // (The extension now replies via the native port only; this route stays for
+  // in-flight replies but must never accept unauthenticated cookie injection.)
+  if (!sensitiveWriteAllowed(req)) { denySensitiveWrite(res); return; }
   const { reqId, result } = (req.body || {}) as { reqId?: string; result?: Record<string, unknown> };
   if (reqId) handleExtensionResponse(reqId, result || {});
   res.json({ ok: true });
@@ -3024,13 +3034,13 @@ app.post('/api/transcribe', audioUpload.single('audio'), async (req, res) => {
   }
 });
 
-// Gemini 4 Live Audio Session Config & Push-to-Talk Voice Turn
+// Gemini Live Audio Session Config & Push-to-Talk Voice Turn
 app.get('/api/live/config', (_req, res) => {
   const prefs = getPreferences();
   const geminiApiKey = (prefs.apiKeys?.gemini || process.env.GEMINI_API_KEY || '').trim();
   const hasGeminiKey = Boolean(geminiApiKey);
   const hasGroqKey = Boolean((prefs.apiKeys?.groq || process.env.GROQ_API_KEY || '').trim());
-  const liveModel = prefs.liveModel || 'gemini-4-live';
+  const liveModel = prefs.liveModel || 'gemini-3.8-live';
   const baseWs =
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
   res.json({
