@@ -45,6 +45,42 @@ let tabSeq = 0;
  */
 export let lastZenSyncedCookieCount = 0;
 
+/** Playwright browser cache root (same default Playwright itself uses). */
+export function defaultBrowsersDir(): string {
+  const override = process.env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+  return override ? override : path.join(os.homedir(), '.cache', 'ms-playwright');
+}
+
+/**
+ * Newest complete Playwright Firefox build in the cache, if any. Used only
+ * as a fallback when the installed Playwright expects a different Firefox
+ * revision than the one downloaded (mise Playwright updates independently
+ * of the browser cache, so the expected `firefox-<rev>` dir can be absent
+ * while another revision sits on disk).
+ */
+export function findBundledFirefoxExecutable(browsersDir: string = defaultBrowsersDir()): string | null {
+  let best: { revision: number; executable: string } | null = null;
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(browsersDir);
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    const match = /^firefox-(\d+)$/.exec(entry);
+    if (!match) continue;
+    const revision = Number(match[1]);
+    for (const bin of ['firefox', 'firefox-bin']) {
+      const executable = path.join(browsersDir, entry, 'firefox', bin);
+      if (fs.existsSync(executable)) {
+        if (!best || revision > best.revision) best = { revision, executable };
+        break;
+      }
+    }
+  }
+  return best?.executable ?? null;
+}
+
 function resolveProfileDir(): string {
   const override = process.env[PROFILE_ENV]?.trim();
   return override ? override : path.join(os.homedir(), '.local/share/mark/browser-gecko');
@@ -148,10 +184,23 @@ async function launchFresh(gen: number): Promise<any> {
   const firefox = await loadFirefox();
   const profileDir = resolveProfileDir();
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const ctx = await firefox.launchPersistentContext(profileDir, {
+  const launchOptions: Record<string, unknown> = {
     headless: true,
     viewport: { width: 1366, height: 860 },
-  });
+  };
+  let ctx: any;
+  try {
+    ctx = await firefox.launchPersistentContext(profileDir, launchOptions);
+  } catch (err) {
+    // Self-heal a Playwright/Firefox revision mismatch (expected build not
+    // downloaded, another revision cached) by launching the newest cached
+    // Firefox build explicitly. Any other launch failure propagates.
+    const message = err instanceof Error ? err.message : String(err);
+    const fallback = /Executable doesn't exist/.test(message) ? findBundledFirefoxExecutable() : null;
+    if (!fallback) throw err;
+    console.warn(`Mark browser: expected Playwright Firefox build is missing; falling back to cached ${fallback}`);
+    ctx = await firefox.launchPersistentContext(profileDir, { ...launchOptions, executablePath: fallback });
+  }
   if (gen !== launchGeneration) {
     try {
       await ctx?.close?.();

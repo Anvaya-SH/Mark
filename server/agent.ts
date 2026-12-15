@@ -640,7 +640,10 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
     checkpointSteps();
   };
 
-  const finishStep = (id: string, output: string, durationMs = 0, status: ToolRunStep['status'] = 'done') => {
+  // Callers must pass the measured elapsed ms (Date.now() - start): there
+  // is deliberately no default duration, so a step can never be stamped
+  // with an invented 0ms.
+  const finishStep = (id: string, output: string, durationMs: number, status: ToolRunStep['status'] = 'done') => {
     const idx = steps.findIndex((s) => s.id === id);
     if (idx !== -1) {
       steps[idx] = { ...steps[idx], status, output, durationMs: Math.max(0, Math.round(durationMs)) };
@@ -674,7 +677,7 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
   const tMem0 = Date.now();
   const memories = getMemories().filter((m) => m.status === 'accepted');
   // Layered memory: user profile + query-relevant facts + last chat's précis + ranked précis index.
-  const memCtx = buildAgentMemoryContext({ conversationId, query: q, includeBriefing: opts.fromComposer === true && !opts.suppressIfNoMsg && !isTaskRun });
+  const memCtx = buildAgentMemoryContext({ conversationId, query: q, projectId: projectId ?? null, includeBriefing: opts.fromComposer === true && !opts.suppressIfNoMsg && !isTaskRun });
   finishStep(
     'step-plan',
     `Loaded ${memories.length} memories · ${memCtx.relevant.length} in context${memCtx.lastSession ? ' · last chat précis' : ''}`,
@@ -682,6 +685,7 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
   );
 
   // Record explicit memory requests without sending recognized secrets to memory.
+  let explicitMemoryReceipt: { memoryId: string; label: string } | null = null;
   const explicitMemory = isTaskRun ? null : q.match(/^(?:please\s+)?(?:remember\b|note that\b)\s*/i);
   if (explicitMemory) {
     const fact = q.slice(explicitMemory[0].length).trim();
@@ -693,10 +697,12 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
       const existing = memories.find((memory) => memory.content === fact);
       if (existing && existing.sourceType !== 'manual') {
         saveMemory({ ...existing, sourceType: 'manual', updatedAt: new Date().toISOString() });
+        explicitMemoryReceipt = { memoryId: existing.id, label: fact.slice(0, 60) };
         sseBroker.broadcastUserEvent('memory_updated');
       } else if (!existing) {
+        const newMemoryId = uid('mem');
         saveMemory({
-          id: uid('mem'),
+          id: newMemoryId,
           content: fact,
           scope: 'personal',
           status: 'accepted',
@@ -706,6 +712,7 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
           sourceMessageId: opts.userMessageId,
           createdAt: new Date().toISOString(),
         });
+        explicitMemoryReceipt = { memoryId: newMemoryId, label: fact.slice(0, 60) };
         sseBroker.broadcastUserEvent('memory_updated');
       }
       effectiveSoulPrompt += '\n\n[The explicit memory in this message was already saved to Mark memory. Do not save it again; handle any other requests.]';
@@ -747,6 +754,7 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
           role: 'assistant',
           content: externalReply.content,
           presentation: opts.attachmentCard ?? externalReply.presentation,
+          ...(explicitMemoryReceipt ? { metadata: { memoryReceipt: explicitMemoryReceipt } } : {}),
           toolRuns: steps,
           createdAt: new Date().toISOString(),
         };
@@ -1086,7 +1094,7 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
   }
 
   const assistantMsg: ChatMessage = {
-    ...(browserMeta ? { metadata: browserMeta } : {}),
+    ...(browserMeta || explicitMemoryReceipt ? { metadata: { ...(browserMeta ?? {}), ...(explicitMemoryReceipt ? { memoryReceipt: explicitMemoryReceipt } : {}) } } : {}),
     id: streamedMsgAdded ? streamedMsgId : uid('msg'),
     conversationId,
     role: 'assistant',
@@ -1104,6 +1112,16 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
   return assistantMsg;
 }
 
+/**
+ * Tool-free internal analysis DELIBERATELY excludes the vibe/system-prompt
+ * hook fragment (see applyAgentSystemPromptHook / effectiveSoulPrompt):
+ * title, memory-extraction, Home follow-up and proactive-action callers
+ * parse strict JSON from the reply, and a style fragment in the system
+ * prompt would pollute that machine-readable output. Every user-facing
+ * generation path (external, Core stream, Antigravity fallback, custom
+ * fallback) receives the fragment via effectiveSoulPrompt; this internal
+ * path must not.
+ */
 async function analyzeToolFree(prefs: ReturnType<typeof getPreferences>, prompt: string, purpose: string): Promise<string> {
   if (prefs.activeProvider === 'openai' || prefs.activeProvider === 'anthropic' || prefs.activeProvider === 'gemini') {
     const apiKey = prefs.apiKeys[prefs.activeProvider] || process.env[`${prefs.activeProvider.toUpperCase()}_API_KEY`] || '';

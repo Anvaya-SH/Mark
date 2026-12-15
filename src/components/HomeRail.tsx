@@ -98,7 +98,7 @@ const LiveClockCollapsed: React.FC<{ onClick: () => void; reduced: boolean }> = 
         }}
         data-testid="home-collapsed-clock"
         aria-label="Open Home"
-        className="pointer-events-auto cursor-pointer text-left whitespace-nowrap text-[var(--text-90)] transition-[opacity,color] duration-150 hover:opacity-75 motion-reduce:transition-none"
+        className="pointer-events-auto cursor-pointer text-left whitespace-nowrap text-[var(--text-90)] transition-[opacity,color] duration-150 hover:opacity-75 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
       >
         <div className="text-[44px] lg:text-[48px] font-normal leading-[1] tracking-[-0.02em] tabular-nums">
           {weekday}
@@ -262,7 +262,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
         onTransitionEnd={(e) => {
           if (!open && e.target === e.currentTarget && e.propertyName === 'translate') setPanelsMounted(false);
         }}
-        className={`home-scene mark-scroll fixed inset-y-0 left-0 z-20 w-[340px] lg:w-[360px] xl:w-[420px] max-w-[90vw] overflow-y-auto overscroll-contain px-4 pt-[136px] pb-8 sm:pt-[84px] transition-[translate] duration-200 [transition-timing-function:var(--ease-scene)] ${open ? 'translate-x-0' : '-translate-x-full'}`}
+        className={`home-scene mark-scroll fixed inset-y-0 left-0 z-20 w-[340px] lg:w-[360px] xl:w-[420px] max-w-[90vw] overflow-y-auto overscroll-contain px-4 pt-[136px] pb-8 md:pt-[84px] transition-[translate] duration-200 [transition-timing-function:var(--ease-scene)] ${open ? 'translate-x-0' : '-translate-x-full'}`}
       >
         {(open || panelsMounted) && (
           <div className="flex flex-col gap-3">
@@ -316,7 +316,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
                       icon={isDone ? <MarkCheckIcon size={14} /> : undefined}
                       onClick={runCardAction}
                     >
-                      <span className="truncate">{verb}</span>
+                      <span className="min-w-0 truncate">{verb}</span>
                     </Button>
                     <div className="min-w-0 flex-1 pt-1.5 text-[15px] leading-5 [overflow-wrap:anywhere]">
                       {sentence}
@@ -327,7 +327,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
                           ) : (
                             <MarkSparkleIcon size={14} className="shrink-0" />
                           )}
-                          <span className="line-clamp-2" title={p.reason}>{p.reason}</span>
+                          <span className="min-w-0 line-clamp-2" title={p.reason}>{p.reason}</span>
                         </div>
                       )}
                     </div>
@@ -349,7 +349,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
             {weather && (
               <section className="surface-panel rounded-[24px] p-4" aria-label="Weather" data-testid="home-weather-card">
                 <div className="flex items-center gap-3">
-                  <div className="text-[36px] leading-none tracking-tight tabular-nums">
+                  <div className="shrink-0 text-[36px] leading-none tracking-tight tabular-nums">
                     {weather.tempC}°<span className="text-[20px]">C</span>
                   </div>
                   <div className="min-w-0 flex-1">
@@ -387,11 +387,13 @@ export const HomeRail: React.FC<HomeRailProps> = ({
               <div
                 key={skel.id}
                 data-testid="home-skeleton-panel"
+                role="status"
+                aria-busy="true"
                 aria-label="Your new panel is being built."
-                className="group relative rounded-[24px] surface-panel p-4 flex flex-col justify-between gap-3"
+                className="group relative min-w-0 rounded-[24px] surface-panel p-4 flex flex-col justify-between gap-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-medium text-[var(--text-secondary)]">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-[13px] font-medium text-[var(--text-secondary)]" title={skel.title || undefined}>
                     {skel.title || 'Building panel…'}
                   </span>
                   {onCancelSkeleton && (
@@ -406,7 +408,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
                     />
                   )}
                 </div>
-                <div className="space-y-2">
+                <div aria-hidden="true" className="space-y-2">
                   <div className="mark-shimmer-surface relative overflow-hidden h-4 w-3/4 rounded-md bg-[var(--panel-skeleton-fill)]" />
                   <div className="mark-shimmer-surface relative overflow-hidden h-12 w-full rounded-[12px] bg-[var(--panel-skeleton-fill)]" />
                 </div>
@@ -416,26 +418,27 @@ export const HomeRail: React.FC<HomeRailProps> = ({
             {/* Custom Generative UI TSX Widget Panels */}
             {widgetCards.map((card: HomeCard) =>
               card.presentation ? (
+                <div key={card.id} className="min-w-0">
                 <WidgetCard
-                  key={card.id}
                   id={card.id}
                   presentation={card.presentation}
                   updatedAt={card.updatedAt}
                   theme={theme}
                   onAction={(kind, payload) => {
                     if (kind === 'widget_state') {
-                      onWidgetAction?.(card.id, kind, payload);
+                      return onWidgetAction?.(card.id, kind, payload);
                     } else if (kind === 'open_url' && payload?.url) {
                       window.open(payload.url, '_blank', 'noopener');
                     } else if (payload?.prompt) {
                       onSendPromptToChat(payload.prompt);
                     } else {
-                      onWidgetAction?.(card.id, kind, payload);
+                      return onWidgetAction?.(card.id, kind, payload);
                     }
                   }}
                   onDismiss={onDismissCard}
                   dismissible={card.placement?.dismissible ?? true}
                 />
+                </div>
               ) : null
             )}
 
@@ -462,7 +465,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
                   type="button"
                   size="md"
                   material="tinted"
-                  className="min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
+                  className="min-h-11 min-w-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   icon={<HugeiconsIcon icon={Mic01Icon} size={16} strokeWidth={2.5} />}
                   onClick={() => onStartConversation?.()}
                   data-testid="start-conversation-card"
@@ -521,7 +524,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
                 type="button"
                 size="lg"
                 material="clear"
-                className="w-12 !px-0 shrink-0"
+                className="w-12 min-w-11 min-h-11 !px-0 shrink-0"
                 onClick={() => {
                   const nextIdx = exampleIdx + 1;
                   setExampleIdx(nextIdx);
@@ -555,7 +558,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
                 type="submit"
                 size="lg"
                 material="tinted"
-                className="w-12 !px-0 shrink-0 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                className="w-12 min-w-11 min-h-11 !px-0 shrink-0 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                 disabled={panelBusy || !panelPrompt.trim()}
                 data-testid="create-panel-submit"
                 aria-label="Create panel"

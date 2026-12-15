@@ -205,6 +205,24 @@ export function encryptVaultSecret(plaintext: string): string {
   }
 }
 
+/**
+ * Strict canonical base64. Buffer.from(..., 'base64') silently drops invalid
+ * characters and missing padding, which would let a tampered encoding (an
+ * inserted '!', a stripped '=') decrypt as if it were the original bytes.
+ * Re-encoding must reproduce the stored form exactly.
+ */
+function decodeStrictBase64(part: string): Buffer {
+  if (part === '') return Buffer.alloc(0);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(part) || part.length % 4 !== 0) {
+    throw new Error('Malformed encrypted vault payload');
+  }
+  const buf = Buffer.from(part, 'base64');
+  if (buf.toString('base64') !== part) {
+    throw new Error('Malformed encrypted vault payload');
+  }
+  return buf;
+}
+
 /** Decrypt a Vault ciphertext, zeroizing transient buffers immediately. */
 export function decryptVaultSecret(stored: string): string {
   if (!isEncryptedVaultValue(stored)) return stored;
@@ -214,12 +232,12 @@ export function decryptVaultSecret(stored: string): string {
     throw new Error('Malformed encrypted vault payload');
   }
   const [ivB64, tagB64, cipherB64] = parts;
-  const iv = Buffer.from(ivB64, 'base64');
-  const tag = Buffer.from(tagB64, 'base64');
+  const iv = decodeStrictBase64(ivB64);
+  const tag = decodeStrictBase64(tagB64);
   if (iv.length !== 12 || tag.length !== 16) {
     throw new Error('Malformed encrypted vault payload');
   }
-  const cipherBuf = Buffer.from(cipherB64, 'base64');
+  const cipherBuf = decodeStrictBase64(cipherB64);
   for (const key of getDecryptKeys()) {
     let plain = Buffer.alloc(0);
     try {
@@ -251,8 +269,11 @@ export function maskSecretValue(value: string, kind: VaultSecretItem['kind']): s
   if (kind === 'login') return '••••••••••••';
   // Never preview short secrets: first3+last3 on a 7-char secret revealed
   // all but one character. Long secrets show at most the conventional last 4.
-  if (trimmed.length <= 12) return '••••••••••••';
-  return `••••••••${trimmed.slice(-4)}`;
+  // Measure in code points: UTF-16 length counts an emoji as 2, so a 7-emoji
+  // secret would slip past a <=12 gate and preview its last two emoji.
+  const codePoints = [...trimmed];
+  if (codePoints.length <= 12) return '••••••••••••';
+  return `••••••••${codePoints.slice(-4).join('')}`;
 }
 
 export function maskLoginId(loginId: string): string {
@@ -262,12 +283,15 @@ export function maskLoginId(loginId: string): string {
   if (at > 0) {
     const local = trimmed.slice(0, at);
     const domain = trimmed.slice(at + 1);
-    // A 1-2 char local part would be fully revealed by a 2-char prefix.
-    const prefix = local.length <= 2 ? '' : local.slice(0, 2);
+    // A 1-3 char local part would be mostly revealed by a 2-char prefix.
+    // Count code points so a 2-emoji local part is not read as length 4.
+    const localPoints = [...local];
+    const prefix = localPoints.length <= 3 ? '' : localPoints.slice(0, 2).join('');
     return `${prefix}••••@${domain}`;
   }
-  if (trimmed.length <= 6) return '••••••';
-  return `${trimmed.slice(0, 2)}••••${trimmed.slice(-1)}`;
+  const codePoints = [...trimmed];
+  if (codePoints.length <= 6) return '••••••';
+  return `${codePoints.slice(0, 2).join('')}••••${codePoints.slice(-1).join('')}`;
 }
 
 export function makeVaultHandle(label: string, domain?: string): string {
@@ -324,8 +348,9 @@ export function parseTotpInput(raw: string): {
     const algoRaw = (url.searchParams.get('algorithm') || 'SHA1').toLowerCase().replace('-', '');
     const algo = algoRaw === 'sha256' || algoRaw === 'sha512' ? algoRaw : 'sha1';
     decodeBase32(secret).fill(0);
-    const safePeriod =
-      Number.isFinite(period) && period > 0 ? Math.min(3600, Math.max(1, Math.trunc(period))) : 30;
+    // Clamp to 1..3600s: 0/negative periods pin to 1s instead of silently
+    // becoming the 30s default, +Infinity pins to 3600, NaN keeps the default.
+    const safePeriod = Number.isNaN(period) ? 30 : Math.min(3600, Math.max(1, Math.trunc(period)));
     return { secret, digits: [6, 7, 8].includes(digits) ? digits : 6, period: safePeriod, algo };
   }
   decodeBase32(trimmed).fill(0);
@@ -339,7 +364,7 @@ export function generateTotpCode(seedOrUri: string, nowMs = Date.now()): string 
   const keyBuf = decodeBase32(spec.secret);
   const counterBuf = Buffer.alloc(8);
   try {
-    const counter = Math.floor(effectiveNowMs / 1000 / spec.period);
+    const counter = Math.max(0, Math.floor(effectiveNowMs / 1000 / spec.period));
     counterBuf.writeBigUInt64BE(BigInt(counter), 0);
     const hmac = crypto.createHmac(spec.algo, keyBuf).update(counterBuf).digest();
     const offset = hmac[hmac.length - 1] & 0x0f;

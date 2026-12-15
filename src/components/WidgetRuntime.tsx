@@ -41,7 +41,14 @@ const WIDGET_ERROR_DETAIL_MAX = 300;
 /** One-line, capped error detail so compile/runtime failures surface honestly without dumping a stack into the card. */
 function widgetErrorDetail(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
-  const text = raw.replace(/\s+/g, ' ').trim();
+  // First non-empty line only: stack frames and multi-line code frames never reach the card.
+  const firstLine = raw.split(/\r?\n/).find((line) => line.trim()) ?? '';
+  const text = firstLine
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret|token)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]');
   if (text.length <= WIDGET_ERROR_DETAIL_MAX) return text;
   return text.slice(0, WIDGET_ERROR_DETAIL_MAX - 1) + '\u2026';
 }
@@ -348,9 +355,13 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   const [expanded, setExpanded] = useState(Boolean(presentation.openAtStart));
   const [hovered, setHovered] = useState(false);
   const [needsFold, setNeedsFold] = useState(false);
-  const [localState, setLocalState] = useState<Record<string, unknown>>(() => presentation.widgetState || {});
+  const [localState, setLocalState] = useState<Record<string, unknown>>(
+    () => presentation.widgetState || presentation.initialState || {}
+  );
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const needsFoldRef = useRef(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (presentation.widgetState) {
@@ -358,31 +369,61 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
     }
   }, [presentation.widgetState]);
 
+  // Widget actions never fail silently: sync throws and returned-promise rejections surface in the card (capped detail) instead of an unhandled rejection or a fake success.
+  const dispatchAction = useCallback(
+    (kind: string, payload?: Parameters<WidgetCardProps['onAction']>[1]) => {
+      setActionError(null);
+      try {
+        const result = onAction(kind, payload) as unknown;
+        const maybePromise = result as { catch?: unknown } | null;
+        if (maybePromise && typeof maybePromise.catch === 'function') {
+          void (result as Promise<unknown>).catch((err: unknown) => {
+            setActionError(widgetErrorDetail(err) || 'Widget action failed');
+          });
+        }
+      } catch (err) {
+        setActionError(widgetErrorDetail(err) || 'Widget action failed');
+      }
+    },
+    [onAction]
+  );
+
   const handleSetWidgetState = useCallback(
     (
       updater:
         | Record<string, unknown>
         | ((prev: Record<string, unknown>) => Record<string, unknown>)
     ) => {
-      setLocalState((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
-        onAction('widget_state', { cardId: id, state: next });
-        return next;
-      });
+      const next = typeof updater === 'function' ? updater(localState) : { ...localState, ...updater };
+      setLocalState(next);
+      dispatchAction('widget_state', { cardId: id, state: next });
     },
-    [id, onAction]
+    [id, dispatchAction, localState]
   );
 
   const [Compiled, setCompiled] = useState<React.ComponentType<Record<string, unknown>> | null>(null);
+  const [compiledBody, setCompiledBody] = useState<string | null>(null);
   const [compileError, setCompileError] = useState<string | null>(null);
+  const [compileErrorBody, setCompileErrorBody] = useState<string | null>(null);
+  // Tag compiled/error state with the body it belongs to: a new body renders its own skeleton/error, never the previous body, even for the frame before the compile effect runs.
+  const ActiveCompiled = Compiled && compiledBody === presentation.body ? Compiled : null;
+  const ActiveCompileError = !presentation.body?.trim()
+    ? 'Widget body is empty'
+    : compileErrorBody === presentation.body
+      ? compileError
+      : null;
 
   useEffect(() => {
     let cancelled = false;
     // Clear the previous widget first: a stale body must never mask a new body that fails to compile.
     setCompiled(null);
+    setCompiledBody(null);
     setCompileError(null);
+    setCompileErrorBody(null);
+    setActionError(null);
     if (!presentation.body?.trim()) {
       setCompileError('Widget body is empty');
+      setCompileErrorBody(presentation.body);
       return;
     }
     loadSucraseTransform()
@@ -390,13 +431,22 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
         if (cancelled) return;
         try {
           const Comp = compileWidgetComponent(presentation.body, transformFn);
-          if (!cancelled) setCompiled(() => Comp);
+          if (!cancelled) {
+            setCompiledBody(presentation.body);
+            setCompiled(() => Comp);
+          }
         } catch (err) {
-          if (!cancelled) setCompileError(widgetErrorDetail(err) || 'Widget failed to compile');
+          if (!cancelled) {
+            setCompileErrorBody(presentation.body);
+            setCompileError(widgetErrorDetail(err) || 'Widget failed to compile');
+          }
         }
       })
       .catch((err) => {
-        if (!cancelled) setCompileError(widgetErrorDetail(err) || 'Widget compiler failed to load');
+        if (!cancelled) {
+          setCompileErrorBody(presentation.body);
+          setCompileError(widgetErrorDetail(err) || 'Widget compiler failed to load');
+        }
       });
     return () => {
       cancelled = true;
@@ -410,6 +460,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
 
   useEffect(() => {
     if (presentation.foldExempt) {
+      needsFoldRef.current = false;
       setNeedsFold(false);
       return;
     }
@@ -418,7 +469,13 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
     if (!el) return;
     // scrollHeight stays the unconstrained content height even while the wrapper is clamped to the fold,
     // and observing the inner content catches height changes (images, state) that never resize the clamped wrapper.
-    const check = () => setNeedsFold((el.scrollHeight || inner?.scrollHeight || 0) > WIDGET_FOLD_HEIGHT_PX);
+    // The ref guard only commits on an actual change, so a fold-driven resize of the wrapper cannot loop the observer.
+    const check = () => {
+      const next = (el.scrollHeight || inner?.scrollHeight || 0) > WIDGET_FOLD_HEIGHT_PX;
+      if (needsFoldRef.current === next) return;
+      needsFoldRef.current = next;
+      setNeedsFold(next);
+    };
     check();
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', check);
@@ -432,7 +489,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
       ro.disconnect();
       window.removeEventListener('resize', check);
     };
-  }, [presentation.body, presentation.foldExempt, Compiled, compileError, localState]);
+  }, [presentation.body, presentation.foldExempt, ActiveCompiled, ActiveCompileError, localState]);
 
   const environment = useMemo(
     () => ({
@@ -511,7 +568,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
           animate={{ height: isFolded ? WIDGET_FOLD_HEIGHT_PX : 'auto' }}
           transition={reduceMotion ? { duration: 0 } : { duration: DUR.scene, ease: EASE_SCENE }}
           className="relative min-w-0 max-w-full overflow-hidden px-4 pb-3.5"
-          aria-busy={!Compiled && !compileError ? true : undefined}
+          aria-busy={!ActiveCompiled && !ActiveCompileError ? true : undefined}
           style={{
             '--peek': hovered ? 0.76 : 1,
             maskImage: isFolded ? 'linear-gradient(to bottom, black 0, black calc(100% - ' + WIDGET_FOLD_FEATHER_PX + 'px * var(--peek, 1)), rgba(0,0,0,0) 100%)' : undefined,
@@ -519,22 +576,22 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
           } as React.CSSProperties}
         >
           <div ref={contentRef} className="min-w-0 max-w-full">
-            <WidgetErrorBoundary fallbackTitle={presentation.fallback.title} fallbackText={presentation.fallback.text}>
-              {Compiled ? (
-                <Compiled
-                  onAction={onAction}
+            <WidgetErrorBoundary key={presentation.body} fallbackTitle={presentation.fallback.title} fallbackText={presentation.fallback.text}>
+              {ActiveCompiled ? (
+                <ActiveCompiled
+                  onAction={dispatchAction}
                   environment={environment}
                   contentHorizontalPadding={16}
                   widgetStyle={styleLookup}
                   widgetState={localState}
                   setWidgetState={handleSetWidgetState}
                 />
-              ) : compileError ? (
+              ) : ActiveCompileError ? (
                 <div role="alert" data-testid={`widget-error-${id}`} className="min-w-0 p-3 text-xs text-[var(--text-secondary)]">
                   <div className="font-medium text-[var(--text-primary)]">{presentation.fallback.title}</div>
                   <div className="mt-1 break-words">{presentation.fallback.text}</div>
                   <div data-testid={`widget-compile-error-${id}`} className="mt-1 break-words font-mono text-[11px] leading-[16px]">
-                    {compileError}
+                    {ActiveCompileError}
                   </div>
                 </div>
               ) : (
@@ -560,6 +617,13 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
           )}
         </motion.div>
 
+        {actionError && (
+          <div role="alert" data-testid={`widget-action-error-${id}`} className="border-t border-[var(--stroke-secondary)] px-4 py-2 text-xs text-[var(--text-secondary)]">
+            <span className="font-medium text-[var(--text-primary)]">Widget action failed.</span>{' '}
+            <span className="break-words">{actionError}</span>
+          </div>
+        )}
+
         {/* Footer actions */}
         {(isFolded || (presentation.actions && presentation.actions.length > 0)) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--stroke-secondary)] px-4 py-2.5">
@@ -568,7 +632,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
                 {presentation.actions.map((act) => (
                   <ButtonGroupItem
                     key={act.id}
-                    onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
+                    onClick={() => dispatchAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
                   >
                     {act.label}
                   </ButtonGroupItem>
@@ -582,7 +646,7 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
                     type="button"
                     size="sm"
                     material="clear"
-                    onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
+                    onClick={() => dispatchAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
                   >
                     {act.label}
                   </Button>

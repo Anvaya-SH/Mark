@@ -67,7 +67,7 @@ describe('browser disconnect / stale-preview recovery', () => {
   });
 
   it('pauses input/nav against a stale screenshot and re-enables on a fresh one', () => {
-    expect(viewSrc).toContain('const controlEnabled = Boolean(preview?.connected) && !previewPollError;');
+    expect(viewSrc).toContain('const controlEnabled = Boolean(preview?.connected) && hasLiveFrame && !previewStale && !preview?.error;');
     expect(viewSrc).toContain('disabled={!controlEnabled}');
     expect(viewSrc).toContain('tabIndex={controlEnabled ? 0 : -1}');
     expect(viewSrc).toContain('aria-disabled={!controlEnabled}');

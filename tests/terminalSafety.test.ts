@@ -1,4 +1,7 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -87,7 +90,7 @@ describe('terminal isolation', () => {
     expect(stopped).toBe(true);
   }, 10000);
 
-  it.skipIf(!fs.existsSync(python))('removes native host-capable Mark tools while retaining Mark terminal routing', () => {
+  it.skipIf(!fs.existsSync(python))('removes native host-capable Mark tools while retaining Mark terminal routing', async () => {
     const script = `
 import mark_api
 import model_tools
@@ -106,8 +109,8 @@ assert blocked.issubset(allowed), blocked - allowed
 `;
     // Harness timeouts only: measured import snippet above took 17.27s isolated
     // and exceeded the previous 20s exec bound under suite load.
-    expect(() => execFileSync(python, ['-c', script], { cwd: getBackendDir(), timeout: 45000 })).not.toThrow();
-  }, 60000);
+    await execFileAsync(python, ['-c', script], { cwd: getBackendDir(), encoding: 'utf8', timeout: 290000, maxBuffer: 16 * 1024 * 1024 });
+  }, 300000);
 
   it.skipIf(!fs.existsSync(python) || !fs.existsSync(path.join(getBackendDir(), 'pty_bridge.py')))('never falls back to a host shell when sandbox tools are unavailable', () => {
     const script = `

@@ -1,4 +1,13 @@
 import type { Express } from 'express';
+import {
+  loadSystemNotifyPrefs,
+  saveSystemNotifyPrefs,
+  sendSystemNotification,
+  notifyInputFromRecord,
+  type NotifyPrefsKv,
+  type SystemNotifyPrefs,
+  type SystemNotifyResult,
+} from './systemNotify.ts';
 
 /**
  * Notifications store (A11) — unified in-app notification records shared by
@@ -120,12 +129,14 @@ function normalizeDedupeKey(value: unknown): string | undefined {
 function sanitizeRecords(raw: unknown): NotificationRecord[] {
   if (!Array.isArray(raw)) return [];
   const out: NotificationRecord[] = [];
+  const seenIds = new Set<string>();
+  const seenUnreadEvents = new Map<string, NotificationRecord>();
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const rec = entry as Record<string, unknown>;
     if (typeof rec.id !== 'string' || !rec.id) continue;
     if (typeof rec.kind !== 'string' || !rec.kind.trim()) continue;
-    if (typeof rec.title !== 'string' || !rec.title.trim()) continue;
+    if (typeof rec.title !== 'string') continue;
     if (typeof rec.createdAt !== 'string' || !Number.isFinite(Date.parse(rec.createdAt))) continue;
     const count =
       typeof rec.count === 'number' && Number.isFinite(rec.count)
@@ -146,12 +157,29 @@ function sanitizeRecords(raw: unknown): NotificationRecord[] {
     if (typeof rec.readAt === 'string' && Number.isFinite(Date.parse(rec.readAt))) {
       clean.readAt = rec.readAt;
     }
+    if (seenIds.has(clean.id)) continue;
+    seenIds.add(clean.id);
+    if (clean.readAt == null && clean.dedupeKey !== undefined) {
+      const eventKey = JSON.stringify([clean.kind, clean.conversationId ?? '', clean.dedupeKey]);
+      const kept = seenUnreadEvents.get(eventKey);
+      if (kept) {
+        const merged = kept.count + clean.count;
+        kept.count = Number.isFinite(merged) ? merged : kept.count;
+        continue;
+      }
+      seenUnreadEvents.set(eventKey, clean);
+    }
     out.push(clean);
   }
   return out.slice(0, MAX_NOTIFICATIONS);
 }
 
-function createNotificationStore(backend: NotificationBackend): NotificationStore {
+export interface NotificationStoreHooks {
+  /** Fired once for each newly created record (never for coalesced pushes). */
+  onNewRecord?: (record: NotificationRecord) => void;
+}
+
+function createNotificationStore(backend: NotificationBackend, hooks: NotificationStoreHooks = {}): NotificationStore {
   const load = (): NotificationRecord[] => sanitizeRecords(backend.load());
   const save = (records: NotificationRecord[]): void => {
     backend.save(structuredClone(records.slice(0, MAX_NOTIFICATIONS)));
@@ -189,21 +217,17 @@ function createNotificationStore(backend: NotificationBackend): NotificationStor
         if (sameEvent) return applyCoalesce(sameEvent);
       }
 
-      const newestUnread = records.find((r) => r.readAt == null);
-      if (
-        newestUnread &&
-        newestUnread.kind === input.kind &&
-        newestUnread.conversationId === conversationId
-      ) {
-        const createdMs = Date.parse(newestUnread.createdAt);
+      // Records are newest-first, so the first match is the newest matching
+      // unread record. Intervening records of other kinds/conversations do
+      // not block coalescing; a future-dated anchor (negative delta) is
+      // skipped. Window is [0, 10s) anchored at createdAt, never extended.
+      const matchingUnread = records.find((r) => {
+        if (r.readAt != null || r.kind !== input.kind || r.conversationId !== conversationId) return false;
+        const createdMs = Date.parse(r.createdAt);
         const deltaMs = Number.isFinite(createdMs) ? nowMs - createdMs : NaN;
-        // Window is [0, 10s): anchored at createdAt, never extended, and a
-        // push timestamped BEFORE the anchor (skew/out-of-order) must not
-        // coalesce backwards into a future-dated record.
-        if (Number.isFinite(deltaMs) && deltaMs >= 0 && deltaMs < NOTIFICATION_COALESCE_MS) {
-          return applyCoalesce(newestUnread);
-        }
-      }
+        return Number.isFinite(deltaMs) && deltaMs >= 0 && deltaMs < NOTIFICATION_COALESCE_MS;
+      });
+      if (matchingUnread) return applyCoalesce(matchingUnread);
 
       const record: NotificationRecord = {
         id: uid('ntf'),
@@ -217,6 +241,9 @@ function createNotificationStore(backend: NotificationBackend): NotificationStor
       };
       records.unshift(record);
       save(records);
+      try {
+        hooks.onNewRecord?.(structuredClone(record));
+      } catch { /* notification hooks are best-effort */ }
       return structuredClone(record);
     },
 
@@ -253,14 +280,14 @@ function createNotificationStore(backend: NotificationBackend): NotificationStor
 }
 
 /** In-memory NotificationStore (default). Deep-copies on load/save. */
-export function createInMemoryNotificationStore(): NotificationStore {
+export function createInMemoryNotificationStore(hooks: NotificationStoreHooks = {}): NotificationStore {
   let records: NotificationRecord[] = [];
   return createNotificationStore({
     load: () => structuredClone(records),
     save: (next) => {
       records = structuredClone(next);
     },
-  });
+  }, hooks);
 }
 
 /**
@@ -271,6 +298,7 @@ export function createInMemoryNotificationStore(): NotificationStore {
 export function createKvNotificationStore(
   kv: NotificationKv,
   key: string = NOTIFICATIONS_KV_KEY,
+  hooks: NotificationStoreHooks = {},
 ): NotificationStore {
   return createNotificationStore({
     load: () => {
@@ -278,11 +306,52 @@ export function createKvNotificationStore(
       return Array.isArray(raw) ? structuredClone(raw as NotificationRecord[]) : [];
     },
     save: (records) => kv.set(key, structuredClone(records)),
-  });
+  }, hooks);
 }
 
 export interface RegisterNotificationsDeps {
   store?: NotificationStore;
+  /** kv backing for the sound/system prefs (defaults in-memory). */
+  prefsKv?: NotifyPrefsKv;
+  /** Test-notification sender (defaults to a forced system notification). */
+  sendTestNotification?: () => Promise<SystemNotifyResult>;
+}
+
+export interface ServerNotifyPrefs extends SystemNotifyPrefs {
+  browser: boolean;
+}
+
+function memoryPrefsKv(): NotifyPrefsKv {
+  let value: unknown = null;
+  return {
+    get: () => value,
+    set: (_key, next) => { value = next; },
+  };
+}
+
+function loadServerNotifyPrefs(kv: NotifyPrefsKv): ServerNotifyPrefs {
+  const base = loadSystemNotifyPrefs(kv);
+  let browser = false;
+  try {
+    const raw = kv.get('notifyPrefsV1');
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const b = (raw as Record<string, unknown>).browser;
+      if (typeof b === 'boolean') browser = b;
+    }
+  } catch { /* keep default */ }
+  return { ...base, browser };
+}
+
+function saveServerNotifyPrefs(kv: NotifyPrefsKv, partial: Partial<ServerNotifyPrefs>): ServerNotifyPrefs {
+  const current = loadServerNotifyPrefs(kv);
+  const merged: ServerNotifyPrefs = {
+    sound: typeof partial.sound === 'boolean' ? partial.sound : current.sound,
+    system: typeof partial.system === 'boolean' ? partial.system : current.system,
+    browser: typeof partial.browser === 'boolean' ? partial.browser : current.browser,
+  };
+  saveSystemNotifyPrefs(kv, merged);
+  try { kv.set('notifyPrefsV1', { ...merged }); } catch { /* best-effort */ }
+  return { ...merged };
 }
 
 /**
@@ -299,6 +368,7 @@ export function registerNotifications(
   deps: RegisterNotificationsDeps = {},
 ): NotificationStore {
   const store = deps.store ?? createInMemoryNotificationStore();
+  const prefsKv = deps.prefsKv ?? memoryPrefsKv();
 
   app.get('/api/notifications', (req, res) => {
     const limit = clampLimit(req.query.limit, DEFAULT_NOTIFICATION_LIMIT);
@@ -316,6 +386,41 @@ export function registerNotifications(
   app.post('/api/notifications/read', (_req, res) => {
     const updated = store.markAllRead();
     res.json({ updated });
+  });
+
+  // Sound/system prefs shared with the frontend toggles. The server reads
+  // sound/system from the same kv record when a notification fires, so the
+  // Settings switches take effect even with no tab open.
+  app.get('/api/notifications/prefs', (_req, res) => {
+    res.json({ prefs: loadServerNotifyPrefs(prefsKv) });
+  });
+
+  app.put('/api/notifications/prefs', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const prefs = saveServerNotifyPrefs(prefsKv, {
+      ...(typeof body.sound === 'boolean' ? { sound: body.sound } : {}),
+      ...(typeof body.system === 'boolean' ? { system: body.system } : {}),
+      ...(typeof body.browser === 'boolean' ? { browser: body.browser } : {}),
+    });
+    res.json({ prefs });
+  });
+
+  // Settings "test": play the done sound and post a real desktop
+  // notification now, bypassing the on/off prefs.
+  app.post('/api/notifications/test', async (_req, res) => {
+    try {
+      const result = deps.sendTestNotification
+        ? await deps.sendTestNotification()
+        : await sendSystemNotification(
+            { kind: 'system', title: 'Mark test notification', body: 'System notifications and sound are working.' },
+            loadSystemNotifyPrefs(prefsKv),
+            {},
+            { force: true },
+          );
+      res.json({ ok: result.sent || result.soundPlayed, ...result });
+    } catch {
+      res.status(500).json({ ok: false, error: 'test notification failed' });
+    }
   });
 
   return store;

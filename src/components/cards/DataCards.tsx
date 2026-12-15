@@ -30,7 +30,9 @@ import { DUR, EASE_SCENE } from '../../lib/motion';
 
 export const FlightListCard: React.FC<{ title?: string; flights: FlightLeg[] }> = ({ title, flights }) => {
   const [expanded, setExpanded] = useState(false);
-  const items = Array.isArray(flights) ? flights : [];
+  const items = (Array.isArray(flights) ? flights : []).filter(
+    (f) => f && typeof f === 'object' && (f.from || f.to || f.airline || f.flightNumber),
+  );
   const needsFold = items.length > 3;
   if (items.length === 0) return null;
 
@@ -75,16 +77,16 @@ export const FlightListCard: React.FC<{ title?: string; flights: FlightLeg[] }> 
             </div>
             <div className="_19hvse7 min-w-0">
               <div className="_19hvse6 flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
-                <span className="min-w-0 truncate" title={`${f.departTime} ${f.from}`}>
-                  {f.departTime} {f.from}
+                <span className="min-w-0 truncate" title={[f.departTime, f.from].filter(Boolean).join(' ') || undefined}>
+                  {[f.departTime, f.from].filter(Boolean).join(' ')}
                 </span>
                 <span className="shrink-0 text-[var(--text-secondary)]">→</span>
-                <span className="min-w-0 truncate" title={`${f.arriveTime} ${f.to}`}>
-                  {f.arriveTime} {f.to}
+                <span className="min-w-0 truncate" title={[f.arriveTime, f.to].filter(Boolean).join(' ') || undefined}>
+                  {[f.arriveTime, f.to].filter(Boolean).join(' ')}
                 </span>
               </div>
-              <div className="mt-1 truncate text-[12px] text-[var(--text-secondary)]" title={`${f.airline} · ${f.flightNumber} · ${f.stops} · ${f.duration}`}>
-                {f.airline} · {f.flightNumber} · {f.stops} · {f.duration}
+              <div className="mt-1 truncate text-[12px] text-[var(--text-secondary)]" title={[f.airline, f.flightNumber, f.stops, f.duration].filter(Boolean).join(' · ') || undefined}>
+                {[f.airline, f.flightNumber, f.stops, f.duration].filter(Boolean).join(' · ')}
               </div>
             </div>
             {f.price && <div className="_19hvse9 shrink-0">{f.price}</div>}
@@ -110,26 +112,34 @@ export const TableCard: React.FC<{
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const normalized = React.useMemo(() => {
-    if ('columns' in table) {
-      const headers = table.columns.map((c) => ({ label: c.label, align: c.align || 'left' }));
-      const rows: TableCellValue[][] = table.rows.map((row) =>
-        table.columns.map((col, ci) => ({
-          text: String(row[col.key] ?? ''),
-          url: ci === 0 ? row.href : undefined,
-          align: col.align || 'left',
-        }))
-      );
+    if (!table || typeof table !== 'object') return { headers: [] as { label: string; align: 'left' | 'right' }[], rows: [] as TableCellValue[][] };
+    if ('columns' in table && Array.isArray((table as unknown as { columns?: unknown }).columns)) {
+      const cols = (table as unknown as { columns: { label: string; key: string; align?: 'left' | 'right'; href?: string }[] }).columns
+        .filter((c) => c && typeof c === 'object');
+      const srcRows = Array.isArray((table as unknown as { rows?: unknown }).rows) ? (table as unknown as { rows: Record<string, unknown>[] }).rows : [];
+      const headers = cols.map((c) => ({ label: String(c.label ?? ''), align: c.align || 'left' as const }));
+      const rows: TableCellValue[][] = srcRows.map((row) => {
+        const r = row && typeof row === 'object' ? row : {};
+        return cols.map((col, ci) => ({
+          text: String(r[col.key] ?? ''),
+          url: ci === 0 && typeof r.href === 'string' ? r.href : undefined,
+          align: col.align || 'left' as const,
+        }));
+      });
       return { headers, rows };
     }
-    const headers = table.headers.map((label) => ({ label, align: 'left' as const }));
-    const rows: TableCellValue[][] = table.rows.map((row) =>
-      table.headers.map((_, index) => {
-        const cell = row[index];
+    const headerLabels = Array.isArray((table as unknown as { headers?: unknown }).headers) ? (table as unknown as { headers: unknown[] }).headers.map((h) => String(h ?? '')) : [];
+    const srcRows2 = Array.isArray((table as unknown as { rows?: unknown }).rows) ? (table as unknown as { rows: unknown[][] }).rows : [];
+    const headers = headerLabels.map((label) => ({ label, align: 'left' as const }));
+    const rows: TableCellValue[][] = srcRows2.map((row) => {
+      const r = Array.isArray(row) ? row : [];
+      return headerLabels.map((_, index) => {
+        const cell = r[index];
         return typeof cell === 'string' || cell == null
-          ? { text: cell ?? '', align: 'left' as const }
-          : { text: cell.text, url: cell.url, align: 'left' as const };
-      })
-    );
+          ? { text: cell == null ? '' : String(cell), align: 'left' as const }
+          : { text: String((cell as { text?: unknown }).text ?? ''), url: typeof (cell as { url?: unknown }).url === 'string' ? (cell as { url: string }).url : undefined, align: 'left' as const };
+      });
+    });
     return { headers, rows };
   }, [table]);
 
@@ -186,6 +196,8 @@ export const TableCard: React.FC<{
     setCopiedFormat(format);
     setTimeout(() => setCopiedFormat(null), 1600);
   };
+
+  if (normalized.headers.length === 0 || normalized.rows.length === 0) return null;
 
   const needsFold = sortedRows.length > 6;
   const isFolded = !expanded && needsFold;
@@ -387,8 +399,9 @@ export const TableCard: React.FC<{
 };
 
 export const CalendarCard: React.FC<{ event: CalendarEventData }> = ({ event }) => {
+  if (!event || typeof event !== 'object' || typeof event.title !== 'string' || !event.title.trim() || !event.startIso || Number.isNaN(new Date(event.startIso).getTime())) return null;
   const start = new Date(event.startIso);
-  const end = event.endIso ? new Date(event.endIso) : new Date(start.getTime() + 3600000);
+  const end = event.endIso && !Number.isNaN(new Date(event.endIso).getTime()) ? new Date(event.endIso) : new Date(start.getTime() + 3600000);
   const month = start.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
   const day = start.getDate();
   const timeRange = `${start.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} – ${end.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
@@ -482,6 +495,8 @@ export const CodeCard: React.FC<{ title?: string; language?: string; source: str
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
+
+  if (typeof source !== 'string' || !source.trim()) return null;
 
   return (
     <>

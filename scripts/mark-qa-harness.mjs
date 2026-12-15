@@ -113,13 +113,28 @@ export function parseArgs(argv, env = process.env) {
   const args = [...argv];
   const valueOf = (flag) => {
     const joined = args.find((a) => a.startsWith(`${flag}=`));
-    if (joined) return joined.slice(flag.length + 1);
+    if (joined) {
+      const value = joined.slice(flag.length + 1);
+      if (value === '') fail(`${flag} requires a value`);
+      return value;
+    }
     const idx = args.indexOf(flag);
     if (idx === -1) return undefined;
     if (idx + 1 >= args.length || args[idx + 1].startsWith('--')) fail(`${flag} requires a value`);
     return args[idx + 1];
   };
   const has = (flag) => args.includes(flag) || args.some((a) => a.startsWith(`${flag}=`));
+  const valueFlags = new Set(['--port', '--db', '--out-dir', '--chrome', '--settle-ms', '--timeout-ms']);
+  const boolFlags = new Set(['--skip-screenshots', '--skip-api', '--allow-console-errors', '--cleanup', '--keep-home', '--dry-run']);
+  for (const flag of [...valueFlags, ...boolFlags]) {
+    const count = args.filter((a) => a === flag || a.startsWith(`${flag}=`)).length;
+    if (count > 1) fail(`duplicate flag ${flag} (run --help)`);
+  }
+  for (const arg of args) {
+    if (!arg.includes('=')) continue;
+    const flag = arg.slice(0, arg.indexOf('='));
+    if (boolFlags.has(flag) || flag === '--help' || flag === '-h') fail(`${flag} does not take a value (run --help)`);
+  }
 
   if (has('--help') || has('-h')) return { ...opts, help: true };
   opts.dryRun = has('--dry-run');
@@ -128,6 +143,7 @@ export function parseArgs(argv, env = process.env) {
   opts.allowConsoleErrors = has('--allow-console-errors');
   opts.cleanup = has('--cleanup');
   opts.keepHome = has('--keep-home');
+  if (opts.cleanup && opts.keepHome) fail('--cleanup and --keep-home are contradictory: --cleanup deletes the temp work root incl. HOME; drop one (run --help)');
 
   const portInput = valueOf('--port');
   opts.port = resolvePortInput(portInput);
@@ -151,7 +167,6 @@ export function parseArgs(argv, env = process.env) {
   }
 
   const known = new Set(['--port', '--db', '--out-dir', '--chrome', '--settle-ms', '--timeout-ms', '--skip-screenshots', '--skip-api', '--allow-console-errors', '--cleanup', '--keep-home', '--dry-run', '--help', '-h']);
-  const valueFlags = new Set(['--port', '--db', '--out-dir', '--chrome', '--settle-ms', '--timeout-ms']);
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (!arg.startsWith('-')) fail(`unexpected positional argument ${JSON.stringify(arg)} (run --help)`);
@@ -195,6 +210,21 @@ export function buildServerEnv({ home, port, baseEnv = process.env } = {}) {
   env.PORT = String(validPort);
   env.MARK_BROWSER_GECKO_PROFILE_DIR = path.join(validHome, '.local', 'share', 'mark', 'browser-gecko');
   return env;
+}
+
+// Temp-dir cleanup phases. cleanup=true removes the whole work root and is
+// only safe when no report under it is still owed (setup-failure path, or
+// after the report write). The in-finally phase passes cleanup=false so a
+// default outDir inside workRoot survives until the report is written.
+export function cleanupTempDirs(workRoot, { home = null, profileDir = null, keepHome = false, cleanup = false } = {}) {
+  if (cleanup) {
+    fs.rmSync(workRoot, { recursive: true, force: true });
+    return;
+  }
+  if (!keepHome) {
+    if (home) fs.rmSync(home, { recursive: true, force: true });
+    if (profileDir) fs.rmSync(profileDir, { recursive: true, force: true });
+  }
 }
 
 export async function pickEphemeralPort() {
@@ -272,6 +302,21 @@ const shortDetail = (value) => {
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 };
 
+// Real route shapes (server/dreamStore.ts registerDreamRuns, server/notifications.ts
+// registerNotifications): dream-last is { run: null | { id: string, ranAt: string, ... } },
+// notifications is { notifications: Array<{ id: string, ... }>, unread: number >= 0 }.
+export function isValidDreamLast(json) {
+  if (!json || typeof json !== 'object' || !('run' in json)) return false;
+  const run = json.run;
+  return run === null || (typeof run === 'object' && typeof run.id === 'string' && run.id.length > 0 && typeof run.ranAt === 'string' && run.ranAt.length > 0);
+}
+
+export function isValidNotifications(json) {
+  return Boolean(json) && typeof json === 'object' && Array.isArray(json.notifications)
+    && json.notifications.every((n) => n && typeof n === 'object' && typeof n.id === 'string' && n.id.length > 0)
+    && Number.isInteger(json.unread) && json.unread >= 0;
+}
+
 export async function runApiSmoke(baseUrl) {
   const steps = [];
   const record = (name, ok, status, detail) => steps.push({ name, ok: Boolean(ok), status: status ?? null, ...(detail ? { detail } : {}) });
@@ -312,21 +357,25 @@ export async function runApiSmoke(baseUrl) {
   try {
     if (!conversationId) throw new Error('skipped: create failed');
     const messages = await apiJson(baseUrl, 'GET', `/api/conversations/${encodeURIComponent(conversationId)}/messages`);
-    record('conversations.messages', messages.status === 200 && Array.isArray(messages.json?.messages), messages.status, messages.status === 200 ? undefined : shortDetail(messages.json));
+    const ok = messages.status === 200 && Array.isArray(messages.json?.messages)
+      && messages.json.messages.every((m) => m && typeof m === 'object' && m.conversationId === conversationId);
+    record('conversations.messages', ok, messages.status, ok ? undefined : shortDetail(messages.json));
   } catch (err) {
     record('conversations.messages', false, null, err.message);
   }
 
   try {
     const dream = await apiJson(baseUrl, 'GET', '/api/memory/dream/last');
-    record('dream-last', dream.status === 200 && dream.json !== null && 'run' in dream.json, dream.status, dream.status === 200 ? undefined : shortDetail(dream.json));
+    const ok = dream.status === 200 && isValidDreamLast(dream.json);
+    record('dream-last', ok, dream.status, ok ? undefined : shortDetail(dream.json));
   } catch (err) {
     record('dream-last', false, null, err.message);
   }
 
   try {
     const notifications = await apiJson(baseUrl, 'GET', '/api/notifications');
-    record('notifications', notifications.status === 200 && Array.isArray(notifications.json?.notifications) && typeof notifications.json?.unread === 'number', notifications.status, notifications.status === 200 ? undefined : shortDetail(notifications.json));
+    const ok = notifications.status === 200 && isValidNotifications(notifications.json);
+    record('notifications', ok, notifications.status, ok ? undefined : shortDetail(notifications.json));
   } catch (err) {
     record('notifications', false, null, err.message);
   }
@@ -335,6 +384,24 @@ export async function runApiSmoke(baseUrl) {
 }
 
 // --- CDP screenshot tour (stdlib WebSocket only; no new dependencies) ------
+
+// Resolve the page's ACTUAL theme from a snapshot taken BEFORE any pinning.
+// Precedence: data-theme attr, then html classes, then inline color-scheme,
+// then a single-token computed color-scheme, then prefers-color-scheme.
+// Returns null when nothing recognisable is reported (never the requested
+// scheme echoed back).
+export function resolveMeasuredTheme(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  if (snapshot.themeAttr === 'dark' || snapshot.themeAttr === 'light') return snapshot.themeAttr;
+  const classes = typeof snapshot.className === 'string' ? snapshot.className.split(/\s+/).filter(Boolean) : [];
+  if (classes.includes('theme-dark') || classes.includes('dark')) return 'dark';
+  if (classes.includes('theme-light')) return 'light';
+  if (snapshot.inlineColorScheme === 'dark' || snapshot.inlineColorScheme === 'light') return snapshot.inlineColorScheme;
+  const schemes = typeof snapshot.colorScheme === 'string' ? snapshot.colorScheme.trim().split(/\s+/).filter(Boolean) : [];
+  if (schemes.length === 1 && (schemes[0] === 'dark' || schemes[0] === 'light')) return schemes[0];
+  if (typeof snapshot.prefersDark === 'boolean') return snapshot.prefersDark ? 'dark' : 'light';
+  return null;
+}
 
 function cdpValue(value) {
   if (!value) return '';
@@ -480,23 +547,44 @@ async function shootView(client, view, baseUrl, outPath, settleMs) {
       const timer = setTimeout(() => resolve(false), 20000);
       client.on('Page.loadEventFired', forSession(() => { clearTimeout(timer); resolve(true); }));
     });
+    // App-native theme for this view: SkyCanvas resolves theme from the
+    // server preference (default 'dark'), not the emulated media scheme
+    // alone, so set the preference (and the pre-paint localStorage mirror)
+    // before navigating. The pre-pin measurement below then reports the
+    // theme the app actually resolved.
+    await fetch(`${baseUrl}/api/preferences`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme: view.colorScheme }),
+    }).catch(() => {});
+    await client.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `try { localStorage.setItem('mark.theme', ${JSON.stringify(view.colorScheme)}); } catch (e) {}`,
+    }, sessionId).catch(() => {});
     await client.send('Page.navigate', { url: `${baseUrl}/` }, sessionId);
     await loaded;
     if (settleMs > 0) await sleep(settleMs);
+
+    // Measure the ACTUAL theme first (read-only snapshot before pinning below);
+    // recording the post-pin attrs would just echo the requested scheme back.
+    const measure = await client.send('Runtime.evaluate', {
+      expression: '(() => { const r = document.documentElement; return { themeAttr: r.dataset?.theme ?? null, className: r.className ?? "", colorScheme: getComputedStyle(r).colorScheme ?? "", inlineColorScheme: r.style?.colorScheme ?? "", prefersDark: matchMedia("(prefers-color-scheme: dark)").matches, title: document.title, readyState: document.readyState }; })()',
+      returnByValue: true,
+    }, sessionId);
+    const measuredSnapshot = measure.result?.value ?? {};
+    const themeMeasured = resolveMeasuredTheme(measuredSnapshot);
 
     // SkyCanvas resolves theme from preference/system/luminance and stamps
     // it on <html> (.theme-light/.theme-dark/.dark, data-theme, colorScheme).
     // Emulation above drives the `system` path; pin the same root attrs for
     // the requested scheme so a non-system saved preference cannot silently
-    // flip the tour, then record what the page actually reports.
-    const pin = await client.send('Runtime.evaluate', {
+    // flip the tour (the pre-pin measurement above stays the reported one).
+    await client.send('Runtime.evaluate', {
       expression: `(() => { const s = ${JSON.stringify(view.colorScheme)}; const r = document.documentElement; r.classList.toggle('theme-light', s === 'light'); r.classList.toggle('theme-dark', s === 'dark'); r.classList.toggle('dark', s === 'dark'); r.dataset.theme = s; r.style.colorScheme = s; return { theme: r.dataset.theme, title: document.title, readyState: document.readyState }; })()`,
       returnByValue: true,
     }, sessionId);
     const shot = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false }, sessionId);
     if (!shot.data) fail(`${view.name}: Page.captureScreenshot returned no data`);
     fs.writeFileSync(outPath, Buffer.from(shot.data, 'base64'));
-    const measured = pin.result?.value ?? {};
     return {
       name: view.name,
       width: view.width,
@@ -504,10 +592,13 @@ async function shootView(client, view, baseUrl, outPath, settleMs) {
       colorScheme: view.colorScheme,
       path: outPath,
       bytes: fs.statSync(outPath).size,
-      themeMeasured: measured.theme ?? null,
-      title: measured.title ?? null,
+      themeMeasured,
+      title: measuredSnapshot.title ?? null,
       consoleErrors: consoleErrors.map((e) => shortDetail(String(e))),
     };
+  } catch (err) {
+    err.consoleErrors = [...consoleErrors];
+    throw err;
   } finally {
     await client.send('Target.closeTarget', { targetId }).catch(() => {});
   }
@@ -551,7 +642,7 @@ export const USAGE = `Usage: node scripts/mark-qa-harness.mjs [options]
   --skip-screenshots   API smoke only
   --skip-api           Screenshot tour only
   --allow-console-errors  Do not fail on console errors
-  --cleanup            Delete the temp work root (incl. default screenshots) after the run
+  --cleanup            Delete the temp work root (incl. default screenshots) after the run (mutually exclusive with --keep-home)
   --keep-home          Keep temp HOME + Chromium profile (debug)
   --dry-run            Print the resolved plan as JSON and exit (no launch)
   --help               Show this help`;
@@ -592,14 +683,22 @@ export async function main(argv = process.argv.slice(2)) {
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(profileDir, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true });
-  validateIsolatedHome(home);
+  let port = null;
+  let baseUrl = null;
+  let report = null;
+  let server = null;
+  let childState = { exited: false, exitCode: null, logTail: () => '' };
+  let browser = null;
+  let onSigint = null;
+  let onSigterm = null;
+  try {
+    validateIsolatedHome(home);
+    port = opts.port ?? await pickEphemeralPort();
+    assertPortNotForbidden(port, 'server port');
+    baseUrl = `http://127.0.0.1:${port}`;
+    const distPresent = fs.existsSync(path.join(ROOT, 'dist', 'index.html'));
 
-  const port = opts.port ?? await pickEphemeralPort();
-  assertPortNotForbidden(port, 'server port');
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const distPresent = fs.existsSync(path.join(ROOT, 'dist', 'index.html'));
-
-  const report = {
+    report = {
     tool: 'mark-qa-harness',
     startedAt: new Date().toISOString(),
     baseUrl,
@@ -618,25 +717,22 @@ export async function main(argv = process.argv.slice(2)) {
   if (!distPresent && !opts.skipScreenshots) report.warnings.push('dist/index.html missing; screenshots will show the API-only server (run npm run build first)');
 
   const serverEnv = buildServerEnv({ home, port });
-  const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.ts')], {
+  server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.ts')], {
     cwd: ROOT,
     env: serverEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let logBuffer = '';
-  const childState = { exited: false, exitCode: null, logTail: () => logBuffer };
+  childState = { exited: false, exitCode: null, logTail: () => logBuffer };
   server.stdout?.on('data', (c) => { logBuffer = `${logBuffer}${c}`.slice(-8000); });
   server.stderr?.on('data', (c) => { logBuffer = `${logBuffer}${c}`.slice(-8000); });
   server.once('exit', (code) => { childState.exited = true; childState.exitCode = code; });
 
-  let browser = null;
   const forwardSignal = (signal) => () => { server.kill(signal); browser?.child.kill(signal); };
-  const onSigint = forwardSignal('SIGINT');
-  const onSigterm = forwardSignal('SIGTERM');
+  onSigint = forwardSignal('SIGINT');
+  onSigterm = forwardSignal('SIGTERM');
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
-
-  try {
     await waitForHealth(baseUrl, childState, opts.timeoutMs);
 
     if (!opts.skipApi) {
@@ -654,26 +750,36 @@ export async function main(argv = process.argv.slice(2)) {
           }
         } catch (err) {
           report.errors.push(`${view.name}: ${err.message}`);
+          for (const e of err.consoleErrors ?? []) {
+            report.consoleErrors.push({ view: view.name, error: shortDetail(String(e)) });
+          }
         }
       }
     }
   } catch (err) {
-    report.errors.push(err.message);
+    if (report) report.errors.push(err.message);
+    else throw err;
   } finally {
-    process.off('SIGINT', onSigint);
-    process.off('SIGTERM', onSigterm);
+    if (onSigint) process.off('SIGINT', onSigint);
+    if (onSigterm) process.off('SIGTERM', onSigterm);
     if (browser) {
       browser.client.close();
       await stopChild(browser.child);
     }
     await stopChild(server);
-    if (!opts.keepHome) {
-      fs.rmSync(home, { recursive: true, force: true });
-      fs.rmSync(profileDir, { recursive: true, force: true });
+    if (report) {
+      // A report is still written after this finally (its default outDir may
+      // live inside workRoot), so only the home/profile phase runs here;
+      // --cleanup removes the whole work root after the report write below.
+      cleanupTempDirs(workRoot, { home, profileDir, keepHome: opts.keepHome, cleanup: false });
+    } else {
+      // Setup failed before any report existed: honour both flags fully
+      // (no report is owed, so --cleanup may remove the whole root now).
+      cleanupTempDirs(workRoot, { home, profileDir, keepHome: opts.keepHome, cleanup: opts.cleanup });
     }
   }
 
-  report.consoleErrors = report.views.flatMap((v) => v.consoleErrors.map((e) => ({ view: v.name, error: e })));
+  report.consoleErrors = [...report.consoleErrors, ...report.views.flatMap((v) => v.consoleErrors.map((e) => ({ view: v.name, error: e })))];
   const apiOk = opts.skipApi || report.api.every((step) => step.ok);
   const shotsOk = opts.skipScreenshots || report.views.length === views.length;
   report.ok = report.errors.length === 0 && apiOk && shotsOk && (opts.allowConsoleErrors || report.consoleErrors.length === 0);
@@ -681,7 +787,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   const reportPath = path.join(outDir, 'report.json');
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
-  if (opts.cleanup) fs.rmSync(workRoot, { recursive: true, force: true });
+  if (opts.cleanup) cleanupTempDirs(workRoot, { cleanup: true });
 
   console.log(JSON.stringify({
     ok: report.ok,

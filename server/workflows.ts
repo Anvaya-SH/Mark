@@ -134,12 +134,12 @@ async function loadLearnRecorder(): Promise<LearnRecorderModule | null> {
 // Secret scrubbing: unredacted secret step values are never persisted.
 // ---------------------------------------------------------------------------
 
-const SECRET_ASSIGNMENT_RE = /\b(password|passwd|pwd|passphrase|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret|token|authorization|cookie|session[_-]?key|pin|otp|passcode|ssn|cvv|cvc|routing)\s*[:=]\s*(\{\{[^}]*\}\}|"[^"]*"|'[^']*'|[^\s,;"']+)/gi;
+const SECRET_ASSIGNMENT_RE = /\b["']?(password|passwd|pwd|passphrase|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|secret|token|authorization|cookie|session[_-]?key|pin|otp|passcode|ssn|cvv|cvc|routing)["']?\s*[:=]\s*(\{\{[^}]*\}\}|"[^"]*"|'[^']*'|[^\s,;"']+)/gi;
 
 export function scrubSecretText(text: string): string {
   let out = String(text ?? '');
   out = out.replace(/-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/gi, '[redacted]');
-  out = out.replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]');
+  out = out.replace(/\bBearer\s+(?:"[^"]+"|'[^']*'|\S+)/gi, 'Bearer [redacted]');
   out = out.replace(SECRET_ASSIGNMENT_RE, (_m, key: string, value: string) => {
     const unquoted = value.trim().replace(/^["']|["']$/g, '');
     return /^\{\{[^}]*\}\}$/.test(unquoted) ? `${key}=${unquoted}` : `${key}=[redacted]`;
@@ -176,7 +176,7 @@ function scrubStep(step: LearnedWorkflowStep): LearnedWorkflowStep {
     throw new WorkflowValidationError(`Invalid workflow step kind: ${kind || '(missing)'}.`);
   }
   const next: LearnedWorkflowStep = { ...step, kind: step.kind };
-  if (typeof next.id === 'string') next.id = next.id.slice(0, 200);
+  if (typeof next.id === 'string') next.id = scrubSecretText(next.id).slice(0, 200);
   next.label = scrubSecretText(String(step.label ?? '')).slice(0, MAX_STEP_LABEL_CHARS);
   const targetText = [
     step.label ?? '',

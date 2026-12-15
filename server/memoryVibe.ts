@@ -9,6 +9,26 @@
  * as memoryEngine.containsSensitiveMemory (SECRET_LINE_RE + private-key
  * blocks + scrubSensitiveText), and excerpts are contact-redacted before
  * they are ever stored on a signal.
+ *
+ * V2 calibration (deterministic, no model calls):
+ * - Staleness: a signal's newest backing timestamp (lastSeenAt / updatedAt /
+ *   extractedDate / createdAt, max when several present) decays its
+ *   confidence with a 180-day half-life toward a 0.55 floor. Absent or
+ *   unparseable timestamps are neutral (factor 1, never a crash) and are
+ *   still subject to the single-source cap below, so they cannot
+ *   over-weight a signal.
+ * - Temporary-context guardrail: emissions from clearly temporary lines
+ *   (mood-of-the-day, one-off venting, health/finance distress) are
+ *   penalised and flagged ephemeral; the prompt snippet never renders
+ *   ephemeral signals. A durable emission of the same signal clears the
+ *   flag (merge is AND), a temporary one alone never permanent-ises.
+ * - Single-source cap: one distinct backing source caps confidence at
+ *   VIBE_SINGLE_SOURCE_MAX_CONFIDENCE; only corroboration can exceed it.
+ * - Contested signals: known opposite preference pairs (concise vs
+ *   detailed, plan-first vs act-first, ...) are flagged contested and
+ *   excluded from the snippet instead of silently coexisting in the
+ *   prompt. Negated/antonym near-paraphrases never fold together in the
+ *   paraphrase dedupe pass.
  */
 import { scrubSensitiveText } from './dlp.ts';
 import { jaccard, tokenSet } from './memoryRetrieval.ts';
@@ -28,6 +48,24 @@ const MAX_CONFIDENCE = 0.97;
 const CORROBORATION_BOOST = 0.03;
 /** Token-overlap at/above which two same-kind statements are one signal. */
 const NEAR_DUPLICATE_JACCARD = 0.8;
+/** One distinct backing source can never exceed this confidence. */
+export const VIBE_SINGLE_SOURCE_MAX_CONFIDENCE = 0.89;
+/** Confidence multiplier for temporary-context emissions (anti-creepiness). */
+const TEMPORARY_CONTEXT_FACTOR = 0.45;
+/** Staleness half-life in days for backing-source timestamps. */
+const RECENCY_HALF_LIFE_DAYS = 180;
+/** Weight floor so very old evidence decays but is not literally zeroed. */
+const STALE_WEIGHT_FLOOR = 0.55;
+/** Known opposite preference pairs: [kindA, keyA, kindB, keyB]. */
+const CONFLICT_PAIRS: Array<readonly [VibeKind, string, VibeKind, string]> = [
+  ['response-length', 'concise', 'response-length', 'detailed'],
+  ['language', 'hinglish', 'language', 'english-only'],
+  ['language', 'hindi', 'language', 'english-only'],
+  ['communication', 'tone:casual-warm', 'communication', 'tone:formal-polite'],
+  ['communication', 'addressing:sir', 'pet-peeve', 'addressing:no-sir'],
+  ['planning', 'plan-first', 'planning', 'act-first'],
+  ['planning', 'clarify-first', 'planning', 'act-first'],
+];
 
 const KIND_ORDER: VibeKind[] = ['pet-peeve', 'communication', 'response-length', 'language', 'planning'];
 
@@ -59,6 +97,7 @@ export interface VibeSourceMemory {
   scope?: string;
   subjectKey?: string;
   createdAt?: string;
+  updatedAt?: string;
   extractedDate?: string;
   lastSeenAt?: string;
   tags?: readonly string[];
@@ -68,6 +107,8 @@ export interface VibeEvidence {
   sourceId: string;
   excerpt: string;
   confidence: number;
+  /** True when this excerpt came from a temporary-context line. */
+  ephemeral?: boolean;
 }
 
 export interface VibeSignal {
@@ -81,6 +122,12 @@ export interface VibeSignal {
   sourceIds: string[];
   /** Number of distinct corroborating sources. */
   occurrences: number;
+  /** True when every backing emission was temporary-context; snippet-excluded. */
+  ephemeral?: boolean;
+  /** True when a known opposite preference is also present; snippet-excluded. */
+  contested?: boolean;
+  /** Newest backing-source timestamp (ISO) when any source carried one. */
+  latestSeenAt?: string;
 }
 
 export interface ExtractVibeOptions {
@@ -88,6 +135,8 @@ export interface ExtractVibeOptions {
   minConfidence?: number;
   /** Also accept 'pending' memories (rejected are always excluded). */
   includePending?: boolean;
+  /** Reference time for staleness decay (defaults to Date.now()). */
+  now?: number;
 }
 
 export interface VibeSnippetOptions {
@@ -240,6 +289,7 @@ const RULES: VibeRule[] = [
       { re: /\bgen\s*z\s+(?:tone|vibe|style|warmth)\b/i, delta: -0.05 },
       { re: /\b(?:casual|warm|friendly)\s+(?:tone|style|vibe|voice|replies|responses?)\b/i, delta: -0.07 },
     ],
+    exclude: /\b(?:don'?t|do\s+not|never|not|hate|dislike|avoid|no)\b[^.!?,;\n]{0,35}\b(?:casual|warm|friendly|natural|laid[- ]back|chill)\b/i,
   },
   {
     kind: 'communication',
@@ -259,6 +309,7 @@ const RULES: VibeRule[] = [
     patterns: [
       { re: /\b(?:prefer|like|love|want|use|add)\b[^.!?\n]{0,30}\b(?:humor|humour|jokes?|witty|playful)\b/i },
     ],
+    exclude: /\b(?:don'?t|do\s+not|never|not|hate|dislike|avoid|no)\b[^.!?,;\n]{0,35}\b(?:humor|humour|jokes?|witty|playful)\b/i,
   },
   {
     kind: 'communication',
@@ -302,7 +353,9 @@ const RULES: VibeRule[] = [
       { re: /\b(?:prefer|like|want|keep|give|make|stay)\b[^.!?\n]{0,35}\b(?:brief|concise|short|crisp|terse|compact)\b/i },
       { re: /\b(?:brief|concise|short|crisp)\s+(?:answers?|replies|responses?|summaries|explanations?)\b/i, delta: -0.04 },
       { re: /\b1\s*[-\u2013\u2014]\s*3\s+sentences?\b/i },
+      { re: /\b(?:hate|dislike|avoid)\b[^.!?\n]{0,30}\b(?:long|lengthy|wordy|rambling)\b[^.!?\n]{0,20}\b(?:replies|answers?|responses?)\b/i },
     ],
+    exclude: /\b(?:don'?t|do\s+not|never|not|hate|dislike|avoid|no)\b[^.!?,;\n]{0,30}\b(?:brief|concise|short|crisp|terse)\b/i,
   },
   {
     kind: 'response-length',
@@ -312,7 +365,9 @@ const RULES: VibeRule[] = [
     patterns: [
       { re: /\b(?:prefer|like|want|give|go)\b[^.!?\n]{0,35}\b(?:detailed|in[- ]depth|thorough|elaborate|deep[- ]dive)\b/i },
       { re: /\b(?:detailed|in[- ]depth|thorough)\s+(?:answers?|replies|responses?|explanations?|breakdowns?|plans?)\b/i, delta: -0.04 },
+      { re: /\b(?:love|like|prefer|enjoy)\b[^.!?\n]{0,30}\b(?:long|lengthy)\b[^.!?\n]{0,20}\b(?:replies|answers?|responses?)\b/i },
     ],
+    exclude: /\b(?:don'?t|do\s+not|never|not|hate|dislike|avoid|no)\b[^.!?,;\n]{0,30}\b(?:detailed|thorough|elaborate|long|lengthy)\b/i,
   },
 
   // ---- Language -----------------------------------------------------------
@@ -414,7 +469,75 @@ const HEDGE_RE = /\b(?:maybe|might|perhaps|possibly|thinking\s+about|considering
 const STRONG_RE = /\b(?:always|never|please|really|definitely|strictly)\b/i;
 const GENERIC_STOPWORDS = new Set(['a', 'an', 'the', 'more', 'most', 'really', 'very']);
 
+/** Clearly temporary disclosures: mood-of-the-day, one-off venting, distress. */
+const TEMPORARY_RE = /\b(?:today|tonight|this\s+(?:morning|afternoon|evening)|right\s+now|just\s+now|at\s+the\s+moment|for\s+now|feeling\s+(?:terrible|awful|bad|down|stressed|anxious|sad|ill|sick|great|amazing|low|rough)|bad\s+(?:day|mood)|rough\s+day|off\s+day|in\s+a\s+(?:bad|terrible|awful)\s+mood|venting|need\s+to\s+vent|so\s+(?:stressed|frustrated|annoyed|tired|sad|overwhelmed|angry)|i'?m\s+(?:stressed|frustrated|annoyed|overwhelmed|depressed|anxious|sick|ill|in\s+pain)|can'?t\s+sleep|couldn'?t\s+sleep|insomnia|panic\s+attack|hospital|doctor\s+(?:said|told)|therapist|diagnosed|depression|laid\s+off|lost\s+my\s+job|can'?t\s+afford|eviction|debt\s+collector|overdraft|medical\s+bill|health\s+scare)\b/i;
+const TEMPORARY_TAG_RE = /\b(?:temporary|ephemeral|transient|one[- ]off|mood|venting)\b/i;
+/** Negation aimed at a tone/style noun suppresses the generic positive fallback. */
+const NEGATED_TONE_RE = /\b(?:don'?t|do\s+not|never|not|no|hate|dislike|avoid|stop)\b[^.!?,;\n]{0,40}\b(?:tone|style|vibe|voice|phrasing|wording)\b/i;
+const NEGATION_TOKENS = new Set(['no', 'not', 'never', 'avoid', 'skip', 'hate', 'dislike', 'don', 'cannot', 'wont']);
+const ANTONYM_TOKEN_PAIRS: Array<readonly [string, string]> = [
+  ['hate', 'love'],
+  ['brief', 'detailed'],
+  ['concise', 'detailed'],
+  ['formal', 'casual'],
+  ['always', 'never'],
+];
+
+function isTemporaryContext(line: string, source: VibeSourceMemory): boolean {
+  if (TEMPORARY_RE.test(line)) return true;
+  const tags = Array.isArray(source.tags) ? source.tags.join(' ') : '';
+  return TEMPORARY_TAG_RE.test(tags);
+}
+
+function validTimestamp(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() && !Number.isNaN(Date.parse(v)) ? v : undefined;
+}
+
+/** Newest parseable backing timestamp, or undefined when none is usable. */
+function sourceTimestamp(source: VibeSourceMemory): string | undefined {
+  let best: string | undefined;
+  let bestTime = -Infinity;
+  for (const cand of [source.lastSeenAt, source.updatedAt, source.extractedDate, source.createdAt]) {
+    const v = validTimestamp(cand);
+    if (!v) continue;
+    const t = Date.parse(v);
+    if (t > bestTime) { bestTime = t; best = v; }
+  }
+  return best;
+}
+
+function mergeLatestSeenAt(a: string | undefined, b: string | undefined): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+/** Staleness multiplier in [STALE_WEIGHT_FLOOR, 1]; absent/invalid -> 1 (neutral). */
+function vibeStalenessFactor(latestSeenAt: string | undefined, now: number): number {
+  const v = validTimestamp(latestSeenAt);
+  if (!v || !Number.isFinite(now)) return 1;
+  const ageDays = Math.max(0, (now - Date.parse(v)) / 86400000);
+  const recency = Math.pow(0.5, ageDays / RECENCY_HALF_LIFE_DAYS);
+  return STALE_WEIGHT_FLOOR + (1 - STALE_WEIGHT_FLOOR) * recency;
+}
+
+/**
+ * True when two statements likely mean opposite things despite high token
+ * overlap: negation present on only one side, or an antonym token flipped.
+ * Such pairs must never paraphrase-fold together.
+ */
+function statementsContradictory(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  const aNeg = [...a].some((t) => NEGATION_TOKENS.has(t));
+  const bNeg = [...b].some((t) => NEGATION_TOKENS.has(t));
+  if (aNeg !== bNeg) return true;
+  for (const [x, y] of ANTONYM_TOKEN_PAIRS) {
+    if ((a.has(x) && b.has(y)) || (a.has(y) && b.has(x))) return true;
+  }
+  return false;
+}
+
 function genericToneSignal(line: string): { key: string; statement: string } | null {
+  if (NEGATED_TONE_RE.test(line)) return null;
   const m = GENERIC_TONE_RE.exec(line);
   if (!m) return null;
   const capture = cleanExcerpt(m[1], 40);
@@ -428,6 +551,7 @@ function scoreEmission(base: number, source: VibeSourceMemory, line: string): nu
   let confidence = base;
   if (STRONG_RE.test(line)) confidence += 0.03;
   if (HEDGE_RE.test(line)) confidence *= 0.55;
+  if (isTemporaryContext(line, source)) confidence *= TEMPORARY_CONTEXT_FACTOR;
   if (typeof source.confidence === 'number' && Number.isFinite(source.confidence)) {
     confidence *= clamp01(source.confidence);
   }
@@ -457,8 +581,13 @@ function sourceIdOf(source: VibeSourceMemory | string, index: number): string {
 
 /**
  * Merge signals that describe the same preference: same kind+key always
- * merges; same-kind statements with >=0.8 token jaccard merge as paraphrases.
- * Confidence is the max (idempotent); evidence/sourceIds are unioned.
+ * merges; same-kind statements with >=0.8 token jaccard merge as paraphrases,
+ * unless they look contradictory (negation on one side only, or an antonym
+ * token flipped) — those never fold. Confidence is the max (idempotent);
+ * evidence/sourceIds are unioned. Ephemeral (temporary-context) flags merge
+ * with AND (one durable emission clears it); contested flags merge with OR.
+ * Known opposite pairs are then flagged contested, and signals backed by a
+ * single distinct source are capped at VIBE_SINGLE_SOURCE_MAX_CONFIDENCE.
  * Signals carrying sensitive text are dropped.
  */
 export function dedupeVibeSignals(signals: readonly VibeSignal[]): VibeSignal[] {
@@ -474,21 +603,32 @@ export function dedupeVibeSignals(signals: readonly VibeSignal[]): VibeSignal[] 
     for (const ev of raw.evidence || []) {
       if (!ev || !ev.sourceId || !ev.excerpt) continue;
       if (isSensitiveVibeText(ev.excerpt)) continue;
-      evidence.push({ sourceId: String(ev.sourceId), excerpt: cleanExcerpt(String(ev.excerpt)), confidence: round3(clamp01(Number(ev.confidence) || 0)) });
+      const evEphemeral = typeof ev.ephemeral === 'boolean' ? ev.ephemeral : raw.ephemeral === true;
+      evidence.push({ sourceId: String(ev.sourceId), excerpt: cleanExcerpt(String(ev.excerpt)), confidence: round3(clamp01(Number(ev.confidence) || 0)), ...(evEphemeral ? { ephemeral: true } : {}) });
     }
     if (evidence.length === 0 && (!raw.sourceIds || raw.sourceIds.length === 0)) continue;
+    const effEphemeral = evidence.length > 0 ? evidence.every((e) => e.ephemeral === true) : raw.ephemeral === true;
+    const latestSeenAt = validTimestamp(raw.latestSeenAt);
     const sourceIds = [...new Set([...(raw.sourceIds || []), ...evidence.map((e) => e.sourceId)].map(String))];
     const confidence = round3(clamp01(Number(raw.confidence) || 0));
     const mapKey = kind + '|' + key;
     const existing = byKey.get(mapKey);
     if (!existing) {
-      byKey.set(mapKey, { kind, key, statement: cleanExcerpt(statement, 220), confidence, evidence, sourceIds, occurrences: sourceIds.length || evidence.length });
+      const stored: VibeSignal = { kind, key, statement: cleanExcerpt(statement, 220), confidence, evidence, sourceIds, occurrences: sourceIds.length || evidence.length };
+      if (effEphemeral) stored.ephemeral = true;
+      if (raw.contested === true) stored.contested = true;
+      if (latestSeenAt) stored.latestSeenAt = latestSeenAt;
+      byKey.set(mapKey, stored);
       continue;
     }
     if (confidence > existing.confidence) {
       existing.confidence = confidence;
       existing.statement = cleanExcerpt(statement, 220);
     }
+    if (!(existing.ephemeral === true && effEphemeral)) delete existing.ephemeral;
+    if (existing.contested === true || raw.contested === true) existing.contested = true;
+    const mergedLatest = mergeLatestSeenAt(existing.latestSeenAt, latestSeenAt);
+    if (mergedLatest) existing.latestSeenAt = mergedLatest;
     for (const ev of evidence) {
       if (!existing.evidence.some((e) => e.sourceId === ev.sourceId && e.excerpt === ev.excerpt)) existing.evidence.push(ev);
     }
@@ -507,7 +647,7 @@ export function dedupeVibeSignals(signals: readonly VibeSignal[]): VibeSignal[] 
     let folded = false;
     for (let i = 0; i < kept.length; i++) {
       if (kept[i].kind !== sig.kind) continue;
-      if (jaccard(keptTokens[i], tokens) >= NEAR_DUPLICATE_JACCARD) {
+      if (jaccard(keptTokens[i], tokens) >= NEAR_DUPLICATE_JACCARD && !statementsContradictory(keptTokens[i], tokens)) {
         for (const ev of sig.evidence) {
           if (!kept[i].evidence.some((e) => e.sourceId === ev.sourceId && e.excerpt === ev.excerpt)) kept[i].evidence.push(ev);
         }
@@ -515,6 +655,10 @@ export function dedupeVibeSignals(signals: readonly VibeSignal[]): VibeSignal[] 
           if (!kept[i].sourceIds.includes(id)) kept[i].sourceIds.push(id);
         }
         kept[i].occurrences = kept[i].sourceIds.length || kept[i].evidence.length;
+        if (!(kept[i].ephemeral === true && sig.ephemeral === true)) delete kept[i].ephemeral;
+        if (kept[i].contested === true || sig.contested === true) kept[i].contested = true;
+        const foldedLatest = mergeLatestSeenAt(kept[i].latestSeenAt, sig.latestSeenAt);
+        if (foldedLatest) kept[i].latestSeenAt = foldedLatest;
         folded = true;
         break;
       }
@@ -522,6 +666,22 @@ export function dedupeVibeSignals(signals: readonly VibeSignal[]): VibeSignal[] 
     if (!folded) {
       kept.push(sig);
       keptTokens.push(tokens);
+    }
+  }
+
+  // Contested: known opposite preferences present at once never render
+  // silently side by side in the prompt snippet (see vibeSignalsPromptSnippet).
+  const byKindKey = new Map<string, VibeSignal>();
+  for (const sig of kept) byKindKey.set(sig.kind + '|' + sig.key, sig);
+  for (const [kindA, keyA, kindB, keyB] of CONFLICT_PAIRS) {
+    const a = byKindKey.get(kindA + '|' + keyA);
+    const b = byKindKey.get(kindB + '|' + keyB);
+    if (a && b) { a.contested = true; b.contested = true; }
+  }
+  // Single-source calibration: corroboration is the only way past the cap.
+  for (const sig of kept) {
+    if ((sig.occurrences || 0) <= 1) {
+      sig.confidence = round3(Math.min(sig.confidence, VIBE_SINGLE_SOURCE_MAX_CONFIDENCE));
     }
   }
 
@@ -554,8 +714,10 @@ export function extractVibeSignals(
     const sourceId = sourceIdOf(source, index);
     const texts = typeof source === 'string' ? [source] : sourceTexts(source);
     const sourceObj: VibeSourceMemory = typeof source === 'string' ? {} : source;
+    const sourceTs = typeof source === 'string' ? undefined : sourceTimestamp(source);
     for (const text of texts) {
       for (const line of safeLines(text)) {
+        const temporary = isTemporaryContext(line, sourceObj);
         const matchedKeys = new Set<string>();
         for (const rule of RULES) {
           if (rule.exclude && rule.exclude.test(line)) continue;
@@ -576,9 +738,11 @@ export function extractVibeSignals(
             key: rule.key,
             statement: rule.statement,
             confidence,
-            evidence: [{ sourceId, excerpt, confidence }],
+            evidence: [{ sourceId, excerpt, confidence, ...(temporary ? { ephemeral: true } : {}) }],
             sourceIds: [sourceId],
             occurrences: 1,
+            ...(temporary ? { ephemeral: true } : {}),
+            ...(sourceTs ? { latestSeenAt: sourceTs } : {}),
           });
         }
         // Novel tone phrasing, only when no specific tone rule claimed the line.
@@ -594,9 +758,11 @@ export function extractVibeSignals(
                 key: generic.key,
                 statement: generic.statement,
                 confidence,
-                evidence: [{ sourceId, excerpt, confidence }],
+                evidence: [{ sourceId, excerpt, confidence, ...(temporary ? { ephemeral: true } : {}) }],
                 sourceIds: [sourceId],
                 occurrences: 1,
+                ...(temporary ? { ephemeral: true } : {}),
+                ...(sourceTs ? { latestSeenAt: sourceTs } : {}),
               });
             }
           }
@@ -611,6 +777,12 @@ export function extractVibeSignals(
     if (sig.occurrences > 1) {
       sig.confidence = round3(Math.min(MAX_CONFIDENCE, sig.confidence + CORROBORATION_BOOST * (sig.occurrences - 1)));
     }
+  }
+  // Staleness: decay by the newest backing timestamp, after corroboration,
+  // so stale corroboration cannot resurrect an old preference over the bar.
+  const now = opts.now ?? Date.now();
+  for (const sig of deduped) {
+    sig.confidence = round3(sig.confidence * vibeStalenessFactor(sig.latestSeenAt, now));
   }
   return deduped
     .filter((s) => s.confidence >= minConfidence)
@@ -636,7 +808,9 @@ export function vibeSignalsPromptSnippet(
   if (maxSignals === 0 || maxChars === 0) return '';
 
   const eligible = dedupeVibeSignals(signals || [])
-    .filter((s) => s.confidence >= minConfidence)
+    // Ephemeral (temporary-context) and contested (opposite pairs present)
+    // signals never permanent-ise into the prompt, at any threshold.
+    .filter((s) => s.confidence >= minConfidence && s.ephemeral !== true && s.contested !== true)
     .sort(
       (a, b) =>
         KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) ||

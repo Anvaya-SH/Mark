@@ -55,12 +55,14 @@ export function getFocusableElements(container: ParentNode | null): HTMLElement[
   });
 }
 
-/** Tab trap: wraps at both ends; focus outside the panel enters at an end. -1 when nothing is focusable. */
+/** Tab trap: wraps at both ends; focus outside the panel enters at an end. -1 when nothing is focusable.
+ *  Out-of-range indices (e.g. a dynamically removed/replaced result) cycle modulo count. */
 export function trapTabIndex(count: number, currentIndex: number, shiftKey: boolean): number {
   if (count <= 0) return -1;
   if (currentIndex < 0) return shiftKey ? count - 1 : 0;
-  if (shiftKey) return currentIndex === 0 ? count - 1 : currentIndex - 1;
-  return currentIndex === count - 1 ? 0 : currentIndex + 1;
+  const idx = ((currentIndex % count) + count) % count;
+  if (shiftKey) return idx === 0 ? count - 1 : idx - 1;
+  return idx === count - 1 ? 0 : idx + 1;
 }
 
 /** Arrow-key movement between result buttons: clamped, no wrap (matches Search's input arrows). */
@@ -68,6 +70,18 @@ export function clampFocusIndex(count: number, currentIndex: number, delta: numb
   if (count <= 0) return -1;
   if (currentIndex < 0) return delta >= 0 ? 0 : count - 1;
   return Math.min(count - 1, Math.max(0, currentIndex + delta));
+}
+
+/** Home/End/arrow target within the result buttons only (search input excluded):
+ *  Home -> first result, End -> last result, arrows clamped with no wrap.
+ *  -1 when there are no results or the key is not a navigation key. */
+export function nextSearchIndex(count: number, currentIndex: number, key: string): number {
+  if (count <= 0) return -1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  if (key === 'ArrowDown') return clampFocusIndex(count, currentIndex, 1);
+  if (key === 'ArrowUp') return clampFocusIndex(count, currentIndex, -1);
+  return -1;
 }
 
 export function isDialogEscapeKey(key: string): boolean {
@@ -119,6 +133,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   // Close + restore focus first, so the trap's focusin guard cannot pull focus
   // back into the exiting panel.
   const handleClose = useCallback(() => {
+    if (closingRef.current) return;
     closingRef.current = true;
     restoreFocus();
     onCloseRef.current();
@@ -182,12 +197,11 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         focusables[clampFocusIndex(focusables.length, idx, e.key === 'ArrowDown' ? 1 : -1)]?.focus({ preventScroll: true });
-      } else if (e.key === 'Home') {
+      } else if (e.key === 'Home' || e.key === 'End') {
         e.preventDefault();
-        focusables[0]?.focus({ preventScroll: true });
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        focusables[focusables.length - 1]?.focus({ preventScroll: true });
+        const results = focusables.filter((el) => el.tagName === 'BUTTON');
+        const target = nextSearchIndex(results.length, results.indexOf(active), e.key);
+        if (target >= 0) results[target]?.focus({ preventScroll: true });
       }
     };
     const onFocusIn = (e: FocusEvent) => {
@@ -311,7 +325,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       }}
     >
       <DialogContent
-        className="w-[min(620px,calc(100vw-2rem))] !max-w-[620px] !p-3 overflow-visible"
+        className="w-[min(620px,calc(100vw-2rem))] !max-w-[620px] !p-3 overflow-visible overscroll-contain"
         data-testid="search-modal"
         aria-labelledby="search-modal-title"
         aria-describedby="search-modal-description"
@@ -328,7 +342,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
           placeholder="Search messages, projects, and links…"
           layers={layers}
           layersAfter={600}
-          className="w-full [&_button]:min-h-[44px] [&_button]:touch-manipulation max-sm:[&_input]:text-[16px]"
+          className="w-full [&_button]:min-h-[44px] [&_button]:touch-manipulation [&_button]:duration-[120ms] [&_button]:focus-visible:outline-2 [&_button]:focus-visible:outline-offset-2 [&>div]:overscroll-contain max-sm:[&_input]:text-[16px]"
           empty="No matches found. Try another keyword."
           onAction={(item, layer) => {
             const entry = metaRef.current.get(`${layer.value}:${item.value}`);

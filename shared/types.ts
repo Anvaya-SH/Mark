@@ -600,10 +600,13 @@ export interface WalletCardData {
 export interface BillingSummary {
   // 'free'/'pro4' are the Mark plan ids server/usageMeter.ts meters against
   // (multipliers 1x/2x/10x/20x on the 1000-credit base); 'pro' is the legacy
-  // UI tier name kept for stored rows.
-  plan: 'free' | 'pro' | 'pro2' | 'pro3' | 'pro4';
+  // UI tier name kept for stored rows. Stored rows are string passthrough
+  // (PATCH /api/billing spreads the patch with no runtime parse), so the
+  // unions stay open to any future plan/multiplier string; the listed
+  // literals remain for autocomplete.
+  plan: 'free' | 'pro' | 'pro2' | 'pro3' | 'pro4' | (string & {});
   planLabel: string;
-  multiplier: '1x' | '2x' | '10x' | '20x';
+  multiplier: '1x' | '2x' | '10x' | '20x' | (string & {});
   usagePercent: number;
   usedCredits: number;
   totalCredits: number;
@@ -1176,6 +1179,8 @@ export interface ConversationSummaryItem {
   id: string;
   title: string;
   projectId?: string | null;
+  /** True when the user archived this chat (lifecycle store, not a db column). */
+  archived?: boolean;
   precis: string;
   bullets?: string[];
   topics?: string[];

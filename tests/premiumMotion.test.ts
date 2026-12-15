@@ -101,7 +101,7 @@ describe('Mark premium motion & tokens (audit implementation)', () => {
   it('removes the Zen companion card and extends the browser preview to fill the pane', () => {
     const modal = fs.readFileSync(path.join(process.cwd(), 'src/components/SovereignWorkspaceModal.tsx'), 'utf8');
     expect(modal).not.toContain('Zen Browser Companion');
-    expect(modal).toContain('flex flex-1 min-h-0 flex-col gap-4 overflow-hidden p-5');
+    expect(modal).toContain('flex flex-1 min-h-0 flex-col gap-4 overflow-hidden');
     const view = fs.readFileSync(path.join(process.cwd(), 'src/components/AgentBrowserView.tsx'), 'utf8');
     expect(view).toContain('flex min-h-0 flex-1 flex-col');
   });

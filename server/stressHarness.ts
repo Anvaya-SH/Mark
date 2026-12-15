@@ -11,7 +11,9 @@ import type { ChatMessage, MemoryItem, ScheduledTaskItem } from '../shared/types
 import {
   createConversation,
   db,
+  getMessages,
   getSessionPrecis,
+  listConversations,
   refreshConversationPrecisSync,
   saveMemory,
   saveMessage,
@@ -22,6 +24,10 @@ import { createInMemoryProactivityInboxStore, MAX_PENDING_INBOX, type Proactivit
 import type { DreamEvidenceInput } from './dream.ts';
 
 export const STRESS_PREFIX = 'stress-a23-';
+/** Fixed base time used when a seed is given without nowMs, so the same
+ * seed always yields the same corpus including timestamps. Seedless
+ * callers keep the historical Date.now() base. */
+export const STRESS_DEFAULT_NOW_MS = 1_700_000_000_000;
 export const STRESS_BASE_KINDS = [
   'long-multiturn',
   'code',
@@ -51,6 +57,8 @@ export interface StressTimings {
   precisRefreshMs: number;
   memoriesMs: number;
   tasksMs: number;
+  conversationsListMs: number;
+  messagesListMs: number;
 }
 
 export interface StressSeed {
@@ -148,7 +156,7 @@ export function buildStressCorpus(opts: { prefix?: string; nowMs?: number; seed?
   tasks: ScheduledTaskItem[];
 } {
   const prefix = opts.prefix ?? STRESS_PREFIX;
-  const nowMs = opts.nowMs ?? Date.now();
+  const nowMs = opts.nowMs ?? (opts.seed !== undefined ? STRESS_DEFAULT_NOW_MS : Date.now());
   const base = nowMs - 2 * 86_400_000;
   const rand = mulberry32(opts.seed ?? 0xa23);
   const mkId = (kind: string, seq: number) => `${prefix}msg-${kind}-${String(seq).padStart(4, '0')}`;
@@ -415,6 +423,11 @@ export function seedStressData(opts: { prefix?: string; nowMs?: number; seed?: n
   const taskTimed = measureSync(() => {
     for (const t of corpus.tasks) saveScheduledTask(t);
   });
+  // Listing timings measured AFTER seeding, over the real db paths.
+  const conversationsListTimed = measureSync(() => listConversations(true));
+  const messagesListTimed = measureSync(() => {
+    for (const conv of corpus.conversations) getMessages(conv.id);
+  });
 
   const totalChars = messages.reduce((sum, m) => sum + m.content.length, 0);
   const totalBytes = messages.reduce((sum, m) => sum + Buffer.byteLength(m.content, 'utf8'), 0);
@@ -432,6 +445,8 @@ export function seedStressData(opts: { prefix?: string; nowMs?: number; seed?: n
       precisRefreshMs: precisTimed.ms,
       memoriesMs: memTimed.ms,
       tasksMs: taskTimed.ms,
+      conversationsListMs: conversationsListTimed.ms,
+      messagesListMs: messagesListTimed.ms,
     },
   };
 }
@@ -454,13 +469,23 @@ export function findLeakage(seed: StressSeed, getMessagesFn: (id: string) => Cha
   for (const conv of seed.conversations) for (const m of conv.messages) owner.set(m.id, conv.id);
   const leaks: string[] = [];
   let checked = 0;
+  const seen = new Set<string>();
   for (const conv of seed.conversations) {
     for (const m of getMessagesFn(conv.id)) {
       checked += 1;
       const expectedOwner = owner.get(m.id);
+      if (seen.has(m.id)) {
+        leaks.push(`duplicate ${m.id} listed again in ${conv.id}`);
+      }
+      seen.add(m.id);
       if (!expectedOwner || expectedOwner !== conv.id || m.conversationId !== conv.id) {
         leaks.push(`${m.id} in ${conv.id} (owner=${expectedOwner ?? 'unknown'}, stored=${m.conversationId})`);
       }
+    }
+  }
+  for (const conv of seed.conversations) {
+    for (const m of conv.messages) {
+      if (!seen.has(m.id)) leaks.push(`missing ${m.id} from ${conv.id}`);
     }
   }
   return { leaks, checked };

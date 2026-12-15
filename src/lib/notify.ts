@@ -16,6 +16,13 @@ export type NotifyKind =
 export interface NotifyPrefs {
   sound: boolean;
   browser: boolean;
+  /**
+   * Server-side system path (the default): the Mark server plays the
+   * bundled sound file and posts an OS notification itself, so the
+   * frontend chime/browser Notification stay quiet to avoid doubles.
+   * Turn off to fall back to in-tab sound + browser Notification only.
+   */
+  system: boolean;
 }
 
 export const NOTIFY_PREFS_KEY = 'mark-notify-prefs-v1';
@@ -25,7 +32,7 @@ export interface NotifyStorage {
   setItem(key: string, value: string): void;
 }
 
-const DEFAULT_PREFS: NotifyPrefs = { sound: true, browser: false };
+const DEFAULT_PREFS: NotifyPrefs = { sound: true, browser: false, system: true };
 
 export const NOTIFY_DEDUPE_MS = 3000;
 
@@ -88,6 +95,7 @@ export function loadNotifyPrefs(storage?: NotifyStorage | null): NotifyPrefs {
     return {
       sound: typeof p.sound === 'boolean' ? p.sound : DEFAULT_PREFS.sound,
       browser: typeof p.browser === 'boolean' ? p.browser : DEFAULT_PREFS.browser,
+      system: typeof p.system === 'boolean' ? p.system : DEFAULT_PREFS.system,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -103,6 +111,7 @@ export function saveNotifyPrefs(
     const merged: NotifyPrefs = {
       sound: typeof partial?.sound === 'boolean' ? partial.sound : current.sound,
       browser: typeof partial?.browser === 'boolean' ? partial.browser : current.browser,
+      system: typeof partial?.system === 'boolean' ? partial.system : current.system,
     };
     try {
       resolveStorage(storage)?.setItem(NOTIFY_PREFS_KEY, JSON.stringify(merged));
@@ -293,6 +302,7 @@ function resolvePrefs(deps: NotifyCompletionDeps): NotifyPrefs {
   return {
     sound: typeof deps.prefs?.sound === 'boolean' ? deps.prefs.sound : base.sound,
     browser: typeof deps.prefs?.browser === 'boolean' ? deps.prefs.browser : base.browser,
+    system: typeof deps.prefs?.system === 'boolean' ? deps.prefs.system : base.system,
   };
 }
 
@@ -318,9 +328,14 @@ export function notifyCompletion(
 
     const prefs = resolvePrefs(deps);
 
+    // With the system path on (default) the server already played the
+    // bundled sound and posted the OS notification for this event; the
+    // in-tab chime/browser Notification would only double it.
+    const serverHandled = prefs.system;
+
     let soundPlayed = false;
     try {
-      soundPlayed = playChime(input.kind, {
+      soundPlayed = !serverHandled && playChime(input.kind, {
         prefs,
         audioContextFactory: deps.audioContextFactory,
       });
@@ -329,7 +344,7 @@ export function notifyCompletion(
     }
 
     let browserShown = false;
-    if (prefs.browser) {
+    if (!serverHandled && prefs.browser) {
       try {
         const Ctor = resolveNotificationCtor(deps.NotificationCtor);
         if (Ctor && Ctor.permission === 'granted') {

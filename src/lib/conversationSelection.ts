@@ -31,7 +31,7 @@ function latestMainConversationId(conversations: ConversationSummaryItem[]): str
   let bestId: string | null = null;
   let bestTime = -Infinity;
   for (const conversation of conversations) {
-    if (!conversation || conversation.projectId) continue;
+    if (!conversation || conversation.projectId || conversation.archived) continue;
     const id = cleanId(conversation.id);
     if (!id) continue;
     const parsed = Date.parse(String(conversation.updatedAt ?? ''));
@@ -80,7 +80,7 @@ export function resolveConversationSelection(
     return { mainId: savedMainId ?? DEFAULT_CONVERSATION_ID, last: savedLast };
   }
   const fallbackMainId = latestMainConversationId(conversations) ?? DEFAULT_CONVERSATION_ID;
-  const mainId = savedMainId && conversations.some((c) => cleanId(c?.id) === savedMainId && !c?.projectId)
+  const mainId = savedMainId && conversations.some((c) => cleanId(c?.id) === savedMainId && !c?.projectId && !c?.archived)
     ? savedMainId
     : fallbackMainId;
   if (projects == null) return { mainId, last: savedLast };

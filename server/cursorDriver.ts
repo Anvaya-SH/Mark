@@ -261,7 +261,10 @@ function parseWindow(raw: any): CuaWindowInfo | null {
   // window) is bogus daemon data, never a positively identified window.
   // OS-level input callers must fail closed on null here.
   if (
-    pid === undefined || windowId === undefined || pid <= 0 || windowId <= 0 ||
+    pid === undefined || windowId === undefined ||
+    !Number.isInteger(pid) || !Number.isInteger(windowId) ||
+    pid > Number.MAX_SAFE_INTEGER || windowId > Number.MAX_SAFE_INTEGER ||
+    pid <= 0 || windowId <= 0 ||
     x === undefined || y === undefined || width === undefined || height === undefined || width <= 0 || height <= 0
   ) {
     return null;
@@ -277,12 +280,29 @@ export async function findBrowserWindow(force = false): Promise<CuaWindowInfo | 
     const res = await cuaCall('list_windows', { app: 'chrom' }, 12000);
     const wins: any[] = Array.isArray(res?.windows) ? res.windows : [];
     const parsed = wins.map(parseWindow).filter(Boolean) as CuaWindowInfo[];
+    // A pid/window-id pair listed twice with conflicting identity is
+    // ambiguous (stale or spoofed daemon data): drop that pair entirely
+    // rather than trusting whichever listing sorts first. Identical
+    // duplicate listings dedupe to the single window they describe.
+    const byId = new Map<string, CuaWindowInfo[]>();
+    for (const w of parsed) {
+      const key = w.pid + ':' + w.windowId;
+      byId.set(key, [...(byId.get(key) || []), w]);
+    }
+    const candidates: CuaWindowInfo[] = [];
+    for (const group of byId.values()) {
+      const first = group[0];
+      const unambiguous = group.every(
+        (w) => w.title === first.title && w.x === first.x && w.y === first.y && w.width === first.width && w.height === first.height,
+      );
+      if (unambiguous) candidates.push(first);
+    }
     // No parsed[0] guess: with no title signal at all, returning the first
     // listed window could target a terminal/chat window for OS input.
     // Fail closed (null) so callers fall back to page-scoped CDP input.
     const win =
-      parsed.find((w) => /chrom/i.test(w.title)) ||
-      parsed.find((w) => /example|google|about/i.test(w.title)) ||
+      candidates.find((w) => /chrom/i.test(w.title)) ||
+      candidates.find((w) => /example|google|about/i.test(w.title)) ||
       null;
     windowCache = { at: Date.now(), win };
     return win;
@@ -304,7 +324,9 @@ export async function getContentOrigin(cdpUrl: string): Promise<{ offsetX: numbe
     if (!page?.webSocketDebuggerUrl) return null;
     return await new Promise<{ offsetX: number; offsetY: number; screenX: number; screenY: number } | null>((resolve) => {
       const ws = new WebSocket(page.webSocketDebuggerUrl!);
+      let timer: ReturnType<typeof setTimeout>;
       const done = (v: { offsetX: number; offsetY: number; screenX: number; screenY: number } | null) => {
+        clearTimeout(timer);
         try {
           ws.close();
         } catch {
@@ -312,7 +334,7 @@ export async function getContentOrigin(cdpUrl: string): Promise<{ offsetX: numbe
         }
         resolve(v);
       };
-      const timer = setTimeout(() => done(null), 4000);
+      timer = setTimeout(() => done(null), 4000);
       ws.onopen = () => {
         ws.send(
           JSON.stringify({
@@ -504,14 +526,26 @@ async function osScreenPoint(cdpUrl: string, vx: number, vy: number): Promise<{ 
  * Grim-diff probes: actual = 2*input + (41,25) at the cursor tip.
  * Override with MARK_CURSOR_CALIBRATION={"sx":2,"ox":41,"sy":2,"oy":25}.
  */
-const CAL = (() => {
+/**
+ * Sanitise MARK_CURSOR_CALIBRATION field-by-field: a zero/negative scale
+ * divides to Infinity or inverts OS coordinates (blind clicks at the wrong
+ * place), and non-numeric offsets yield NaN device coords. Invalid fields
+ * fall back to the measured defaults; valid fields still apply.
+ */
+export function parseCursorCalibration(raw: string | undefined): { sx: number; ox: number; sy: number; oy: number } {
   const dflt = { sx: 2, ox: 41, sy: 2, oy: 25 };
+  if (!raw) return dflt;
   try {
-    const raw = process.env.MARK_CURSOR_CALIBRATION;
-    if (raw) return { ...dflt, ...JSON.parse(raw) };
-  } catch { /* keep defaults */ }
-  return dflt;
-})();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return dflt;
+    const rec = parsed as Record<string, unknown>;
+    const offset = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+    const scale = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
+    return { sx: scale(rec.sx, dflt.sx), ox: offset(rec.ox, dflt.ox), sy: scale(rec.sy, dflt.sy), oy: offset(rec.oy, dflt.oy) };
+  } catch { /* keep defaults */ return dflt; }
+}
+
+const CAL = parseCursorCalibration(process.env.MARK_CURSOR_CALIBRATION);
 
 function toDeviceCoords(sx: number, sy: number): { x: number; y: number } {
   return {
@@ -522,6 +556,7 @@ function toDeviceCoords(sx: number, sy: number): { x: number; y: number } {
 
 async function osMoveAbsolute(sx: number, sy: number): Promise<boolean> {
   const d = toDeviceCoords(sx, sy);
+  if (!Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(sx) || !Number.isFinite(sy)) return false;
   try {
     await execCmd('ydotool', ['mousemove', '-a', '-x', String(d.x), '-y', String(d.y)], 6000);
     return true;
@@ -548,6 +583,11 @@ export async function osClickViewport(cdpUrl: string, vx: number, vy: number, co
 /** Type text via wtype (Wayland virtual keyboard protocol). */
 export async function osTypeText(text: string): Promise<boolean> {
   if (!(await osDriverReady())) return false;
+  // wtype types into the focused window: never use it without a positively
+  // identified Mark browser window (fresh lookup, no stale cache). Callers
+  // fall back to page-scoped CDP key events on false.
+  const win = await findBrowserWindow(true).catch(() => null);
+  if (!win) return false;
   try {
     await execCmd('wtype', ['-d', '45', '--', text], 30000);
     return true;
@@ -650,7 +690,9 @@ export async function cuaTypeText(cdpUrl: string, text: string): Promise<boolean
   // callers fall back to page-scoped CDP key events.
   if (process.env.MARK_CUA_TYPE !== '1') return false;
   if (!(await cuaDaemonReady())) return false;
-  const win = await findBrowserWindow().catch(() => null);
+  // Fresh identification before typing: a cached window-id from up to 10s
+  // ago could have been closed and reused by another app meanwhile.
+  const win = await findBrowserWindow(true).catch(() => null);
   if (!win) return false;
   try {
     await cuaCall('type_text', { pid: win.pid, window_id: win.windowId, text }, 30000);
@@ -663,7 +705,8 @@ export async function cuaTypeText(cdpUrl: string, text: string): Promise<boolean
 /** Press one key (CUA key names: enter, tab, escape, space, backspace...) via XSendEvent. */
 export async function cuaPressKey(cdpUrl: string, key: string, modifiers: string[] = []): Promise<boolean> {
   if (!(await cuaDaemonReady())) return false;
-  const win = await findBrowserWindow();
+  // Fresh identification before key delivery (see cuaTypeText).
+  const win = await findBrowserWindow(true);
   if (!win) return false;
   try {
     await cuaCall('press_key', { pid: win.pid, window_id: win.windowId, key, modifiers }, 12000);

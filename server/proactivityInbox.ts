@@ -155,6 +155,8 @@ function sanitizeItems(raw: unknown): InboxItem[] {
       ? ((raw as { items: unknown[] }).items)
       : [];
   const out: InboxItem[] = [];
+  const seenIds = new Set<string>();
+  const keptPendingByKey = new Map<string, InboxItem>();
   for (const entry of list) {
     if (!entry || typeof entry !== 'object') continue;
     const rawItem = entry as Record<string, unknown>;
@@ -193,7 +195,34 @@ function sanitizeItems(raw: unknown): InboxItem[] {
     if (actedAt !== undefined) item.actedAt = actedAt;
     const dismissedAt = cleanOptionalString(rawItem.dismissedAt);
     if (dismissedAt !== undefined) item.dismissedAt = dismissedAt;
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    if (item.state === 'pending') {
+      const titleKey = normalizeInboxTitle(item.title);
+      const keys = [item.dedupeKey];
+      if (titleKey) keys.push(item.kind + ':' + titleKey);
+      const kept = keys.map((k) => keptPendingByKey.get(k)).find((k) => k !== undefined);
+      if (kept) {
+        kept.salience = Math.max(kept.salience, item.salience);
+        kept.urgency = Math.max(kept.urgency, item.urgency);
+        kept.confidence = Math.max(kept.confidence, item.confidence);
+        kept.priority = computePriority({ salience: kept.salience, urgency: kept.urgency, confidence: kept.confidence });
+        for (const k of keys) keptPendingByKey.set(k, kept);
+        continue;
+      }
+      for (const k of keys) keptPendingByKey.set(k, item);
+    }
     out.push(item);
+  }
+  const pending = out.filter((i) => i.state === 'pending');
+  if (pending.length > MAX_PENDING_INBOX) {
+    const keepIds = new Set(
+      [...pending]
+        .sort((a, b) => b.priority - a.priority || timeOf(b.createdAt) - timeOf(a.createdAt))
+        .slice(0, MAX_PENDING_INBOX)
+        .map((i) => i.id),
+    );
+    return out.filter((i) => i.state !== 'pending' || keepIds.has(i.id));
   }
   return out;
 }
@@ -226,10 +255,15 @@ function createStore(
 
       const items = loadItems();
       const pending = items.filter((item) => item.state === 'pending');
+      // Explicit dedupeKey is producer identity (same event across kinds);
+      // title matching is scoped to the same kind so a dream item cannot
+      // swallow an unrelated sensor/system item with the same headline.
       const duplicate = pending.find(
         (item) =>
           item.dedupeKey === dedupeKey ||
-          (normalizedTitle !== '' && normalizeInboxTitle(item.title) === normalizedTitle),
+          (item.kind === input.kind &&
+            normalizedTitle !== '' &&
+            normalizeInboxTitle(item.title) === normalizedTitle),
       );
       if (duplicate) {
         // Same event re-reported: keep first wording, but never lose a

@@ -8,6 +8,7 @@ vi.mock('../server/computerUse.ts', () => ({ loadPlaywright: loadPlaywrightMock 
 
 import {
   closeMarkBrowser,
+  findBundledFirefoxExecutable,
   getLastZenSyncedCookieCount,
   getMarkContext,
   getMarkPage,
@@ -381,5 +382,49 @@ describe('Mark browser (browser-gecko)', () => {
     expect(src).toContain('headless: true');
     expect(src).not.toContain('headless: false');
     expect(src).toContain('No CAPTCHA/anti-bot bypass');
+  });
+
+  function seedCachedFirefox(browsersDir: string, revision: number, bin = 'firefox'): string {
+    const exe = path.join(browsersDir, `firefox-${revision}`, 'firefox', bin);
+    fs.mkdirSync(path.dirname(exe), { recursive: true });
+    fs.writeFileSync(exe, 'fake binary');
+    return exe;
+  }
+
+  it('findBundledFirefoxExecutable picks the newest complete cached build', () => {
+    const browsersDir = path.join(tmpRoot, 'ms-playwright');
+    seedCachedFirefox(browsersDir, 1572);
+    const newest = seedCachedFirefox(browsersDir, 1586, 'firefox-bin');
+    fs.mkdirSync(path.join(browsersDir, 'firefox-9999', 'firefox'), { recursive: true });
+    seedCachedFirefox(path.join(browsersDir, 'chromium-1234'), 1234);
+    expect(findBundledFirefoxExecutable(browsersDir)).toBe(newest);
+    expect(findBundledFirefoxExecutable(path.join(tmpRoot, 'missing'))).toBeNull();
+    expect(findBundledFirefoxExecutable(tmpRoot)).toBeNull();
+  });
+
+  it('retries once with the cached Firefox build when the expected revision is missing', async () => {
+    const browsersDir = path.join(tmpRoot, 'ms-playwright');
+    const cached = seedCachedFirefox(browsersDir, 1586);
+    process.env.PLAYWRIGHT_BROWSERS_PATH = browsersDir;
+    try {
+      const fx = makeFirefox();
+      fx.launchPersistentContext
+        .mockRejectedValueOnce(new Error("browserType.launchPersistentContext: Executable doesn't exist at /x/firefox-1572/firefox/firefox"))
+        .mockImplementation(async (dir: string, opts: any) => {
+          launchCalls.push({ dir, opts });
+          const ctx = new FakeContext();
+          contexts.push(ctx);
+          return ctx;
+        });
+      installFirefox(fx);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const ctx = await getMarkContext();
+      expect(ctx).toBeTruthy();
+      expect(launchCalls).toHaveLength(1);
+      expect(launchCalls[0].opts).toMatchObject({ headless: true, executablePath: cached });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('falling back to cached'));
+    } finally {
+      delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    }
   });
 });

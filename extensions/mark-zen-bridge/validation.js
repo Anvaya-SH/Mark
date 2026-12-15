@@ -36,13 +36,16 @@
     'scroll',
     'blind_fill',
   ];
-  var ALLOWED_ACTION_SET = {};
+  // Null-prototype set: a plain {} inherits `constructor`/`__proto__` from
+  // Object.prototype, which would let those names pass the allowlist check.
+  var ALLOWED_ACTION_SET = Object.create(null);
   ALLOWED_ACTIONS.forEach(function (a) { ALLOWED_ACTION_SET[a] = true; });
 
   var REQ_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   var TAB_ID_RE = /^[0-9]{1,12}$/;
   var HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
   var CONTROL_RE = /[\u0000-\u001f\u007f]/;
+  var CONTROL_RE_ALL = new RegExp(CONTROL_RE.source, 'g');
 
   function isPlainObject(value) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -70,21 +73,32 @@
     return out.length <= MAX_URL_LENGTH ? out : null;
   }
 
-  // Tab URLs reported back to local Mark: strip userinfo on http(s), cap
-  // length, but keep non-http schemes (about:, file:) as opaque capped text
-  // so list_tabs does not lose rows the server/UI already expects.
+  // Tab URLs reported back to local Mark: strip userinfo for any scheme
+  // with an authority (http/https/ftp/ws/wss/custom...), cap length, but
+  // keep non-hierarchical schemes (about:, data:) as opaque capped text so
+  // list_tabs does not lose rows the server/UI already expects.
   function sanitizeTabUrl(raw) {
     if (typeof raw !== 'string') return '';
-    var trimmed = raw.replace(CONTROL_RE, '').trim().slice(0, MAX_URL_LENGTH);
+    var trimmed = raw.replace(CONTROL_RE_ALL, '').trim().slice(0, MAX_URL_LENGTH);
     if (!trimmed) return '';
+    // view-source: wraps the real URL in its path; clearing userinfo on the
+    // outer URL never reaches the inner one, so sanitize the inner URL.
+    if (/^view-source:/i.test(trimmed)) {
+      var inner = sanitizeTabUrl(trimmed.slice('view-source:'.length));
+      return inner ? ('view-source:' + inner).slice(0, MAX_URL_LENGTH) : trimmed;
+    }
     try {
       var parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.username || parsed.password) {
         parsed.username = '';
         parsed.password = '';
         return parsed.toString().slice(0, MAX_URL_LENGTH);
       }
-    } catch { /* keep capped opaque value below */ }
+    } catch {
+      // Unparseable URLs (e.g. file://user:pass@host) still have an
+      // authority segment: drop its userinfo instead of passing it raw.
+      return trimmed.replace(/(\/\/)[^\s\/@:]+(?::[^\s\/@]*)?@/, '$1').slice(0, MAX_URL_LENGTH);
+    }
     return trimmed;
   }
 
@@ -92,7 +106,7 @@
     if (!isPlainObject(tab)) return { id: '', title: '', url: '', active: false };
     return {
       id: String(tab.id == null ? '' : tab.id).slice(0, 32),
-      title: String(tab.title || '').replace(CONTROL_RE, '').slice(0, MAX_TITLE_LENGTH),
+      title: String(tab.title || '').replace(CONTROL_RE_ALL, '').slice(0, MAX_TITLE_LENGTH),
       url: sanitizeTabUrl(tab.url),
       active: Boolean(tab.active),
     };
@@ -151,9 +165,22 @@
   function scrubSecretsFromText(text, secrets) {
     var out = String(text == null ? '' : text).slice(0, MAX_ERROR_LENGTH);
     (secrets || []).forEach(function (secret) {
-      if (typeof secret === 'string' && secret.length >= 4) out = out.split(secret).join('[redacted]');
+      if (typeof secret !== 'string' || secret.length < 4) return;
+      // Literal secret plus its URL-encoded spellings: an error or URL that
+      // carries the percent-encoded form must not leak it either.
+      var variants = [secret];
+      try {
+        var encoded = encodeURIComponent(secret);
+        variants.push(encoded);
+        variants.push(encoded.replace(/%[0-9A-F]{2}/g, function (m) { return m.toLowerCase(); }));
+      } catch { /* lone surrogates: the literal pass still applies */ }
+      if (secret.indexOf(' ') !== -1) variants.push(secret.replace(/ /g, '+'));
+      variants.forEach(function (variant) {
+        if (variant) out = out.split(variant).join('[redacted]');
+      });
     });
-    out = out.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?@/gi, '$1[redacted]@');
+    // Scheme-relative userinfo (//user:pass@host) is redacted too.
+    out = out.replace(/((?:[a-z][a-z0-9+.-]*:)?\/\/)[^\s/@:]+(?::[^\s/@]*)?@/gi, '$1[redacted]@');
     return out.slice(0, MAX_ERROR_LENGTH);
   }
 

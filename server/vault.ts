@@ -89,6 +89,11 @@ export function requestApprovalGate(params: {
   // Approval records are shown to the user and echoed back through agent
   // tool results, so registered secrets must never survive into them.
   const isSecretFillKind = params.kind === 'secret_fill_approval' || params.kind === 'payment_challenge';
+  // A 0/negative/NaN ttl would reach the db layer as falsy and mean "never
+  // expires" for a secret-fill approval; sanitize to the safe default.
+  const rawTtl = params.ttlSeconds;
+  const safeTtl =
+    rawTtl !== undefined && Number.isFinite(rawTtl) && rawTtl > 0 ? Math.max(1, Math.trunc(rawTtl)) : undefined;
   return createApprovalRequest({
     ...params,
     title: scrubSensitiveText(params.title),
@@ -98,7 +103,7 @@ export function requestApprovalGate(params: {
     // Secret-fill approvals expire: a stale pending prompt left open
     // indefinitely is a standing invitation to approve a fill long after
     // the original context is gone.
-    ttlSeconds: params.ttlSeconds ?? (isSecretFillKind ? 300 : undefined),
+    ttlSeconds: safeTtl ?? (isSecretFillKind ? 300 : undefined),
     displayHint,
   });
 }
@@ -127,7 +132,7 @@ export function detokenizeVaultSecretForHandoff(params: {
     return {
       ok: false,
       needsApproval: false,
-      error: `Vault secret "${row.label}" is bound to "${row.domain}" and cannot be filled on "${targetHost || 'unknown origin'}"`,
+      error: `Vault secret "${scrubSensitiveText(row.label)}" is bound to "${scrubSensitiveText(String(row.domain))}" and cannot be filled on "${targetHost || 'unknown origin'}"`,
     };
   }
 
@@ -137,22 +142,30 @@ export function detokenizeVaultSecretForHandoff(params: {
     // An approval only ever authorizes the exact secret it was minted for,
     // under a secret-fill kind, on the origin it was minted for. A generic
     // or cross-secret approval must not become a standing fill permit.
-    if (
-      apr &&
-      apr.status === 'approved' &&
+    const binds =
+      !!apr &&
       apr.secretId === row.id &&
       (apr.kind === 'secret_fill_approval' || apr.kind === 'payment_challenge') &&
-      (!apr.domain || !targetHost || isDomainInScope(apr.domain, params.targetUrl))
-    ) {
+      // A domain-bound approval presented without a target host proves
+      // nothing about the origin: fail closed instead of skipping the check.
+      (!apr.domain || (!!targetHost && isDomainInScope(apr.domain, params.targetUrl)));
+    // The db layer only expires *pending* rows on read; an approval that was
+    // granted and then left to expire would otherwise authorize forever.
+    // Boundary matches the db: at expiresAt exactly, the approval is dead.
+    const live = !!apr && (!apr.expiresAt || apr.expiresAt > Date.now());
+    if (apr && binds && live && apr.status === 'approved') {
       authorized = true;
-    } else if (apr && apr.status === 'pending') {
+    } else if (apr && binds && apr.status === 'pending') {
+      // Only a pending approval bound to this secret (and origin, when
+      // bound) is echoed back; a mismatched pending approval falls through
+      // to mint/find one for this secret instead of leaking the other's.
       return {
         ok: false,
         needsApproval: true,
         error: `Approval "${apr.id}" is still pending explicit user confirmation.`,
         approval: apr,
       };
-    } else if (apr && (apr.status === 'denied' || apr.status === 'expired')) {
+    } else if (apr && apr.secretId === row.id && (apr.status === 'denied' || apr.status === 'expired')) {
       return {
         ok: false,
         needsApproval: true,
@@ -174,9 +187,10 @@ export function detokenizeVaultSecretForHandoff(params: {
     // Reuse existing pending request for the same secret/domain if one is already waiting.
     const existingPending = listApprovalRequests('pending').find(
       (a) =>
+        a.status === 'pending' &&
         a.secretId === row.id &&
         (a.kind === 'secret_fill_approval' || a.kind === 'payment_challenge') &&
-        (!a.domain || !targetHost || isDomainInScope(a.domain, params.targetUrl))
+        (!a.domain || (!!targetHost && isDomainInScope(a.domain, params.targetUrl)))
     );
     const approval =
       existingPending ||
@@ -191,7 +205,7 @@ export function detokenizeVaultSecretForHandoff(params: {
     return {
       ok: false,
       needsApproval: true,
-      error: `Secured by Mark Vault requires explicit approval (${approval.id}) before filling "${row.label}" (${row.maskedValue}).`,
+      error: `Secured by Mark Vault requires explicit approval (${approval.id}) before filling "${scrubSensitiveText(row.label)}" (${row.maskedValue}).`,
       approval,
     };
   }
@@ -211,7 +225,7 @@ export function detokenizeVaultSecretForHandoff(params: {
   return {
     ok: true,
     secretId: row.id,
-    label: row.label,
+    label: scrubSensitiveText(row.label),
     kind: row.kind,
     maskedValue: row.maskedValue,
     plaintextValue,
@@ -306,8 +320,8 @@ export function detokenizeVaultBundleForSystem(params: {
   return {
     ok: true,
     secretId: row.id,
-    handle: row.handle,
-    label: row.label,
+    handle: scrubSensitiveText(row.handle),
+    label: scrubSensitiveText(row.label),
     kind: row.kind,
     domain: row.domain,
     loginId,
@@ -341,9 +355,20 @@ export function storeVaultSecret(input: {
       // saveVaultSecret already validated the TOTP input; ignore defensively.
     }
   }
-  return { ...saved, label: scrubSensitiveText(saved.label) };
+  return {
+    ...saved,
+    handle: saved.handle ? scrubSensitiveText(saved.handle) : saved.handle,
+    label: scrubSensitiveText(saved.label),
+    domain: saved.domain ? scrubSensitiveText(saved.domain) : saved.domain,
+  };
 }
 
 export function resolveMarkApproval(id: string, approved: boolean): ApprovalRequestItem | null {
+  // The db resolver happily flips a denied approval to approved (and marks
+  // its secret approved) on a second resolve. A decision, once made, and an
+  // expiry, once passed, must both be final at this boundary.
+  const current = getApprovalRequest(id);
+  if (!current) return null;
+  if (current.status !== 'pending') return current;
   return resolveApprovalRequest(id, approved);
 }

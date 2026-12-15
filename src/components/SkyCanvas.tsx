@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { ResolvedTheme, ThemePreference, WallpaperMode } from '@shared/types';
 import { fixedWallpaperTheme } from '@shared/wallpaper';
 import { LOW_BATTERY_LEVEL, usePerf, useReducedMotionPreference } from '../lib/perf';
@@ -36,6 +36,32 @@ function finiteOr(value: unknown, fallback: number): number {
 }
 
 const clampNum = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+
+/** Pause reasons tracked independently: each source sets/clears only its own. */
+export interface SkyPauseReasons {
+  hidden: boolean;
+  blurred: boolean;
+  pageHidden: boolean;
+}
+
+export function resolveSkyPaused(reasons: SkyPauseReasons): boolean {
+  return reasons.hidden || reasons.blurred || reasons.pageHidden;
+}
+
+/** Pure telemetry sanitizer: non-finite/out-of-range sky values never reach theme state. */
+export function sanitizeSkyTelemetry(d: Record<string, unknown>): SkyTelemetry {
+  if (!d) d = {};
+  return {
+    lum: clampNum(finiteOr(d.lum, 0.25), 0, 1),
+    day: Boolean(d.day),
+    place: String(d.place || 'Anushaktinagar, Mumbai, IN'),
+    cond: String(d.cond || 'Haze'),
+    tempF: clampNum(finiteOr(d.tempF, 78), -100, 200),
+    cloud: clampNum(finiteOr(d.cloud, 25), 0, 100),
+    hour: ((finiteOr(d.hour, 7) % 24) + 24) % 24,
+    timeText: String(d.timeText || ''),
+  };
+}
 
 interface BatteryLike {
   level: number;
@@ -86,8 +112,15 @@ function SkyFrame({ night, themePreference, simHour, simWmoCode, simCloud, lat, 
 
   const effectiveSkyFps = lowBattery ? Math.min(skyFps, 20) : skyFps;
   const effectiveSkyDpr = lowBattery ? Math.min(skyDpr, 1) : skyDpr;
+  // Command-path NaN guards: a corrupt/non-finite tier value falls back
+  // instead of sending NaN into the sky (child clamps are the backstop).
+  const safeSkyFps = clampNum(finiteOr(effectiveSkyFps, 30), 1, 60);
+  const safeSkyDpr = clampNum(finiteOr(effectiveSkyDpr, 1), 0.5, 2);
   const [ready, setReady] = useState(false);
   const send = useCallback((msg: Record<string, unknown>) => {
+    // A (re)handshake ping invalidates any earlier ready state, so a
+    // crashed/reloaded iframe re-earns ready and all commands re-send.
+    if (msg.cmd === 'ping') setReady(false);
     iframeRef.current?.contentWindow?.postMessage({ target: 'mark-sky', ...msg }, window.location.origin);
   }, []);
 
@@ -98,41 +131,59 @@ function SkyFrame({ night, themePreference, simHour, simWmoCode, simCloud, lat, 
       if (!d || d.source !== 'mark-sky') return;
       if (d.type === 'config' || d.type === 'status') setReady(true);
       if (d.type === 'status') {
-        onTelemetry({
-          lum: clampNum(finiteOr(d.lum, 0.25), 0, 1),
-          day: Boolean(d.day),
-          place: String(d.place || 'Anushaktinagar, Mumbai, IN'),
-          cond: String(d.cond || 'Haze'),
-          tempF: finiteOr(d.tempF, 78),
-          cloud: clampNum(finiteOr(d.cloud, 25), 0, 100),
-          hour: ((finiteOr(d.hour, 7) % 24) + 24) % 24,
-          timeText: String(d.timeText || ''),
-        });
+        onTelemetry(sanitizeSkyTelemetry(d as Record<string, unknown>));
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [onTelemetry]);
 
+  // Handshake recovery: retry the ping until the child answers, so a
+  // missed boot response (or a slow script) still reaches ready.
   useEffect(() => {
-    if (!ready) return;
-    send({ cmd: 'setFps', value: effectiveSkyFps });
-    send({ cmd: 'setScale', value: effectiveSkyDpr });
-  }, [ready, send, effectiveSkyFps, effectiveSkyDpr]);
+    if (ready) return;
+    const id = window.setInterval(() => send({ cmd: 'ping' }), 1000);
+    return () => window.clearInterval(id);
+  }, [ready, send]);
 
-  // Stop repainting the backdrop while the app is hidden or unfocused.
   useEffect(() => {
     if (!ready) return;
-    const setPaused = (paused: boolean) => send({ cmd: 'setPaused', value: paused });
-    const syncVisibility = () => setPaused(document.hidden || !document.hasFocus());
-    const onBlur = () => setPaused(true);
-    const onPageHide = () => setPaused(true);
+    send({ cmd: 'setFps', value: safeSkyFps });
+    send({ cmd: 'setScale', value: safeSkyDpr });
+  }, [ready, send, safeSkyFps, safeSkyDpr]);
+
+  // Stop repainting the backdrop while hidden/unfocused/page-frozen.
+  // Reasons are split: focus clears only the blurred reason, pageshow
+  // only the pageHidden reason, visibility only the hidden reason —
+  // none can undo another source's pause.
+  useEffect(() => {
+    if (!ready) return;
+    const reasons: SkyPauseReasons = {
+      hidden: document.hidden,
+      blurred: !document.hasFocus(),
+      pageHidden: false,
+    };
+    const syncPaused = () => send({ cmd: 'setPaused', value: resolveSkyPaused(reasons) });
+    const syncVisibility = (ev?: Event) => {
+      if (ev?.type === 'pageshow') reasons.pageHidden = false;
+      if (ev?.type === 'focus') reasons.blurred = false;
+      reasons.hidden = document.hidden;
+      syncPaused();
+    };
+    const onBlur = () => {
+      reasons.blurred = true;
+      syncPaused();
+    };
+    const onPageHide = () => {
+      reasons.pageHidden = true;
+      syncPaused();
+    };
     document.addEventListener('visibilitychange', syncVisibility);
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', syncVisibility);
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', syncVisibility);
-    syncVisibility();
+    syncPaused();
     return () => {
       document.removeEventListener('visibilitychange', syncVisibility);
       window.removeEventListener('blur', onBlur);
@@ -144,7 +195,7 @@ function SkyFrame({ night, themePreference, simHour, simWmoCode, simCloud, lat, 
 
   useEffect(() => {
     if (!ready || night) return;
-    if (simHour != null) {
+    if (simHour != null && Number.isFinite(simHour)) {
       send({ cmd: 'setHour', value: simHour, fade: true });
     } else {
       send({ cmd: 'setLive', value: true });
@@ -152,11 +203,11 @@ function SkyFrame({ night, themePreference, simHour, simWmoCode, simCloud, lat, 
   }, [ready, night, send, simHour]);
 
   useEffect(() => {
-    if (ready) send({ cmd: 'setSim', value: simWmoCode ?? null });
+    if (ready) send({ cmd: 'setSim', value: simWmoCode != null && Number.isFinite(simWmoCode) ? simWmoCode : null });
   }, [ready, send, simWmoCode]);
 
   useEffect(() => {
-    if (ready) send({ cmd: 'setCloud', value: simCloud ?? -1 });
+    if (ready) send({ cmd: 'setCloud', value: simCloud != null && Number.isFinite(simCloud) ? simCloud : -1 });
   }, [ready, send, simCloud]);
 
   useEffect(() => {
@@ -181,6 +232,7 @@ function SkyFrame({ night, themePreference, simHour, simWmoCode, simCloud, lat, 
           <img
             src="/wallpaper/mark-moon.png"
             alt=""
+            decoding="async"
             className="absolute left-[77%] top-[26%] w-[clamp(30px,5.5vmin,56px)] -translate-x-1/2 -translate-y-1/2"
           />
         )}
@@ -217,8 +269,30 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
   const [resolvedLocal, setResolvedLocal] = useState<ResolvedTheme>('dark');
   const night = wallpaperMode === 'sky-night';
   const live = wallpaperMode === 'sky' || night;
+  // 'system' theme must follow live OS color-scheme flips mid-session,
+  // not just the value read at mount (same class as reduced-motion).
+  const [systemThemeTick, bumpSystemThemeTick] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (themePreference !== 'system') return;
+    const query = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = () => bumpSystemThemeTick();
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, [themePreference]);
+
+  const lastLumRef = useRef(0.22);
   const reportTelemetry = useCallback((telemetry: SkyTelemetry) => {
-    if (Number.isFinite(telemetry.lum)) setLastLum(telemetry.lum);
+    if (Number.isFinite(telemetry.lum)) {
+      // The sky posts status every second; only re-render when the bucketed
+      // luminance (or the light/dark threshold side) actually changes, so a
+      // steady sky costs zero React renders and zero root class churn.
+      const prev = lastLumRef.current;
+      const bucketed = Math.round(telemetry.lum * 50) / 50;
+      if (bucketed !== prev || (prev >= 0.56) !== (telemetry.lum >= 0.56)) {
+        lastLumRef.current = telemetry.lum;
+        setLastLum(telemetry.lum);
+      }
+    }
     onTelemetry?.(telemetry);
   }, [onTelemetry]);
 
@@ -241,7 +315,7 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
     root.classList.toggle('dark', resolved === 'dark');
     root.dataset.theme = resolved;
     root.style.colorScheme = resolved;
-  }, [wallpaperMode, themePreference, lastLum, onResolvedThemeChange]);
+  }, [wallpaperMode, themePreference, lastLum, onResolvedThemeChange, systemThemeTick]);
 
   const imageSrc = wallpaperMode === 'mountain'
     ? '/wallpaper/mark-light-landscape.jpg'
@@ -266,6 +340,7 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
           <img
             src={imageSrc}
             alt=""
+            decoding="async"
             className="h-full w-full object-cover object-center transition-all duration-700"
           />
           <div

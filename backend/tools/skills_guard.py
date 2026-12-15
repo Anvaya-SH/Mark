@@ -1100,12 +1100,20 @@ def _content_digest(skill_path: Path) -> str:
     case-insensitive there (normcase), while ``bundle_content_hash`` sorts plain strings — the same skill
     hashed to different digests and every installed skill reported ``update_available`` forever (#62310).
     """
+    def _update_file(h: "hashlib._Hash", p: Path) -> None:
+        # Chunked: same digest, but a huge bundled file is never buffered whole.
+        with open(p, "rb") as fh:
+            while chunk := fh.read(1024 * 1024):
+                h.update(chunk)
+
     if not skill_path.is_dir():
-        return hashlib.sha256(skill_path.read_bytes()).hexdigest()
+        single = hashlib.sha256()
+        _update_file(single, skill_path)
+        return single.hexdigest()
     h = hashlib.sha256()
     for rel, p in sorted((p.relative_to(skill_path).as_posix(), p) for p in skill_path.rglob("*") if p.is_file()):
         h.update(rel.encode("utf-8") + b"\x00")
-        h.update(p.read_bytes())
+        _update_file(h, p)
     return h.hexdigest()
 
 

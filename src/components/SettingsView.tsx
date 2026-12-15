@@ -197,6 +197,141 @@ const ConnectorBrandIcon: React.FC<{ name: string; domain: string; color: string
   );
 };
 
+export interface VibeTrait {
+  label: string;
+  level: string;
+}
+
+const VIBE_SCORE_TRAITS: Array<[string, string]> = [
+  ['formality', 'Formality'],
+  ['brevity', 'Brevity'],
+  ['humor', 'Humour'],
+  ['directness', 'Directness'],
+  ['emojiTolerance', 'Emoji tolerance'],
+  ['technicalDepth', 'Technical depth'],
+];
+
+function vibeTraitText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function vibeTraitLevel(value: unknown): string {
+  if (typeof value === 'string') return value.trim().slice(0, 40);
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value >= 0 && value <= 1 ? String(Math.round(value * 100)) + '%' : String(value).slice(0, 40);
+  }
+  return '';
+}
+
+function prettifyVibeKey(key: string): string {
+  const spaced = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  const lowered = spaced.toLowerCase();
+  return lowered ? lowered.charAt(0).toUpperCase() + lowered.slice(1) : key;
+}
+
+// Level thresholds mirror vibeLevelForScore in server/vibeProfile.ts.
+function vibeLevelFromScore(score: number): string {
+  if (score < 0.2) return 'very low';
+  if (score < 0.4) return 'low';
+  if (score < 0.6) return 'moderate';
+  if (score < 0.8) return 'high';
+  return 'very high';
+}
+
+function vibeTraitFromRecord(rec: Record<string, unknown>): VibeTrait | null {
+  const fromKey = rec.label === undefined && rec.title === undefined && rec.name === undefined;
+  let label = vibeTraitText(rec.label ?? rec.title ?? rec.name ?? rec.key, 80);
+  if (fromKey && label) label = prettifyVibeKey(label);
+  const level = vibeTraitLevel(rec.level ?? rec.value);
+  if (!label || !level) return null;
+  return { label, level };
+}
+
+function dedupeVibeTraits(traits: VibeTrait[]): VibeTrait[] {
+  const seen = new Set<string>();
+  const out: VibeTrait[] = [];
+  for (const trait of traits) {
+    const key = trait.label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trait);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function asVibeRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * Vibe snapshot -> trait chips. Only label/level-style fields are ever read
+ * (traits list, labels map, or numeric scores); every other field is ignored,
+ * so nothing derived from message text can reach the Settings UI.
+ * Returns [] for absent/empty shapes (caller shows the honest empty state).
+ */
+export function normalizeVibeTraits(raw: unknown): VibeTrait[] {
+  if (Array.isArray(raw)) {
+    const traits: VibeTrait[] = [];
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        const match = item.match(/^([^:—]{1,80})[:—]\s*(.{1,40})$/);
+        if (match) traits.push({ label: match[1].trim(), level: match[2].trim() });
+        continue;
+      }
+      const rec = asVibeRecord(item);
+      const trait = rec ? vibeTraitFromRecord(rec) : null;
+      if (trait) traits.push(trait);
+    }
+    return dedupeVibeTraits(traits);
+  }
+  const root = asVibeRecord(raw);
+  if (!root) return [];
+  const candidate =
+    asVibeRecord(root.profile) ?? asVibeRecord(root.snapshot) ?? asVibeRecord(root.vibeProfile) ?? asVibeRecord(root.data) ?? root;
+  const noEvidence = typeof candidate.confidence === 'number' && candidate.confidence <= 0;
+  for (const src of [candidate, root]) {
+    const list = src.traits ?? src.items;
+    if (Array.isArray(list)) {
+      const traits = normalizeVibeTraits(list);
+      if (traits.length > 0) return traits;
+    }
+  }
+  if (noEvidence) return [];
+  const labels = asVibeRecord(candidate.labels) ?? asVibeRecord(root.labels);
+  if (labels) {
+    const traits: VibeTrait[] = [];
+    for (const [key, value] of Object.entries(labels)) {
+      const level = vibeTraitLevel(value);
+      if (level) traits.push({ label: prettifyVibeKey(key), level });
+    }
+    if (traits.length > 0) return dedupeVibeTraits(traits);
+  }
+  const scored: VibeTrait[] = [];
+  for (const [key, label] of VIBE_SCORE_TRAITS) {
+    const value = candidate[key] ?? root[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const clamped = Math.min(1, Math.max(0, value));
+      scored.push({ label, level: vibeLevelFromScore(clamped) });
+    }
+  }
+  if (scored.length > 0) return dedupeVibeTraits(scored);
+  const signals = candidate.signals ?? root.signals;
+  if (Array.isArray(signals)) {
+    const traits: VibeTrait[] = [];
+    for (const item of signals) {
+      const rec = asVibeRecord(item);
+      const trait = rec ? vibeTraitFromRecord(rec) : null;
+      if (trait) traits.push(trait);
+    }
+    return dedupeVibeTraits(traits);
+  }
+  return [];
+}
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   section,
   onNavigate,
@@ -394,10 +529,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [profileLines, setProfileLines] = useState<string[]>([]);
   const [consolidating, setConsolidating] = useState(false);
   const [dreamLast, setDreamLast] = useState<{ id: string; ranAt: string; applied?: { memories: number; panels: number; followups: number; briefing: number } } | null>(null);
+  const [dreamRuns, setDreamRuns] = useState<{ id: string; ranAt: string; trigger?: string; applied?: { memories?: number; panels?: number; followups?: number; briefing?: number } }[]>([]);
   const [dreamRunning, setDreamRunning] = useState(false);
   const [dreamError, setDreamError] = useState('');
   const [autonomyEnabled, setAutonomyEnabled] = useState(true);
   const [vibeEnabled, setVibeEnabled] = useState(true);
+  const [vibeTraits, setVibeTraits] = useState<VibeTrait[]>([]);
+  const [vibeClearing, setVibeClearing] = useState(false);
+  // Defensive: the snapshot method is wired centrally later; absent => empty state.
+  const loadVibeTraits = useCallback(async (isActive: () => boolean = () => true) => {
+    try {
+      const res = await (api as any).getVibeProfileSnapshot?.();
+      if (isActive()) setVibeTraits(normalizeVibeTraits(res));
+    } catch {
+      if (isActive()) setVibeTraits([]);
+    }
+  }, []);
   const [notifyPrefs, setNotifyPrefs] = useState<NotifyPrefs>(() => loadNotifyPrefs());
   const [recallQuery, setRecallQuery] = useState('');
   const [recallLoading, setRecallLoading] = useState(false);
@@ -517,16 +664,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       })
       .catch(() => {});
     api
+      .getDreamRuns(5)
+      .then((res) => {
+        if (active) setDreamRuns(res.runs || []);
+      })
+      .catch(() => {});
+    api
       .getAutonomySettings()
       .then((res) => {
         if (active) setAutonomyEnabled(res.settings?.dream?.enabled ?? true);
         if (active) setVibeEnabled(res.settings?.vibeEnabled ?? true);
       })
       .catch(() => {});
+    void loadVibeTraits(() => active);
     return () => {
       active = false;
     };
-  }, [section]);
+  }, [section, loadVibeTraits]);
 
   const runRecall = useCallback(async () => {
     const q = recallQuery.trim();
@@ -1946,12 +2100,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Dream &amp; Notifications</div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
-                    Dream runs overnight and when idle: it scans your chats, memories and open loops, proposes memories and panels, then briefs you on your next message. A soft chime and optional browser notification fire when Mark finishes work.
+                    Dream runs overnight and when idle: it scans your chats, memories and open loops, proposes memories and panels, then briefs you on your next message. When Mark finishes work it plays a short sound and posts a system notification on this machine.
                   </div>
                   <div className="text-[12px] text-[var(--text-secondary)]" data-testid="dream-last-run">
                     {dreamLast
                       ? `Last Dream ${new Date(dreamLast.ranAt).toLocaleString()} · ${dreamLast.applied?.memories ?? 0} memory proposals · ${dreamLast.applied?.panels ?? 0} panels · ${dreamLast.applied?.briefing ?? 0} briefing items`
                       : 'No Dream run yet — run one now or wait for tonight.'}
+                    {dreamRuns.length > 0 && (
+                      <ul className="mt-1.5 space-y-0.5" data-testid="dream-runs-history">
+                        {dreamRuns.slice(0, 5).map((r) => (
+                          <li key={r.id} className="truncate">
+                            {new Date(r.ranAt).toLocaleString()}{r.trigger ? ` · ${r.trigger}` : ''}{r.applied ? ` · ${r.applied.memories ?? 0} memories · ${r.applied.panels ?? 0} panels` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </div>
                 <ActionButton
@@ -2008,6 +2171,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     setVibeEnabled(next);
                     try {
                       await api.updateAutonomySettings({ vibeEnabled: next });
+                      if (next) void loadVibeTraits();
+                      else setVibeTraits([]);
                       flashSaved(next ? 'Vibe matching on' : 'Vibe matching off');
                     } catch {
                       setVibeEnabled(!next);
@@ -2026,6 +2191,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={(next) => {
                     const merged = saveNotifyPrefs({ sound: next });
                     setNotifyPrefs(merged);
+                    void api.updateNotificationPrefs(merged).catch(() => {});
                     flashSaved(next ? 'Completion sound on' : 'Completion sound muted');
                   }}
                   size="sm"
@@ -2037,12 +2203,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   checked={notifyPrefs.browser}
                   onChange={async (next) => {
                     if (!next) {
-                      setNotifyPrefs(saveNotifyPrefs({ browser: false }));
+                      const merged = saveNotifyPrefs({ browser: false });
+                      setNotifyPrefs(merged);
+                      void api.updateNotificationPrefs(merged).catch(() => {});
                       return;
                     }
                     const perm = await requestBrowserNotificationPermission();
                     if (perm === 'granted') {
-                      setNotifyPrefs(saveNotifyPrefs({ browser: true }));
+                      const merged = saveNotifyPrefs({ browser: true });
+                      setNotifyPrefs(merged);
+                      void api.updateNotificationPrefs(merged).catch(() => {});
                       flashSaved('Browser notifications on');
                     } else {
                       flashSaved('Browser notification permission not granted');
@@ -2053,6 +2223,81 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   label="Browser notifications"
                   labelSide="right"
                 />
+                <Switch
+                  checked={notifyPrefs.system}
+                  onChange={(next) => {
+                    const merged = saveNotifyPrefs({ system: next });
+                    setNotifyPrefs(merged);
+                    void api.updateNotificationPrefs(merged).catch(() => {});
+                    flashSaved(next ? 'System notifications on' : 'System notifications off');
+                  }}
+                  size="sm"
+                  color="#10b981"
+                  label="System notifications"
+                  labelSide="right"
+                />
+                <ActionButton
+                  size="sm"
+                  material="tinted"
+                  pendingLabel="Sending"
+                  successLabel="Sent"
+                  resetAfter={2000}
+                  onAction={async () => {
+                    const res = await api.testNotification();
+                    flashSaved(res.ok ? 'Test notification sent' : 'No notification channel available on this machine');
+                  }}
+                  data-testid="test-notification-btn"
+                >
+                  Test notification
+                </ActionButton>
+              </div>
+              <div className="min-w-0 space-y-2 border-t border-[var(--stroke-primary)] pt-3" data-testid="vibe-inferred-section">
+                <div className="text-[13px] font-medium text-[var(--text-primary)]">What Mark has inferred</div>
+                {vibeTraits.length > 0 ? (
+                  <ul className="flex min-w-0 flex-wrap gap-1.5" data-testid="vibe-inferred-traits">
+                    {vibeTraits.map((trait) => (
+                      <li
+                        key={trait.label}
+                        className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1 ring-1 ring-[var(--stroke-secondary)]"
+                      >
+                        <span className="min-w-0 truncate text-[12px] font-medium text-[var(--text-primary)]">{trait.label}</span>
+                        <span className="min-w-0 shrink-0 break-words text-[12px] text-[var(--text-secondary)]">{trait.level}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="min-w-0 break-words text-[12px] leading-relaxed text-[var(--text-secondary)]" data-testid="vibe-inferred-empty">
+                    Not enough chats yet — Mark infers style from your messages as you talk. Nothing is inferred while Vibe matching is off.
+                  </p>
+                )}
+                {vibeEnabled && (
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      disabled={vibeClearing}
+                      data-testid="vibe-clear-btn"
+                      onClick={async () => {
+                        if (vibeClearing) return;
+                        setVibeClearing(true);
+                        setVibeEnabled(false);
+                        try {
+                          await api.updateAutonomySettings({ vibeEnabled: false });
+                          setVibeTraits([]);
+                          flashSaved('Vibe matching off');
+                        } catch {
+                          setVibeEnabled(true);
+                        } finally {
+                          setVibeClearing(false);
+                        }
+                      }}
+                    >
+                      Turn off and clear cached vibe
+                    </Button>
+                    <p className="min-w-0 flex-1 break-words text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                      Turning off stops inference; the cached vibe recomputes empty.
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
             <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-2">
@@ -2351,6 +2596,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-[12.5px] text-[var(--text-secondary)]">
               Defines Mark’s core demeanor, honorifics, and when it produces Generative UI widgets and Pages.
             </p>
+            <div className="flex flex-wrap gap-1.5" data-testid="soul-preset-chips">
+              {[
+                { label: 'Professional', text: 'Write in a polished, professional tone. Complete sentences, courteous, no slang.' },
+                { label: 'Friendly', text: 'Write like a warm, friendly peer. Relaxed and human; light humour is ok.' },
+                { label: 'Efficient', text: 'Be efficient and direct. Lead with the answer, minimal words, no filler.' },
+                { label: 'Direct JARVIS', text: "Direct JARVIS mode: crisp, decisive, chief-of-staff clarity. Short sentences, options with a clear pick, no corporate filler, no 'sir'." },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setSoulText(preset.text)}
+                  data-testid={`soul-preset-${preset.label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
+                  className="press-scale inline-flex min-h-9 cursor-pointer items-center rounded-full border border-[var(--stroke-secondary)] bg-[var(--fill-tertiary)] px-3 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover-wash)]"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
             <textarea
               rows={6}
               value={soulText}

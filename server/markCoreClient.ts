@@ -12,6 +12,8 @@ const DEFAULT_PORT = 3101;
 /** Durable task runs: fixed wall-clock cap (2h) and transport-idle window. Heartbeats (or any stream chunk) reset only the idle window, never the wall deadline. */
 export const MARK_CORE_TASK_MAX_RUNTIME_MS = 7_200_000;
 export const MARK_CORE_TASK_IDLE_MS = 60_000;
+/** Upper bound for one incomplete NDJSON record carried across chunks. */
+export const MARK_CORE_STREAM_MAX_RECORD_CHARS = 33_554_432;
 
 export interface MarkCoreChatMessage {
   role: 'user' | 'assistant' | 'system';
@@ -184,6 +186,16 @@ function redactSecrets(text: string, secrets: readonly string[]): string {
   return out;
 }
 
+/** Redact secrets from an error and its `cause` chain (bounded depth). */
+function redactErrorSecrets(err: unknown, secrets: readonly string[]): void {
+  if (!secrets.some((s) => s)) return;
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    current.message = redactSecrets(current.message, secrets);
+    current = (current as { cause?: unknown }).cause;
+  }
+}
+
 async function fetchJsonWithTimeout<T>(
   url: string,
   init: RequestInit = {},
@@ -226,6 +238,7 @@ async function fetchJsonWithTimeout<T>(
     if (err instanceof Error && err.message.startsWith('Mark Core HTTP ')) throw err;
     if (timedOut) throw new Error(`Mark Core request timed out after ${timeoutMs}ms`);
     if (callerSignal?.aborted) throw new Error('Mark Core request aborted');
+    redactErrorSecrets(err, secretsToRedact);
     throw err;
   } finally {
     clearTimeout(timer);
@@ -484,6 +497,7 @@ export async function runMarkCoreTurnStream(
     controller.abort();
   };
   handlers.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  let streamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   try {
     if (handlers.signal?.aborted) {
       abortReason = isTask
@@ -499,7 +513,7 @@ export async function runMarkCoreTurnStream(
       body: JSON.stringify(payload),
     });
     if (res.status === 404) {
-      await res.body?.cancel();
+      await res.body?.cancel().catch(() => undefined);
       // Task mode never falls back to a second transport: without Core task
       // streaming support the run fails plainly instead of re-asking elsewhere.
       if (isTask) throw new MarkCoreTaskIncompleteError('Mark Core task streaming is unavailable (HTTP 404 or empty body); task mode requires Core task support and does not fall back to another model or transport.', { code: 'task_not_completed', executedToolOutcomeUnknown: false, coreEndedStream: false });
@@ -507,6 +521,7 @@ export async function runMarkCoreTurnStream(
     }
     if (!res.ok) {
       if (isTask) {
+        await res.body?.cancel().catch(() => undefined);
         throw new MarkCoreTaskIncompleteError(`Mark Core rejected the task (HTTP ${res.status}).`, {
           code: 'task_request_failed',
           executedToolOutcomeUnknown: res.status >= 500 || res.status === 409,
@@ -514,12 +529,14 @@ export async function runMarkCoreTurnStream(
         });
       }
       const body = await res.text().catch(() => '');
-      throw new Error(`Mark Core HTTP ${res.status}: ${body || res.statusText}`);
+      const detail = redactSecrets(body || res.statusText, params.cuaToken ? [params.cuaToken] : []).slice(0, 500);
+      throw new Error(`Mark Core HTTP ${res.status}: ${detail}`);
     }
 
     // An accepted request without a body may already have performed work.
     if (!res.body) throw new Error('Mark Core returned an empty stream.');
     const reader = res.body.getReader();
+    streamReader = reader;
     const decoder = new TextDecoder();
     let buffer = '';
     let accumulatedText = '';
@@ -562,13 +579,13 @@ export async function runMarkCoreTurnStream(
                 coreEndedStream: false,
               });
             }
-            if (ev.type === 'delta' && ev.text) {
+            if (ev.type === 'delta' && ev.text && !finalResult) {
               accumulatedText += ev.text;
               lastAccumulatedText = accumulatedText;
               handlers.onDelta?.(ev.text);
             } else if (ev.type === 'heartbeat' && isTask && ev.taskRunId === params.taskRunId) {
               handlers.onHeartbeat?.({ ...(typeof ev.taskRunId === 'string' ? { taskRunId: ev.taskRunId } : {}) });
-            } else if (ev.type === 'tool' && ev.event) {
+            } else if (ev.type === 'tool' && ev.event && !finalResult) {
               if (!isTask && ev.event.tool === 'mark_prime_agent' && ev.event.status === 'running') {
                 // Allow the delegate's 70s limit and a final model response,
                 // even if the model took time to decide to call it.
@@ -577,7 +594,7 @@ export async function runMarkCoreTurnStream(
               }
               collectedTools.push(ev.event);
               handlers.onTool?.(ev.event);
-            } else if (ev.type === 'error') {
+            } else if (ev.type === 'error' && !finalResult) {
               if (isTask) {
                 throw new MarkCoreTaskIncompleteError(ev.error || 'Mark Core task stream error', {
                   code: (typeof ev.code === 'string' && ev.code) || (typeof ev.status === 'string' && ev.status) || 'task_failed',
@@ -602,22 +619,35 @@ export async function runMarkCoreTurnStream(
                   });
                 }
               }
-              finalResult = {
-                text: typeof ev.text === 'string' ? ev.text : accumulatedText,
-                toolEvents: Array.isArray(ev.toolEvents) ? ev.toolEvents : collectedTools,
-                modelUsed: ev.modelUsed || 'mark-core',
-                engine: ev.engine || 'mark-core',
-                ...(ev.presentation ? { presentation: ev.presentation } : {}),
-              };
+              if (!finalResult) {
+                finalResult = {
+                  text: typeof ev.text === 'string' ? ev.text : accumulatedText,
+                  toolEvents: Array.isArray(ev.toolEvents) ? ev.toolEvents : collectedTools,
+                  modelUsed: ev.modelUsed || 'mark-core',
+                  engine: ev.engine || 'mark-core',
+                  ...(ev.presentation ? { presentation: ev.presentation } : {}),
+                };
+              }
             }
           } catch (parseErr) {
-            if (parseErr instanceof Error && parseErr.message !== 'Unexpected end of JSON input') {
-              if (!line.startsWith('{')) continue;
-              throw parseErr;
+            // Only JSON syntax errors are framing problems. Intentional
+            // stream errors (task-incomplete, Core error events, handler
+            // throws) must propagate untouched. Non-JSON keepalive lines
+            // are skipped, but nl must be recomputed first: a bare
+            // 'continue' would reuse the stale index into the shortened
+            // buffer and corrupt the next record.
+            if (!(parseErr instanceof SyntaxError)) throw parseErr;
+            if (!line.startsWith('{')) {
+              nl = buffer.indexOf('\n');
+              continue;
             }
+            throw parseErr;
           }
         }
         nl = buffer.indexOf('\n');
+      }
+      if (buffer.length > MARK_CORE_STREAM_MAX_RECORD_CHARS) {
+        throw new Error('Mark Core stream record exceeded the maximum record size; the stream was aborted and was not retried.');
       }
       if (done) break;
     }
@@ -659,6 +689,20 @@ export async function runMarkCoreTurnStream(
     clearTimeout(timer);
     if (idleTimer) clearTimeout(idleTimer);
     handlers.signal?.removeEventListener('abort', onExternalAbort);
+    // Release the body reader on every exit path (done, Core error
+    // event, parse failure, abort): cancel settles any pending read,
+    // then the lock can be released without throwing.
+    if (streamReader) {
+      const readerToRelease = streamReader;
+      streamReader = null;
+      try {
+        void readerToRelease.cancel().catch(() => undefined).finally(() => {
+          try { readerToRelease.releaseLock(); } catch { /* already released */ }
+        });
+      } catch {
+        try { readerToRelease.releaseLock(); } catch { /* already released */ }
+      }
+    }
     controller.abort();
   }
 }

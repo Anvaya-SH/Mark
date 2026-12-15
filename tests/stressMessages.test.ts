@@ -354,7 +354,7 @@ describe('known bugs reproduced by the stress harness', () => {
   // server/db.ts saveMessage ON CONFLICT updates content/updatedAt/presentation/
   // toolRuns/readAt/metadata only: re-saving an id under a different
   // conversationId/role silently keeps the original conversation and role.
-  it.fails('re-saving a message id under another conversation moves it', () => {
+  it('re-saving a message id under another conversation moves it', () => {
     const convA = `${STRESS_PREFIX}conv-scratch-a`;
     const convB = `${STRESS_PREFIX}conv-scratch-b`;
     createConversation({ id: convA, title: 'Scratch A' });
@@ -372,7 +372,7 @@ describe('known bugs reproduced by the stress harness', () => {
   // server/memoryContext.ts buildAgentMemoryContext/searchMemories (and
   // memoryRetrieval.rankMemories) never filter containsSensitiveMemory, so an
   // accepted memory containing a secret-shaped string is searched and injected.
-  it.fails('sensitive accepted memory is excluded from search and agent context', () => {
+  it('sensitive accepted memory is excluded from search and agent context', () => {
     const hits = searchMemories('debug staging key', 5);
     expect(hits[0].content).not.toContain('sk-STRESSFAKE');
     const ctx = buildAgentMemoryContext({ query: 'debug staging key', trackAccess: false });
@@ -381,7 +381,7 @@ describe('known bugs reproduced by the stress harness', () => {
 
   // server/index.ts GET /api/search interpolates q into a LIKE pattern
   // unescaped, so q='%' acts as a wildcard and returns the LIMIT=30 cap.
-  it.fails('search escapes LIKE wildcards in the query', async () => {
+  it('search escapes LIKE wildcards in the query', async () => {
     const res = await getJson(`/api/search?q=${encodeURIComponent('%')}`);
     expect(res.body.messages.length).toBeLessThan(30);
   });

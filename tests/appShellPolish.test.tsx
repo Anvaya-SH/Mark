@@ -70,7 +70,14 @@ describe('mergeSnapshotMessages (stale snapshot must not erase a just-sent messa
 
   it('returns the snapshot untouched when local rows are all in it', () => {
     const snap = [msg('a'), msg('b')];
-    expect(mergeSnapshotMessages(snap, [msg('b'), msg('a')])).toBe(snap);
+    const localB = msg('b');
+    const localA = msg('a');
+    const merged = mergeSnapshotMessages(snap, [localB, localA]);
+    expect(merged.map((m) => m.id)).toEqual(['a', 'b']);
+    // Unchanged rows reuse LOCAL object identity so memoised MessageRows
+    // stay referentially stable across snapshots (B05 perf report).
+    expect(merged[0]).toBe(localA);
+    expect(merged[1]).toBe(localB);
   });
 
   it('appends local-only rows after the authoritative snapshot, in local order', () => {
@@ -184,12 +191,12 @@ describe('App shell wiring (source contracts)', () => {
   });
 
   it('merges snapshots instead of overwriting local messages', () => {
-    expect(appSource()).toContain('mergeSnapshotMessages(history, prev.messages)');
+    expect(appSource()).toContain('mergeSnapshotMessages(history, prev.messages, deletedMessageIdsRef.current)');
   });
 
   it('suppresses the agent-response chime when run_error follows run_state', () => {
     const src = appSource();
-    expect(src).toMatch(/addEventListener\('run_error'[\s\S]{0,500}runNotifyTimersRef/);
+    expect(src).toMatch(/addEventListener\('run_error'[\s\S]{0,500}clearReplyChime/);
     expect(src).toContain('RUN_ERROR_NOTIFY_GRACE_MS);');
     expect(src).toContain('TASK_NOTIFY_SUPPRESS_MS');
   });
@@ -221,8 +228,10 @@ describe('App shell wiring (source contracts)', () => {
   it('shows a loading status for lazy views and startup, never a blank shell', () => {
     const src = appSource();
     expect(src.match(/fallback=\{lazyViewFallback\}/g)).toHaveLength(3);
-    // Closed modals stay fallback-free so no overlay flashes while closed.
-    expect(src.match(/fallback=\{null\}/g)).toHaveLength(3);
+    // Closed modals stay fallback-free so no overlay flashes while closed
+    // (conditional fallback only engages while the modal is open).
+    expect(src.match(/fallback=\{(searchOpen|liveModalOpen|workspaceOpen) \? lazyViewFallback : null\}/g)).toHaveLength(3);
+    expect(src.match(/fallback=\{null\}/g) ?? []).toHaveLength(0);
     expect(src.match(/role="status"/g)?.length).toBeGreaterThanOrEqual(2);
     expect(src).toContain('Loading…');
     expect(src).toContain('Reconnecting to Mark…');

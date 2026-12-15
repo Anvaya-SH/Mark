@@ -178,32 +178,33 @@ describe('playChime patterns', () => {
 describe('notify prefs storage', () => {
   it('defaults when storage is empty or absent', () => {
     const { storage } = fakeStorage();
-    expect(loadNotifyPrefs(storage)).toEqual({ sound: true, browser: false });
-    expect(loadNotifyPrefs()).toEqual({ sound: true, browser: false });
+    expect(loadNotifyPrefs(storage)).toEqual({ sound: true, browser: false, system: true });
+    expect(loadNotifyPrefs()).toEqual({ sound: true, browser: false, system: true });
   });
 
   it('loads valid stored prefs and falls back per-field on bad types', () => {
-    const a = fakeStorage({ [NOTIFY_PREFS_KEY]: JSON.stringify({ sound: false, browser: true }) });
-    expect(loadNotifyPrefs(a.storage)).toEqual({ sound: false, browser: true });
+    const a = fakeStorage({ [NOTIFY_PREFS_KEY]: JSON.stringify({ sound: false, browser: true, system: false }) });
+    expect(loadNotifyPrefs(a.storage)).toEqual({ sound: false, browser: true, system: false });
     const b = fakeStorage({ [NOTIFY_PREFS_KEY]: JSON.stringify({ browser: true }) });
-    expect(loadNotifyPrefs(b.storage)).toEqual({ sound: true, browser: true });
-    const c = fakeStorage({ [NOTIFY_PREFS_KEY]: JSON.stringify({ sound: 'yes', browser: 1 }) });
-    expect(loadNotifyPrefs(c.storage)).toEqual({ sound: true, browser: false });
+    expect(loadNotifyPrefs(b.storage)).toEqual({ sound: true, browser: true, system: true });
+    const c = fakeStorage({ [NOTIFY_PREFS_KEY]: JSON.stringify({ sound: 'yes', browser: 1, system: 'no' }) });
+    expect(loadNotifyPrefs(c.storage)).toEqual({ sound: true, browser: false, system: true });
   });
 
   it('corrupt stored values fall back to defaults', () => {
     for (const raw of ['{not json', '42', '"text"', 'null', '[1,2]', '']) {
       const { storage } = fakeStorage({ [NOTIFY_PREFS_KEY]: raw });
-      expect(loadNotifyPrefs(storage)).toEqual({ sound: true, browser: false });
+      expect(loadNotifyPrefs(storage)).toEqual({ sound: true, browser: false, system: true });
     }
   });
 
   it('save merges, persists under the prefs key, and round-trips', () => {
     const { map, storage } = fakeStorage();
-    expect(saveNotifyPrefs({ browser: true }, storage)).toEqual({ sound: true, browser: true });
-    expect(JSON.parse(map.get(NOTIFY_PREFS_KEY) as string)).toEqual({ sound: true, browser: true });
-    expect(saveNotifyPrefs({ sound: false }, storage)).toEqual({ sound: false, browser: true });
-    expect(loadNotifyPrefs(storage)).toEqual({ sound: false, browser: true });
+    expect(saveNotifyPrefs({ browser: true }, storage)).toEqual({ sound: true, browser: true, system: true });
+    expect(JSON.parse(map.get(NOTIFY_PREFS_KEY) as string)).toEqual({ sound: true, browser: true, system: true });
+    expect(saveNotifyPrefs({ sound: false }, storage)).toEqual({ sound: false, browser: true, system: true });
+    expect(saveNotifyPrefs({ system: false }, storage)).toEqual({ sound: false, browser: true, system: false });
+    expect(loadNotifyPrefs(storage)).toEqual({ sound: false, browser: true, system: false });
   });
 
   it('throwing storage never propagates', () => {
@@ -212,9 +213,9 @@ describe('notify prefs storage', () => {
       setItem: () => { throw new Error('denied'); },
     };
     expect(() => loadNotifyPrefs(throwing)).not.toThrow();
-    expect(loadNotifyPrefs(throwing)).toEqual({ sound: true, browser: false });
+    expect(loadNotifyPrefs(throwing)).toEqual({ sound: true, browser: false, system: true });
     expect(() => saveNotifyPrefs({ sound: false }, throwing)).not.toThrow();
-    expect(saveNotifyPrefs({ sound: false }, throwing)).toEqual({ sound: false, browser: false });
+    expect(saveNotifyPrefs({ sound: false }, throwing)).toEqual({ sound: false, browser: false, system: true });
   });
 });
 
@@ -260,7 +261,7 @@ describe('notifyCompletion', () => {
     const result = notifyCompletion(
       { kind: 'task_finished', title: 'Done', body: 'All finished', conversationId: 'conv-granted-1' },
       {
-        prefs: { sound: true, browser: true },
+        prefs: { sound: true, browser: true, system: false },
         audioContextFactory: () => { created += 1; return new FakeAudioContext(); },
         NotificationCtor: FakeNotification,
         nowMs: 1_000_000,
@@ -279,7 +280,7 @@ describe('notifyCompletion', () => {
     const result = notifyCompletion(
       { kind: 'dream_done', title: 'Dream done' },
       {
-        prefs: { sound: false, browser: true },
+        prefs: { sound: false, browser: true, system: false },
         audioContextFactory: () => new FakeAudioContext(),
         NotificationCtor: FakeNotification,
         nowMs: 2_000_000,
@@ -296,7 +297,7 @@ describe('notifyCompletion', () => {
     const result = notifyCompletion(
       { kind: 'agent_response', title: 'Reply ready', conversationId: 'conv-default-1' },
       {
-        prefs: { sound: false, browser: true },
+        prefs: { sound: false, browser: true, system: false },
         audioContextFactory: () => new FakeAudioContext(),
         NotificationCtor: FakeNotification,
         nowMs: 3_000_000,
@@ -312,7 +313,7 @@ describe('notifyCompletion', () => {
     const result = notifyCompletion(
       { kind: 'approval_needed', title: 'Approval needed', conversationId: 'conv-browser-off-1' },
       {
-        prefs: { sound: true, browser: false },
+        prefs: { sound: true, browser: false, system: false },
         audioContextFactory: () => new FakeAudioContext(),
         NotificationCtor: FakeNotification,
         nowMs: 4_000_000,
@@ -327,7 +328,7 @@ describe('notifyCompletion', () => {
     FakeNotification.reset('granted');
     let created = 0;
     const deps = {
-      prefs: { sound: true, browser: true },
+      prefs: { sound: true, browser: true, system: false },
       audioContextFactory: () => { created += 1; return new FakeAudioContext(); },
       NotificationCtor: FakeNotification,
     };
@@ -351,7 +352,7 @@ describe('notifyCompletion', () => {
 
   it('dedupe key includes kind and conversation', () => {
     const deps = {
-      prefs: { sound: false, browser: false },
+      prefs: { sound: false, browser: false, system: false },
       audioContextFactory: () => new FakeAudioContext(),
       NotificationCtor: FakeNotification,
     };
@@ -365,7 +366,7 @@ describe('notifyCompletion', () => {
 
   it('loads prefs from injected storage when prefs are not passed', () => {
     FakeNotification.reset('granted');
-    const { storage } = fakeStorage({ [NOTIFY_PREFS_KEY]: JSON.stringify({ sound: false, browser: true }) });
+    const { storage } = fakeStorage({ [NOTIFY_PREFS_KEY]: JSON.stringify({ sound: false, browser: true, system: false }) });
     let created = 0;
     const result = notifyCompletion(
       { kind: 'agent_response', title: 'Reply', conversationId: 'conv-storage-prefs-1' },
@@ -378,6 +379,23 @@ describe('notifyCompletion', () => {
     );
     expect(created).toBe(0);
     expect(result).toEqual({ soundPlayed: false, browserShown: true, suppressed: false });
+  });
+
+  it('system path on (default): frontend chime and browser Notification stay quiet', () => {
+    FakeNotification.reset('granted');
+    let created = 0;
+    const result = notifyCompletion(
+      { kind: 'task_finished', title: 'Done', body: 'by the server', conversationId: 'conv-system-1' },
+      {
+        prefs: { sound: true, browser: true, system: true },
+        audioContextFactory: () => { created += 1; return new FakeAudioContext(); },
+        NotificationCtor: FakeNotification,
+        nowMs: 50_000,
+      },
+    );
+    expect(result).toEqual({ soundPlayed: false, browserShown: false, suppressed: false });
+    expect(created).toBe(0);
+    expect(FakeNotification.instances).toHaveLength(0);
   });
 
   it('never throws on hostile deps', () => {

@@ -569,11 +569,14 @@ async function runAgyExtraction(ctx: ScannedContext, model?: string): Promise<Ex
 }
 
 function cleanSnippet(text: string, maxLen = 140): string {
-  return text
+  const sliced = text
     .replace(/\s+/g, ' ')
     .replace(/^[,.\s-]+|[,.\s-]+$/g, '')
     .trim()
     .slice(0, maxLen);
+  // Never split a surrogate pair at the slice boundary (emoji-safe).
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
 }
 
 export function extractHeuristicFromTurn(
@@ -792,9 +795,23 @@ function normalizeForComparison(text: string): string {
   return text
     .toLowerCase()
     .replace(/^(user preference:|active project:|scheduled routine:|reminder:|contact:|active home item:)\s*/i, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
+    // Keep Unicode letters/numbers: stripping to [a-z0-9] erased CJK text
+    // entirely, so non-Latin memories normalized to '' and were dropped
+    // as too short during dedupe.
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const NEGATION_TOKENS = new Set([
+  'not', 'no', 'never', 'none', 'without',
+  'doesn', 'don', 'isn', 'aren', 'wasn', 'weren', 'won', 'cant', 'couldn', 'shouldn', 'hasn', 'haven',
+  'doesnt', 'dont', 'isnt', 'arent', 'wasnt', 'werent', 'wont', 'hasnt', 'havent',
+]);
+
+/** Polarity heuristic: does this statement negate its core claim? */
+function hasNegation(text: string): boolean {
+  return normalizeForComparison(text).split(' ').some((t) => NEGATION_TOKENS.has(t));
 }
 
 function tokenSet(text: string): Set<string> {
@@ -1025,14 +1042,23 @@ function deduplicateAndSave(
       continue;
     }
 
-    // Find matching existing memory by exact norm, subjectKey, or semantic token overlap
-    let matchIdx = existingMeta.findIndex((e) => e.norm === candNorm);
+    // Find matching existing memory by exact norm, subjectKey, or semantic
+    // token overlap. All three paths are scope-bound: a personal candidate
+    // must never fold into (and re-scope) a project row, or vice versa.
+    // Polarity-bound too: token-overlap folding must not merge a negated
+    // statement into the positive it negates (subject-key supersession,
+    // where the newer statement intentionally replaces the older one,
+    // is the only polarity-crossing path).
+    let matchIdx = existingMeta.findIndex((e) => e.item.scope === scope && e.norm === candNorm);
     if (matchIdx === -1 && cand.subjectKey) {
-      matchIdx = existingMeta.findIndex((e) => e.subjectKey && e.subjectKey === cand.subjectKey);
+      matchIdx = existingMeta.findIndex(
+        (e) => e.item.scope === scope && e.subjectKey && e.subjectKey === cand.subjectKey,
+      );
     }
     if (matchIdx === -1) {
       matchIdx = existingMeta.findIndex((e) => {
         if (e.item.scope !== scope) return false;
+        if (hasNegation(e.item.content) !== hasNegation(cand.content)) return false;
         if (e.norm.includes(candNorm) || candNorm.includes(e.norm)) return true;
         return jaccardSimilarity(e.tokens, candTokens) >= 0.72;
       });
@@ -1281,6 +1307,11 @@ export function consolidateMemories(db: DatabaseSync = defaultDb): Consolidation
       const hit = cluster.some((member) => {
         const rKey = keyOf(member);
         if (mKey && rKey && mKey === rKey) return true;
+        // Paraphrase folding must not merge opposite polarities: a negated
+        // long paraphrase would otherwise be rejected in favour of the
+        // stale positive by strength. Shared-subject conflicts above still
+        // cluster, and recency picks the fresher statement there.
+        if (hasNegation(member.content) !== hasNegation(m.content)) return false;
         return jaccardSimilarity(tokenSet(member.content), mTokens) >= 0.82;
       });
       if (hit) {

@@ -29,21 +29,19 @@ const STRONG_SYMBOL_PATHS: Record<string, string> = {
 };
 
 // Legacy panels and models that omit a drawing still get a recognizable mark.
-export function panelIconPath(title: unknown, symbol?: unknown): string {
-  const safeTitle = typeof title === 'string' ? title : '';
-  const safeSymbol = typeof symbol === 'string' ? symbol.trim().toLowerCase() : '';
-  const strong = STRONG_SYMBOL_PATHS[safeSymbol];
-  if (strong) return strong;
-  const topic = safeTitle + ' ' + safeSymbol;
+// Specific topics are tested before the generic ones (clock/time,
+// checklist/plan/tasks, goal): a bare "plan" or "time" substring must not
+// beat a recognisable subject like a flight, a workout or a meal. The
+// cart/plan alternatives are word-boundaried so "planet" and "cartography"
+// do not match.
+function topicIconPath(topic: string): string | undefined {
   if (/birthday|anniversary|cake/i.test(topic)) return 'M3 20h18M4 20v-8q0-2 2-2h12q2 0 2 2v8M4 14q2 4 4 0q2 4 4 0q2 4 4 0q2 4 4 0M8 10V7m4 3V6m4 4V7M12 2l-1 2';
   if (/water|hydrat|drop/i.test(topic)) return DROP_PATH;
   if (/read|book|study/i.test(topic)) return 'M12 6Q8 3 2 5v14q6-2 10 1q4-3 10-1V5q-6-2-10 1v14';
-  if (/countdown|clock|timer|time/i.test(topic)) return CLOCK_PATH;
-  if (/checklist|tasks|todo|plan/i.test(topic)) return CHECKLIST_PATH;
-  if (/goal|track|target/i.test(topic)) return TARGET_PATH;
   if (/flight|plane|travel|trip|journey|vacation/i.test(topic)) return 'M22 2l-11 11M22 2l-7 20-4-9-9-4 20-7Z';
   if (/calendar|event|appointment|deadline/i.test(topic)) return 'M4 5h16v15H4zM4 10h16M8 3v4M16 3v4';
-  if (/cart|shop|shopping|store|buy|grocery|groceries/i.test(topic)) return CART_PATH;
+  if (/\b(?:carts?|shop|shopping|store|buy|grocery|groceries)\b/i.test(topic)) return CART_PATH;
+  if (/github/i.test(topic)) return GITHUB_PATH;
   if (/money|wallet|bank|budget|payment|expense|invoice|finance|price|spend|bill/i.test(topic)) return 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM9.5 9.2c.6-1 1.4-1.4 2.5-1.4 1.4 0 2.5.8 2.5 2 0 2.8-5 1.8-5 4.4 0 1.2 1.1 2 2.6 2 1.2 0 2.1-.5 2.7-1.5M12 5.5v13';
   if (/flame|fire|workout|streak|exercise|gym/i.test(topic)) return FLAME_PATH;
   if (/heart|health|medical|doctor|yoga|sleep/i.test(topic)) return 'M12 20.5S5 16 3.5 11.5A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5C19 16 12 20.5 12 20.5Z';
@@ -64,6 +62,25 @@ export function panelIconPath(title: unknown, symbol?: unknown): string {
   if (/bug|debug|code|coding|develop/i.test(topic)) return 'M8 6l-5 6 5 6M16 6l5 6-5 6M13.5 4l-3 16';
   if (/user|contact|person|people|friend|family/i.test(topic)) return 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM5 20a7 7 0 0 1 14 0';
   if (/globe|website|internet|online/i.test(topic)) return 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3.5 12h17M12 3c2.4 2.6 3.6 5.7 3.6 9s-1.2 6.4-3.6 9c-2.4-2.6-3.6-5.7-3.6-9S9.6 5.6 12 3Z';
+  if (/countdown|clock|timer|time/i.test(topic)) return CLOCK_PATH;
+  if (/\b(?:checklist|tasks?|todos?|plans?|planning)\b/i.test(topic)) return CHECKLIST_PATH;
+  if (/goal|track|target/i.test(topic)) return TARGET_PATH;
+}
+
+export function panelIconPath(title: unknown, symbol?: unknown): string {
+  const safeTitle = typeof title === 'string' ? title : '';
+  const safeSymbol = typeof symbol === 'string' ? symbol.trim().toLowerCase() : '';
+  const strong = STRONG_SYMBOL_PATHS[safeSymbol];
+  if (strong) return strong;
+  // A chosen symbol that names a topic (heart, music, ...) is authoritative
+  // over title substrings; 'spark' matches no topic here, so it stays weak.
+  if (safeSymbol) {
+    const fromSymbol = topicIconPath(safeSymbol);
+    if (fromSymbol) return fromSymbol;
+  }
+  const topic = safeTitle + ' ' + safeSymbol;
+  const fromTopic = topicIconPath(topic);
+  if (fromTopic) return fromTopic;
   if (safeSymbol === 'spark' || safeSymbol === 'sparkles' || /spark|idea|inspir/i.test(topic)) return 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3ZM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z';
   // A stable constellation, keyed to the title rather than a shared sparkle.
   let seed = 0;

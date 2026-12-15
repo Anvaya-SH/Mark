@@ -23,7 +23,19 @@
         root.dataset.theme = theme;
         root.style.colorScheme = theme;
       } catch (e) {
-        // Private mode / no storage: tokens.css :root (dark) default applies.
+        // Private mode / no storage: apply the dark default explicitly so
+        // dataset.theme/classes match the tokens.css :root (dark) paint
+        // even when localStorage itself is what threw.
+        try {
+          var fallbackRoot = document.documentElement;
+          fallbackRoot.classList.toggle('theme-light', false);
+          fallbackRoot.classList.toggle('theme-dark', true);
+          fallbackRoot.classList.toggle('dark', true);
+          fallbackRoot.dataset.theme = 'dark';
+          fallbackRoot.style.colorScheme = 'dark';
+        } catch (e2) {
+          // tokens.css :root (dark) default still applies.
+        }
       }
     </script>
     <style>

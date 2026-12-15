@@ -4,8 +4,7 @@ import { bubbleTransition, DUR, EASE_BUBBLE, EASE_ENTER, EASE_SCENE } from '../l
 import { useReducedMotionPreference } from '../lib/perf';
 import { readableStepLabel, readableToolLabel } from '../lib/toolActivity';
 import { useTranscriptScroll } from '../lib/useTranscriptScroll';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { MarkdownWithFallback, preloadMarkdown } from './lazyMarkdown';
 import type { AttachmentItem, ChatMessage, ConversationSummaryItem, LearnedWorkflow, LearnedWorkflowStep, LiveRunState, TaskRun, TaskRunStatus, ToolRunStep } from '@shared/types';
 import { isBrowserTaskRequest, isImplicitCuaRequest } from '@shared/cuaIntent';
 import { isExactLearnCommand, matchWorkflowExecutionIntent, parseLearnCommand } from '@shared/learnIntent';
@@ -16,6 +15,9 @@ import {
   ArrowTurnBackwardIcon,
   ComputerTerminal01Icon,
   Copy01Icon,
+  Delete01Icon,
+  PencilEdit01Icon,
+  Share01Icon,
   File01Icon,
   FolderAddIcon,
   LayoutGridIcon,
@@ -75,7 +77,7 @@ interface SlashCommand {
   hint: string;
   action?: 'new' | 'clear' | 'cua' | 'learn';
 }
-const PLACEHOLDER_SUGGESTIONS = ['Prep me for my day', 'Book a cheap flight', 'Manage and sort my email', 'Teach me something new', 'Order groceries', 'Build a research report', 'Remind me of something I forgot'];
+const PLACEHOLDER_SUGGESTIONS = ['Prep me for my day', 'Book a cheap flight', 'Manage and sort my email', 'Teach me something new', 'Order groceries', 'Build a research report', 'Remind me of something I forgot', 'What do you remember about me?'];
 const WORK_TILE_HALF = 'M7 6h12q1 0 1 1v1q0 1-1 1h-4q-1 0-1 1t-1 1H7q-1 0-1-1V7q0-1 1-1Z';
 
 const SLASH_COMMANDS: SlashCommand[] = [
@@ -118,6 +120,7 @@ interface ChatMessageMetadata {
   toolEvents?: ComputerUseToolEvent[];
   handoffBatch?: HandoffBatchSummary;
   vaultApproval?: VaultApprovalSummary;
+  memoryReceipt?: { memoryId: string; label: string };
 }
 function getMessageMetadata(msg: ChatMessage): ChatMessageMetadata | undefined {
   return (msg as ChatMessage & { metadata?: ChatMessageMetadata }).metadata;
@@ -183,6 +186,10 @@ interface ChatViewProps {
   onConnectConnector: (connectorId: string) => void;
   onOpenSettings?: () => void;
   onOpenComputerUseSettings?: () => void;
+  /** Edit one of my own messages in place (text only; does not re-run Mark). */
+  onEditMessage?: (msgId: string, content: string) => Promise<void> | void;
+  /** Delete a message from this chat. */
+  onDeleteMessage?: (msgId: string) => Promise<void> | void;
   blurredForCreatePanel?: boolean;
 }
 function formatDateDivider(iso: string): string {
@@ -196,6 +203,7 @@ function formatDateDivider(iso: string): string {
 type MessageActions = Pick<ChatViewProps,
   | 'onSendMessage' | 'onSubmitChoices' | 'onToggleActionItem' | 'onPayOrder' | 'onEndCall'
   | 'onOpenSite' | 'onConnectConnector' | 'onOpenScheduledTask' | 'onOpenConnectors'
+  | 'onEditMessage' | 'onDeleteMessage'
 >;
 
 interface MessageRowProps {
@@ -225,7 +233,12 @@ const MessageRow = React.memo(function MessageRow({
   const {
     onSendMessage, onSubmitChoices, onToggleActionItem, onPayOrder, onEndCall,
     onOpenSite, onConnectConnector, onOpenScheduledTask, onOpenConnectors,
+    onEditMessage, onDeleteMessage,
   } = actions;
+  const [receiptUndone, setReceiptUndone] = React.useState(false);
+  const [editing, setEditing] = React.useState(false);
+  const [editDraft, setEditDraft] = React.useState('');
+  const [deleteArmed, setDeleteArmed] = React.useState(false);
   const time = formatMessageTime(msg.createdAt);
   const isUser = msg.role === 'user';
   const hasFooterAttachment = Boolean(msg.presentation?.triggeredChip || msg.presentation?.ctaButton);
@@ -275,7 +288,7 @@ const MessageRow = React.memo(function MessageRow({
           : showBubbleAfterCard
             ? 'mt-3 ml-0'
             : ''
-      }`}
+      } ${highlighted ? '' : 'message-cv'}`}
     >
       <div
         data-testid="message-bubble"
@@ -288,10 +301,39 @@ const MessageRow = React.memo(function MessageRow({
               : 'var(--bubble-agent-bg)',
         }}
       >
+        {editing ? (
+          <form
+            data-testid="message-edit-form"
+            className="flex min-w-[220px] flex-col gap-2"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const content = editDraft.trim();
+              if (!content) return;
+              try {
+                await onEditMessage?.(msg.id, content);
+                setEditing(false);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : 'Could not edit message');
+              }
+            }}
+          >
+            <textarea
+              autoFocus
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); }}
+              aria-label="Edit message"
+              rows={Math.min(8, Math.max(2, editDraft.split('\n').length))}
+              className="w-full resize-y rounded-[14px] bg-transparent px-1 py-0.5 text-[15px] leading-[19px] text-[var(--text-primary)] outline-none"
+            />
+            <div className="flex items-center gap-2 self-end">
+              <Button type="button" size="sm" material="clear" onClick={() => setEditing(false)}>Cancel</Button>
+              <Button type="submit" size="sm" material="tinted" className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]">Save</Button>
+            </div>
+          </form>
+        ) : (
         <div data-testid="message-text" className="mark-prose prose prose-sm max-w-none [&_p]:m-0 [&_p+p]:mt-2 [&_a]:underline">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            components={{
+          <MarkdownWithFallback content={msg.content} components={{
               a: ({ href, children }) => {
                 if (href?.startsWith('#mark:') || href?.startsWith('#mark:')) {
                   const prompt = decodeURIComponent(href.replace(/^#(mark|mark):/, ''));
@@ -321,13 +363,12 @@ const MessageRow = React.memo(function MessageRow({
                 </div>
               ),
               img: ({ src, alt }) => (
-                <img src={src} alt={alt ?? ''} className="h-auto max-w-full" />
+                <img src={src} alt={alt ?? ''} loading="lazy" decoding="async" className="h-auto max-w-full" />
               ),
             }}
-          >
-            {msg.content}
-          </ReactMarkdown>
+          />
         </div>
+        )}
         {/* Onboarding prompt pills */}
         {msg.prompts && msg.prompts.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
@@ -366,6 +407,59 @@ const MessageRow = React.memo(function MessageRow({
           >
             {copied ? <MarkCheckIcon size={14} /> : <HugeiconsIcon icon={Copy01Icon} size={14} />}
           </ButtonGroupItem>
+          <ButtonGroupItem
+            onClick={async () => {
+              const text = `${isUser ? 'You' : 'Mark'}: ${msg.content}`;
+              try {
+                if (navigator.share) {
+                  await navigator.share({ text });
+                  return;
+                }
+                throw new Error('no native share');
+              } catch {
+                try {
+                  await navigator.clipboard.writeText(text);
+                  toast.success('Message copied for sharing');
+                } catch {
+                  toast.error('Could not copy message');
+                }
+              }
+            }}
+            aria-label="Share message"
+          >
+            <HugeiconsIcon icon={Share01Icon} size={14} />
+          </ButtonGroupItem>
+          {isUser && onEditMessage && (
+            <ButtonGroupItem
+              onClick={() => { setDeleteArmed(false); setEditDraft(msg.content); setEditing(true); }}
+              aria-label="Edit message"
+            >
+              <HugeiconsIcon icon={PencilEdit01Icon} size={14} />
+            </ButtonGroupItem>
+          )}
+          {onDeleteMessage && (
+            <ButtonGroupItem
+              onClick={() => {
+                if (!deleteArmed) {
+                  setDeleteArmed(true);
+                  window.setTimeout(() => setDeleteArmed(false), 3000);
+                  return;
+                }
+                setDeleteArmed(false);
+                void (async () => {
+                  try {
+                    await onDeleteMessage(msg.id);
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : 'Could not delete message');
+                  }
+                })();
+              }}
+              aria-label={deleteArmed ? 'Confirm delete message' : 'Delete message'}
+              className={deleteArmed ? 'text-rose-400' : undefined}
+            >
+              {deleteArmed ? <span className="px-1 text-[11px] font-medium">Delete?</span> : <HugeiconsIcon icon={Delete01Icon} size={14} />}
+            </ButtonGroupItem>
+          )}
           {!isUser && msg.toolRuns && msg.toolRuns.length > 0 && (
             <ButtonGroupItem
               onClick={() => setInspectedRuns(msg.toolRuns || null)}
@@ -393,7 +487,7 @@ const MessageRow = React.memo(function MessageRow({
         animate={{ opacity: 1 }}
         transition={bubbleTransition(isUser)}
         className={`group flex min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'} ${
-          highlighted ? 'ring-2 ring-[var(--color-info)] rounded-2xl' : ''
+          highlighted ? 'ring-2 ring-[var(--color-info)] rounded-2xl' : 'message-cv'
         }`}
       >
         {/* Quoted reply parent */}
@@ -415,6 +509,7 @@ const MessageRow = React.memo(function MessageRow({
                   key={att.id}
                   src={att.url}
                   alt={att.name}
+                  decoding="async"
                   className="max-h-48 max-w-[min(260px,100%)] rounded-2xl border border-[var(--stroke-primary)] object-cover"
                 />
               ) : (
@@ -439,9 +534,7 @@ const MessageRow = React.memo(function MessageRow({
               style={{ backgroundColor: 'var(--bubble-agent-bg)' }}
             >
               <div className="mark-prose prose prose-sm max-w-none [&_p]:m-0 [&_p+p]:mt-2">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
+                <MarkdownWithFallback content={msg.presentation.intro} components={{
                     pre: ({ children }) => (
                       <pre className="max-w-full overflow-x-auto">{children}</pre>
                     ),
@@ -451,12 +544,10 @@ const MessageRow = React.memo(function MessageRow({
                       </div>
                     ),
                     img: ({ src, alt }) => (
-                      <img src={src} alt={alt ?? ''} className="h-auto max-w-full" />
+                      <img src={src} alt={alt ?? ''} loading="lazy" decoding="async" className="h-auto max-w-full" />
                     ),
                   }}
-                >
-                  {msg.presentation.intro}
-                </ReactMarkdown>
+                />
               </div>
             </div>
           </div>
@@ -469,7 +560,8 @@ const MessageRow = React.memo(function MessageRow({
             meta?.computerUseScreenshot ||
             (meta?.toolEvents && meta.toolEvents.length > 0) ||
             meta?.handoffBatch ||
-            meta?.vaultApproval;
+            meta?.vaultApproval ||
+            meta?.memoryReceipt;
           if (!hasReceipts) {
             return null;
           }
@@ -507,6 +599,28 @@ const MessageRow = React.memo(function MessageRow({
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+              {meta?.memoryReceipt && !receiptUndone && (
+                <div
+                  data-testid="memory-receipt"
+                  className="surface-thin modeT flex items-center justify-between gap-2 rounded-[12px] border border-[var(--stroke-secondary)] px-3 py-1.5 text-[12px]"
+                >
+                  <span className="min-w-0 truncate text-[var(--text-secondary)]">
+                    Memory updated: <span className="text-[var(--text-primary)]">{meta.memoryReceipt.label}</span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="memory-receipt-undo"
+                    aria-label="Undo memory save"
+                    onClick={async () => {
+                      try { await api.deleteMemory(meta.memoryReceipt!.memoryId); } catch { /* chip still dismisses locally */ }
+                      setReceiptUndone(true);
+                    }}
+                    className="press-scale shrink-0 cursor-pointer font-medium text-[var(--text-primary)] hover:opacity-80"
+                  >
+                    Undo
+                  </button>
                 </div>
               )}
               {meta?.vaultApproval && (
@@ -652,7 +766,7 @@ const MessageRow = React.memo(function MessageRow({
                 {msg.presentation.triggeredChip && (
                   <div
                     data-testid="triggered-chip"
-                    className="surface-regular mark-pill-slide inline-flex items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] shadow-xs"
+                    className="surface-regular mark-pill-slide inline-flex max-w-full [overflow-wrap:anywhere] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] shadow-xs"
                   >
                     {msg.presentation.triggeredChip.verb && (
                       <span className="font-semibold text-[var(--text-primary)]">
@@ -737,6 +851,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onConnectConnector,
   onOpenSettings,
   onOpenComputerUseSettings,
+  onEditMessage,
+  onDeleteMessage,
   onOpenBrowserForLearn,
   learnReview,
   blurredForCreatePanel = false,
@@ -747,6 +863,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // Read-once on mount only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Warm the markdown chunk while the shell settles so messages rarely
+  // paint through the plain-text Suspense fallback.
+  useEffect(() => { preloadMarkdown(); }, []);
   const [input, setInput] = useState(() => retainedCuaDraft?.literal ?? '');
   const [surprise, setSurprise] = useState<Surprise | null>(null);
   useEffect(() => {
@@ -771,7 +890,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (!showSuggestions) return;
     const id = setInterval(() => {
-      if (!document.hidden) setSuggestionIdx((i) => (i + 1) % PLACEHOLDER_SUGGESTIONS.length);
+      if (!document.hidden) setSuggestionIdx((i) => (i + 1) % (PLACEHOLDER_SUGGESTIONS.length + 1));
     }, 4200);
     return () => clearInterval(id);
   }, [showSuggestions]);
@@ -858,6 +977,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, []);
   const messageMap = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   const seenIdsRef = useRef<Set<string>>(new Set());
+  // Seed the first batch synchronously: rows already present at mount are
+  // history, never new arrivals — even before historyLength lands. The
+  // post-commit effect below alone would be too late for that first paint.
+  const primedRef = useRef(false);
+  if (!primedRef.current) {
+    primedRef.current = true;
+    for (const m of messages) seenIdsRef.current.add(m.id);
+  }
   useEffect(() => {
     for (const m of messages) seenIdsRef.current.add(m.id);
   }, [messages]);
@@ -1447,6 +1574,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handlers = {
     onSendMessage, onSubmitChoices, onToggleActionItem, onPayOrder, onEndCall,
     onOpenSite, onConnectConnector, onOpenScheduledTask, onOpenConnectors,
+    onEditMessage, onDeleteMessage,
   };
   const latest = useRef(handlers);
   React.useLayoutEffect(() => { latest.current = handlers; });
@@ -1460,6 +1588,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onConnectConnector: (...args) => latest.current.onConnectConnector(...args),
     onOpenScheduledTask: (...args) => latest.current.onOpenScheduledTask(...args),
     onOpenConnectors: (...args) => latest.current.onOpenConnectors(...args),
+    onEditMessage: (...args) => latest.current.onEditMessage?.(...args),
+    onDeleteMessage: (...args) => latest.current.onDeleteMessage?.(...args),
   }), []);
 
   const lastMessageId = messages.at(-1)?.id;

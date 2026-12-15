@@ -97,15 +97,15 @@ describe('createInMemoryNotificationStore', () => {
     expect(store.list()).toHaveLength(3);
   });
 
-  it('does not coalesce back into an older record when the newest unread has a different kind', () => {
+  it('coalesces into the newest MATCHING record even when another kind intervenes (B21 semantics)', () => {
     const store = createInMemoryNotificationStore();
     const agent = store.push({ kind: 'agent_response', title: 'Agent', conversationId: 'conv-1', nowIso: iso(0) });
     store.push({ kind: 'system', title: 'System', conversationId: 'conv-1', nowIso: iso(2_000) });
     const again = store.push({ kind: 'agent_response', title: 'Agent again', conversationId: 'conv-1', nowIso: iso(4_000) });
 
-    expect(again.id).not.toBe(agent.id);
-    expect(store.list()).toHaveLength(3);
-    expect(store.list().find((r) => r.id === agent.id)?.count).toBe(1);
+    expect(again.id).toBe(agent.id);
+    expect(store.list()).toHaveLength(2);
+    expect(store.list().find((r) => r.id === agent.id)?.count).toBe(2);
   });
 
   it('unreadCount and markAllRead: stamps readAt once, returns the updated count, and re-arms coalescing', () => {

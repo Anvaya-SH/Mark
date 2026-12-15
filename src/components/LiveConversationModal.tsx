@@ -422,6 +422,18 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
     setMuted(false);
     setErrorMsg(null);
     setWs('connecting');
+    clearConnectTimeout();
+    // The 10s budget covers the whole connecting phase (mic permission +
+    // socket open), not just the socket: a permission prompt that is never
+    // answered must not spin on "Connecting…" forever. stopLiveAudio bumps
+    // the session, so a late getUserMedia resolution after timeout/cancel
+    // is discarded by the session guard below (tracks stopped, no socket).
+    connectTimeoutRef.current = setTimeout(() => {
+      if (liveSessionRef.current !== session || wsStatusRef.current !== 'connecting') return;
+      stopLiveAudio();
+      setWs('error');
+      setErrorMsg('Live connection timed out. Check your connection and try again, or use Push-to-Talk.');
+    }, LIVE_CONNECT_TIMEOUT_MS);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -443,16 +455,9 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
           : config.wsEndpoint;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
-      clearConnectTimeout();
-      connectTimeoutRef.current = setTimeout(() => {
-        if (liveSessionRef.current !== session || wsStatusRef.current !== 'connecting') return;
-        stopLiveAudio();
-        setWs('error');
-        setErrorMsg('Live connection timed out. Check your connection and try again, or use Push-to-Talk.');
-      }, LIVE_CONNECT_TIMEOUT_MS);
 
       ws.onopen = () => {
-        if (liveSessionRef.current !== session) return;
+        if (liveSessionRef.current !== session || !openRef.current) return;
         clearConnectTimeout();
         setWs('connected');
         const modelName = config.liveModel.startsWith('models/')
@@ -488,7 +493,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
               systemInstruction: {
                 parts: [
                   {
-                    text: 'You are Mark by Anvaya.sh — keep replies concise (1-2 crisp sentences), direct, and genuinely helpful.',
+                    text: `You are Mark by Anvaya.sh — keep replies concise (1-2 crisp sentences), direct, and genuinely helpful.${(config as { vibeFragment?: string }).vibeFragment ? `\n\n${(config as { vibeFragment?: string }).vibeFragment}` : ''}`, 
                   },
                 ],
               },
@@ -512,6 +517,10 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
             };
           };
           const parts = msg.serverContent?.modelTurn?.parts || [];
+          // Frames that land after End/timeout/close belong to a dead
+          // session: never append or play them (playback would even
+          // recreate an AudioContext behind the closed modal).
+          if (liveSessionRef.current !== session || !openRef.current || wsStatusRef.current !== 'connected') return;
           for (const part of parts) {
             if (part.text) appendEntry('assistant', part.text);
             if (part.inlineData?.data) playPcm24k(part.inlineData.data);
@@ -523,6 +532,13 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
 
       ws.onerror = () => {
         if (liveSessionRef.current !== session || intentionalCloseRef.current) return;
+        clearConnectTimeout();
+        // Tear the mic/processor/playback down with the socket: leaving
+        // them running kept audioLevel moving over an error status and
+        // leaked tracks into the next attempt. stopLiveAudio bumps the
+        // session (so the trailing onclose is ignored) and re-derives
+        // status, so re-assert the honest error afterwards.
+        stopLiveAudio();
         setWs('error');
         setErrorMsg('Gemini Live WebSocket connection failed. Check your Gemini API Key or use Push-to-Talk.');
       };
@@ -538,7 +554,13 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
         if (!intentional && prev === 'connected') {
           appendEntry('system', 'Live stream ended.');
         }
-        setWs(liveStatusOnSocketClose(prev, intentional));
+        const next = liveStatusOnSocketClose(prev, intentional);
+        // An unexpected drop must also stop the mic/processor/playback —
+        // otherwise tracks leak into a later attempt and audioLevel keeps
+        // moving over the ended/error status. stopLiveAudio re-derives
+        // status from the still-current one, so re-assert next after it.
+        stopLiveAudio();
+        setWs(next);
       };
 
       const audioCtx = new AudioContext({ sampleRate: 16000 });
@@ -549,6 +571,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       processorRef.current = processor;
 
       processor.onaudioprocess = (e) => {
+        if (liveSessionRef.current !== session) return;
         const input = e.inputBuffer.getChannelData(0);
         let peak = 0;
         const pcm16 = new Int16Array(input.length);
@@ -577,6 +600,10 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       source.connect(processor);
       processor.connect(audioCtx.destination);
     } catch (err) {
+      // A failure landing after Cancel/timeout/close (session bumped or
+      // modal shut) must not resurrect an error over the idle/ended state
+      // the user actually chose.
+      if (liveSessionRef.current !== session || !openRef.current) return;
       stopLiveAudio();
       setWs('error');
       setErrorMsg(err instanceof Error ? err.message : 'Microphone access denied or unavailable.');
@@ -587,6 +614,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
     const next = !mutedRef.current;
     mutedRef.current = next;
     setMuted(next);
+    if (next) setAudioLevel(0);
     for (const track of streamRef.current?.getAudioTracks() ?? []) track.enabled = !next;
   }, []);
   const runVoiceTurn = async (text: string) => {
@@ -612,7 +640,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
         }
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Live turn failed.');
+      if (openRef.current) setErrorMsg(err instanceof Error ? err.message : 'Live turn failed.');
     } finally {
       setBusyTurn(false);
     }
@@ -634,17 +662,31 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       }
       const rec = new MediaRecorder(stream);
       pttChunksRef.current = [];
+      let recFailed = false;
+      rec.onerror = () => {
+        recFailed = true;
+        for (const t of stream.getTracks()) t.stop();
+        if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
+        if (pttGenerationRef.current === generation && !pttDiscardRef.current && openRef.current) {
+          setPttRecording(false);
+          setErrorMsg('Recording failed. Check the microphone and try Push-to-Talk again.');
+        }
+      };
       rec.ondataavailable = (e) => {
         if (e.data.size > 0) pttChunksRef.current.push(e.data);
       };
       rec.onstop = async () => {
         for (const t of stream.getTracks()) t.stop();
-        if (pttDiscardRef.current || !openRef.current) return;
+        if (recFailed || pttDiscardRef.current || !openRef.current) return;
         const blob = new Blob(pttChunksRef.current, { type: rec.mimeType || 'audio/webm' });
         if (blob.size === 0) return;
+        const stopGeneration = pttGenerationRef.current;
         setBusyTurn(true);
         try {
           const tr = await api.transcribeAudio(blob, 'voice-turn.webm');
+          // Closed (or a newer recording started) while transcription was
+          // in flight: discard the result — no turn, no speech, no error.
+          if (pttGenerationRef.current !== stopGeneration || pttDiscardRef.current || !openRef.current) return;
           if (tr.ok && tr.text) {
             await runVoiceTurn(tr.text);
           } else if ((tr as { needsKey?: boolean }).needsKey || /groq|key/i.test(tr.error || '')) {
@@ -653,15 +695,25 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
             setErrorMsg(tr.error || 'Could not transcribe audio.');
           }
         } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Voice transcription failed.');
+          if (pttGenerationRef.current === stopGeneration && openRef.current) {
+            setErrorMsg(err instanceof Error ? err.message : 'Voice transcription failed.');
+          }
         } finally {
           setBusyTurn(false);
         }
       };
       mediaRecorderRef.current = rec;
-      rec.start();
+      try {
+        rec.start();
+      } catch (startErr) {
+        for (const t of stream.getTracks()) t.stop();
+        if (mediaRecorderRef.current === rec) mediaRecorderRef.current = null;
+        throw startErr;
+      }
       setPttRecording(true);
     } catch (err) {
+      if (pttGenerationRef.current !== generation || !openRef.current) return;
+      setPttRecording(false);
       setErrorMsg(err instanceof Error ? err.message : 'Microphone access denied.');
     }
   };
@@ -689,7 +741,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       : 'Live setup unavailable — Push-to-Talk and typing still work';
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && handleClose()}>
       <DialogContent
         className="w-[min(92vw,480px)] !max-w-none max-h-[90dvh] flex flex-col max-sm:p-4"
         data-testid="live-conversation-modal"
@@ -772,7 +824,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
                     className="min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                     icon={<HugeiconsIcon icon={Key01Icon} />}
                     onClick={() => {
-                      onClose();
+                      handleClose();
                       onOpenApiKeys();
                     }}
                     data-testid="live-open-api-keys"

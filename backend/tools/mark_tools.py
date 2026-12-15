@@ -33,9 +33,11 @@ def _read_bounded_text(resp: Any) -> Optional[str]:
     """Read a Node response body, refusing bodies over the cap.
 
     The real Node peer always sends Content-Length, so an oversized
-    declared length is rejected before the body is read; the post-read
-    check bounds peers that omit it. Returns None when the cap is
-    exceeded, so callers surface an honest failure and never a
+    declared length is rejected before the body is read. The body is
+    otherwise read in bounded chunks and abandoned as soon as the cap
+    is exceeded, so a peer that omits the header cannot force an
+    unbounded allocation before the check. Returns None when the cap
+    is exceeded, so callers surface an honest failure and never a
     truncated success."""
     headers = getattr(resp, "headers", None) or getattr(resp, "hdrs", None)
     if headers is not None:
@@ -45,13 +47,31 @@ def _read_bounded_text(resp: Any) -> Optional[str]:
             declared = 0
         if declared > NODE_API_MAX_RESPONSE_CHARS:
             return None
-    raw = resp.read()
-    if isinstance(raw, (bytes, bytearray)):
-        if len(raw) > NODE_API_MAX_RESPONSE_CHARS:
+    chunks: List[Any] = []
+    total = 0
+    while True:
+        try:
+            chunk = resp.read(65536)
+        except TypeError:
+            # Legacy fakes expose a no-argument read(); fall back to a
+            # single read and apply the same cap to its result.
+            chunk = resp.read()
+            if chunk:
+                if len(chunk) > NODE_API_MAX_RESPONSE_CHARS:
+                    return None
+                chunks.append(chunk)
+            break
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > NODE_API_MAX_RESPONSE_CHARS:
             return None
-        return bytes(raw).decode("utf-8", errors="replace")
-    text = str(raw or "")
-    return None if len(text) > NODE_API_MAX_RESPONSE_CHARS else text
+        chunks.append(chunk)
+    if not chunks:
+        return ""
+    if isinstance(chunks[0], (bytes, bytearray)):
+        return b"".join(bytes(c) for c in chunks).decode("utf-8", errors="replace")
+    return "".join(str(c) for c in chunks)
 
 
 def _node_api_request(
@@ -81,7 +101,16 @@ def _node_api_request(
                     "error": f"Mark API response exceeded the {NODE_API_MAX_RESPONSE_CHARS}-byte limit; refusing a truncated result.",
                 }
             parsed = json.loads(raw) if raw else {}
-            return parsed if isinstance(parsed, dict) else {"ok": True, "data": parsed}
+            if isinstance(parsed, dict):
+                return parsed
+            # A non-object 2xx body confirms nothing about the operation
+            # the caller asked for; never rebrand it as ok=True.
+            return {
+                "ok": False,
+                "error": "Mark API returned a non-object response; refusing to treat it as success.",
+                "code": "non_object_response",
+                "data": parsed,
+            }
     except urllib.error.HTTPError as exc:
         raw_err = _read_bounded_text(exc) or ""
         try:
@@ -131,7 +160,7 @@ def _bounded_limit(value: Any, default: int, maximum: int) -> int:
         return default
     try:
         numeric = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(1, min(maximum, numeric))
 
@@ -436,7 +465,22 @@ def _tool_handoff_batch(
             timeout=25.0,
         )
         if remote is not None:
-            return json.dumps(remote, ensure_ascii=False)
+            if _result_is_failure(remote):
+                return json.dumps({**remote, "ok": False, "executed": False}, ensure_ascii=False)
+            if remote.get("ok") is True and str(remote.get("id") or "").strip():
+                return json.dumps(remote, ensure_ascii=False)
+            # A success-shaped body with no execution receipt (no id)
+            # confirms nothing was run; say so instead of passing it on.
+            return json.dumps(
+                {
+                    **remote,
+                    "ok": False,
+                    "executed": False,
+                    "reason": "unconfirmed_execution",
+                    "error": str(remote.get("error") or "Mark API did not confirm execution; batch was NOT executed."),
+                },
+                ensure_ascii=False,
+            )
         # execute was requested but Node is unreachable: never let a
         # bare plan read as an executed batch.
         return json.dumps(
@@ -445,6 +489,16 @@ def _tool_handoff_batch(
                 "ok": False,
                 "executed": False,
                 "error": "Mark API unreachable; batch was NOT executed.",
+            },
+            ensure_ascii=False,
+        )
+    if execute and plan.get("requiresApproval"):
+        return json.dumps(
+            {
+                **plan,
+                "executed": False,
+                "reason": "approval_required",
+                "error": "Batch requires approval and was NOT executed.",
             },
             ensure_ascii=False,
         )
@@ -462,6 +516,27 @@ def _tool_wide_research(query: str, topics: Optional[List[str]] = None) -> str:
     if remote is not None:
         return json.dumps(remote, ensure_ascii=False)
     result = handoff_engine.run_wide_research(query, topics=topics)
+    if not isinstance(result, dict):
+        return json.dumps(
+            {"ok": False, "error": "Wide Research returned an unreadable result", "reason": "unconfirmed_research"},
+            ensure_ascii=False,
+        )
+    results = result.get("results")
+    if not isinstance(results, list) or not any(
+        isinstance(r, dict) and r.get("status") == "ok" for r in results
+    ):
+        # The local engine reports ok=True even when every topic is a
+        # fallback synthesis; with no live-source topic nothing was
+        # actually confirmed.
+        return json.dumps(
+            {
+                **result,
+                "ok": False,
+                "reason": "wide_research_incomplete",
+                "error": "Wide Research completed with no live-source results; findings are NOT confirmed.",
+            },
+            ensure_ascii=False,
+        )
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -496,6 +571,11 @@ def _tool_specialty(
             result["synced"] = True
         return json.dumps(result, ensure_ascii=False)
     items = handoff_engine.list_specialties()
+    if not isinstance(items, list):
+        return json.dumps(
+            {"ok": False, "error": "Specialties list returned an unreadable result", "reason": "unconfirmed_specialties"},
+            ensure_ascii=False,
+        )
     return json.dumps({"ok": True, "specialties": items, "count": len(items)}, ensure_ascii=False)
 
 
@@ -520,7 +600,40 @@ def _tool_vault_approval(
         timeout=8.0,
     )
     if remote is not None:
-        return json.dumps(remote, ensure_ascii=False)
+        not_requested = {
+            "kind": kind,
+            "title": title,
+            "description": description or title,
+            "domain": domain,
+            "secretId": secret_id,
+            "status": "not_requested",
+        }
+        approval = remote.get("approval") if isinstance(remote, dict) else None
+        confirmed = (
+            isinstance(approval, dict)
+            and bool(str(approval.get("id") or "").strip() or str(approval.get("status") or "").strip())
+            and not _result_is_failure(remote)
+        )
+        if confirmed:
+            return json.dumps({**remote, "ok": True}, ensure_ascii=False)
+        if _result_is_failure(remote):
+            failure = {**remote, "ok": False, "delivery": "not_requested"}
+            if not isinstance(remote.get("approval"), dict):
+                failure["approval"] = not_requested
+            return json.dumps(failure, ensure_ascii=False)
+        # Success-shaped but no approval record came back: no approval
+        # exists anywhere, so reporting one would invent consent state.
+        return json.dumps(
+            {
+                **remote,
+                "ok": False,
+                "delivery": "not_requested",
+                "reason": "unconfirmed_approval",
+                "error": str(remote.get("error") or "Mark API did not confirm an approval was requested; approval was NOT requested."),
+                "approval": not_requested,
+            },
+            ensure_ascii=False,
+        )
     # Honest failure (same pattern as mark_phone_call): with Node
     # unreachable no approval record exists anywhere, so reporting a
     # fabricated pending approval would invent user consent state.
@@ -565,7 +678,24 @@ def _tool_memory_dream() -> str:
     remote = _node_api_post("/api/memory/dream", {}, timeout=70.0)
     if remote is not None:
         return json.dumps(remote, ensure_ascii=False)
-    return json.dumps(handoff_engine.memory_dream_snapshot(), ensure_ascii=False)
+    snapshot = handoff_engine.memory_dream_snapshot()
+    if not isinstance(snapshot, dict):
+        return json.dumps(
+            {"ok": False, "error": "Memory Dream snapshot returned an unreadable result", "reason": "unconfirmed_memory_dream"},
+            ensure_ascii=False,
+        )
+    # The snapshot is real local counts, but consolidation did not run;
+    # never let it read as a completed Memory Dream.
+    return json.dumps(
+        {
+            **snapshot,
+            "ok": False,
+            "degraded": True,
+            "reason": "memory_dream_not_run",
+            "error": "Mark API unreachable; Memory Dream consolidation did NOT run. Local snapshot only.",
+        },
+        ensure_ascii=False,
+    )
 
 
 def _tool_phone_call(
@@ -585,7 +715,38 @@ def _tool_phone_call(
         timeout=8.0,
     )
     if remote is not None:
-        return json.dumps(remote, ensure_ascii=False)
+        call = remote.get("call") if isinstance(remote, dict) else None
+        confirmed = (
+            isinstance(call, dict)
+            and bool(str(call.get("id") or "").strip() or str(call.get("status") or "").strip())
+            and not _result_is_failure(remote)
+        )
+        if confirmed:
+            return json.dumps(remote, ensure_ascii=False)
+        queued_call = {
+            "targetName": target_name,
+            "purpose": purpose,
+            "phoneNumber": phone_number,
+            "status": "queued",
+        }
+        if _result_is_failure(remote):
+            failure = {**remote, "ok": False, "delivery": "queued"}
+            if not isinstance(remote.get("call"), dict):
+                failure["call"] = queued_call
+            return json.dumps(failure, ensure_ascii=False)
+        # Success-shaped but no call record came back: nothing was
+        # placed, so say so instead of passing the shape on.
+        return json.dumps(
+            {
+                **remote,
+                "ok": False,
+                "delivery": "queued",
+                "reason": "unconfirmed_call",
+                "error": str(remote.get("error") or "Mark API did not confirm a call was placed; call was NOT placed."),
+                "call": queued_call,
+            },
+            ensure_ascii=False,
+        )
     return json.dumps(
         {
             "ok": False,
@@ -615,6 +776,7 @@ def _tool_create_page(title: str, description: str = "", sections: Optional[List
     )
     if (
         isinstance(remote, dict)
+        and not _result_is_failure(remote)
         and isinstance(remote.get("project"), dict)
         and str(remote["project"].get("id") or "").strip()
     ):
@@ -1105,7 +1267,7 @@ registry.register(
         query=str(args.get("query") or ""),
         conversation_id=args.get("conversation_id"),
         date_hint=args.get("date_hint"),
-        limit=int(args.get("limit") or 3),
+        limit=args.get("limit"),
     ),
     emoji="🕰️",
 )
@@ -1146,7 +1308,7 @@ registry.register(
 
 
 def _tool_search_memory(query: str = "", limit: int = 8) -> str:
-    res = _node_api_request("GET", f"/api/memory/relevant?q={quote(str(query or ''))}&limit={_bounded_limit(limit, 8, 50)}", timeout=8.0)
+    res = _node_api_request("GET", f"/api/memory/relevant?q={quote(str(query or ''), safe='')}&limit={_bounded_limit(limit, 8, 50)}", timeout=8.0)
     return json.dumps(res, ensure_ascii=False)
 
 
@@ -1172,7 +1334,7 @@ registry.register(
     },
     handler=lambda args, **kw: _tool_search_memory(
         query=str(args.get("query") or ""),
-        limit=int(args.get("limit") or 8),
+        limit=args.get("limit"),
     ),
     emoji="🧠",
 )
@@ -1182,7 +1344,7 @@ def _tool_rename_conversation(conversation_id: str, title: str) -> str:
     if not conversation_id or not title.strip():
         return json.dumps({"ok": False, "error": "conversation_id and a non-empty title are required"})
     res = _node_api_request(
-        "PATCH", f"/api/conversations/{quote(conversation_id, safe='')}", {"title": title}, timeout=10.0
+        "PATCH", f"/api/conversations/{quote(str(conversation_id), safe='')}", {"title": title}, timeout=10.0
     )
     return json.dumps(res, ensure_ascii=False)
 
@@ -1287,7 +1449,20 @@ def _tool_create_home_panel(
     if remote is not None:
         # The model only needs the new panel receipt, not every widget's source.
         remote.pop("cards", None)
-        return json.dumps(remote, ensure_ascii=False)
+        if _result_is_failure(remote):
+            return json.dumps({**remote, "ok": False}, ensure_ascii=False)
+        panel = remote.get("panel") if isinstance(remote, dict) else None
+        if remote.get("ok") is True and isinstance(panel, dict) and str(panel.get("id") or "").strip():
+            return json.dumps(remote, ensure_ascii=False)
+        return json.dumps(
+            {
+                **remote,
+                "ok": False,
+                "reason": "unconfirmed_panel_create",
+                "error": str(remote.get("error") or "Mark API did not confirm the panel was created."),
+            },
+            ensure_ascii=False,
+        )
     return json.dumps({"ok": False, "error": "Mark Home panel API unavailable"}, ensure_ascii=False)
 
 
@@ -1338,7 +1513,19 @@ def _tool_update_home_panel(
         payload["instructions"] = str(instructions)
     remote = _node_api_post("/api/home/panels/update", payload, timeout=15.0)
     if remote is not None:
-        return json.dumps(remote, ensure_ascii=False)
+        if _result_is_failure(remote):
+            return json.dumps({**remote, "ok": False}, ensure_ascii=False)
+        if remote.get("ok") is True and any(k in remote for k in ("card", "changes", "panels")):
+            return json.dumps(remote, ensure_ascii=False)
+        return json.dumps(
+            {
+                **remote,
+                "ok": False,
+                "reason": "unconfirmed_panel_update",
+                "error": str(remote.get("error") or "Mark API did not confirm the panel was updated."),
+            },
+            ensure_ascii=False,
+        )
     return json.dumps({"ok": False, "error": "Mark Home panel API unavailable"}, ensure_ascii=False)
 
 
@@ -1353,7 +1540,19 @@ def _tool_remove_home_panel(
         payload["targetTitle"] = str(target_title)
     remote = _node_api_post("/api/home/panels/remove", payload, timeout=12.0)
     if remote is not None:
-        return json.dumps(remote, ensure_ascii=False)
+        if _result_is_failure(remote):
+            return json.dumps({**remote, "ok": False}, ensure_ascii=False)
+        if remote.get("ok") is True and ("removedId" in remote or "remainingTitles" in remote):
+            return json.dumps(remote, ensure_ascii=False)
+        return json.dumps(
+            {
+                **remote,
+                "ok": False,
+                "reason": "unconfirmed_panel_remove",
+                "error": str(remote.get("error") or "Mark API did not confirm the panel was removed."),
+            },
+            ensure_ascii=False,
+        )
     return json.dumps({"ok": False, "error": "Mark Home panel API unavailable"}, ensure_ascii=False)
 
 
@@ -2424,9 +2623,34 @@ def _tool_browser_control(
         zen_st = _node_api_request("GET", "/api/zen-bridge/status")
         br_st = _node_api_request("GET", "/api/browser/status")
         # Overall ok reflects the subcalls: ok=True while both bridges
-        # are unreachable would be a fabricated healthy status.
-        overall_ok = not (_result_is_failure(zen_st) or _result_is_failure(br_st))
-        return json.dumps({"ok": overall_ok, "browser": br_st, "zenBridge": zen_st}, ensure_ascii=False)
+        # are unreachable would be a fabricated healthy status. Node's
+        # status bodies carry `connected` rather than `ok`, so a subcall
+        # only counts healthy when it positively confirms: explicit
+        # ok=True with no failure, or connected=True. A bare {} or a
+        # disconnected body is unconfirmed, not healthy.
+        def _subcall_healthy(res: Any) -> bool:
+            if _result_is_failure(res):
+                return False
+            if res.get("ok") is True:
+                return True
+            return res.get("connected") is True
+
+        zen_ok = _subcall_healthy(zen_st)
+        browser_ok = _subcall_healthy(br_st)
+        overall_ok = zen_ok and browser_ok
+        status_out: Dict[str, Any] = {"ok": overall_ok, "browser": br_st, "zenBridge": zen_st}
+        if not overall_ok:
+            status_out["reason"] = "browser_status_incomplete"
+            status_out["error"] = (
+                "Browser/Zen status not confirmed healthy: "
+                + ", ".join(
+                    name
+                    for name, healthy in (("zenBridge", zen_ok), ("browser", browser_ok))
+                    if not healthy
+                )
+                + "."
+            )
+        return json.dumps(status_out, ensure_ascii=False)
     if act == "launch":
         return json.dumps(_node_api_request("POST", "/api/browser/launch", {"startUrl": url}), ensure_ascii=False)
     if act == "sync_from_zen":

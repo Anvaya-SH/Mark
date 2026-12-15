@@ -147,14 +147,20 @@ def _run_cmd(
 def _http_get_json(url: str, timeout: float = 2.0) -> Any:
     req = urllib.request.Request(url, method="GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
+        raw_bytes = resp.read(5 * 1024 * 1024 + 1)
+        if len(raw_bytes) > 5 * 1024 * 1024:
+            raise ValueError("CDP response exceeds 5MiB cap")
+        raw = raw_bytes.decode("utf-8", errors="replace")
         return json.loads(raw)
 
 
 def _http_put_json(url: str, timeout: float = 2.0) -> Any:
     req = urllib.request.Request(url, method="PUT")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
+        raw_bytes = resp.read(5 * 1024 * 1024 + 1)
+        if len(raw_bytes) > 5 * 1024 * 1024:
+            raise ValueError("CDP response exceeds 5MiB cap")
+        raw = raw_bytes.decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
 
 
@@ -191,7 +197,7 @@ def get_browser_status(cdp_url: Optional[str] = None, mode: str = "browser-cdp")
         }
     except Exception as exc:
         return {
-            "ok": True,
+            "ok": False,
             "connected": False,
             "cdpUrl": base,
             "mode": mode,

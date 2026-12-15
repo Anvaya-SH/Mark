@@ -20,7 +20,10 @@ export const MetricsGridCard: React.FC<{
   subtitle?: string;
   metrics: MetricTileItem[];
 }> = ({ title, subtitle, metrics }) => {
-  const items = Array.isArray(metrics) ? metrics : ((metrics as unknown as { items?: MetricTileItem[] })?.items ?? []);
+  const rawItems = Array.isArray(metrics) ? metrics : ((metrics as unknown as { items?: MetricTileItem[] })?.items ?? []);
+  const items = (Array.isArray(rawItems) ? rawItems : []).filter(
+    (m) => m && typeof m === 'object' && (m.label || m.value !== undefined),
+  );
   if (items.length === 0) return null;
   const cols = items.length === 1 ? 'grid-cols-1' : items.length === 2 ? 'grid-cols-2' : items.length >= 4 ? 'grid-cols-2' : 'grid-cols-3';
   return (
@@ -73,7 +76,10 @@ export const TimelineCard: React.FC<{
   subtitle?: string;
   timeline: TimelineEntry[];
 }> = ({ title, subtitle, timeline }) => {
-  const entries = Array.isArray(timeline) ? timeline : ((timeline as unknown as { entries?: TimelineEntry[]; items?: TimelineEntry[] })?.entries ?? (timeline as unknown as { items?: TimelineEntry[] })?.items ?? []);
+  const rawEntries = Array.isArray(timeline) ? timeline : ((timeline as unknown as { entries?: TimelineEntry[]; items?: TimelineEntry[] })?.entries ?? (timeline as unknown as { items?: TimelineEntry[] })?.items ?? []);
+  const entries = (Array.isArray(rawEntries) ? rawEntries : []).filter(
+    (e) => e && typeof e === 'object' && (e.title || e.time),
+  );
   if (entries.length === 0) return null;
   return (
   <div
@@ -127,12 +133,14 @@ export const ChartCard: React.FC<{
 }> = ({ title, subtitle, chart }) => {
   const [readerOpen, setReaderOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const points = Array.isArray(chart?.points) ? chart.points : [];
+  const points = (Array.isArray(chart?.points) ? chart.points : []).filter(
+    (pt) => pt && typeof pt === 'object' && (pt.label || Number.isFinite(Number(pt.value))),
+  );
   if (points.length === 0) return null;
   const maxVal = Math.max(1, ...points.map((p) => Number(p.value) || 0));
 
   const handleCopyCsv = () => {
-    const csv = ['Label,Value', ...points.map((p) => `"${p.label.replace(/"/g, '""')}",${p.value}`)].join('\n');
+    const csv = ['Label,Value', ...points.map((p) => `"${String(p.label ?? '').replace(/"/g, '""')}",${p.value}`)].join('\n');
     navigator.clipboard.writeText(csv);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);

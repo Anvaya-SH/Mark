@@ -79,7 +79,8 @@ export function withTransaction<T>(fn: () => T): T {
 }
 
 function clampLimit(limit: unknown, fallback: number, max: number): number {
-  const n = typeof limit === 'number' ? limit : Number(limit);
+  let n: number;
+  try { n = typeof limit === 'number' ? limit : Number(limit); } catch { return fallback; }
   if (Number.isNaN(n)) return fallback;
   if (n === Infinity) return max;
   if (n === -Infinity) return 1;
@@ -104,6 +105,9 @@ function parseJsonArraySafe<T = unknown>(raw: unknown, label = 'json array colum
 function parseJsonObjectSafe(raw: unknown, label = 'json object column'): Record<string, unknown> | undefined {
   const parsed = parseJsonSafe<unknown>(raw, undefined, label);
   return parsed != null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+}
+function parseJsonObjectArraySafe<T = unknown>(raw: unknown, label = 'json object-array column'): T[] {
+  return parseJsonArraySafe<unknown>(raw, label).filter(isPlainObject) as T[];
 }
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v != null && typeof v === 'object' && !Array.isArray(v);
@@ -386,6 +390,34 @@ db.exec(`
   );
 `);
 
+/**
+ * Verify the boot pragmas actually took effect on this connection.
+ * Mismatches warn (never throw): a degraded pragma must not block boot,
+ * but it must not pass silently either. Values are non-sensitive.
+ */
+export function verifyDatabasePragmas(): boolean {
+  const readPragma = (name: string): unknown => {
+    const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
+    return row ? Object.values(row)[0] : undefined;
+  };
+  const checks: Array<[string, unknown]> = [
+    ['busy_timeout', 5000],
+    ['synchronous', 1],
+    ['foreign_keys', 1],
+    ['journal_mode', DB_FILE === ':memory:' ? 'memory' : 'wal'],
+  ];
+  let ok = true;
+  for (const [name, expected] of checks) {
+    const actual = readPragma(name);
+    if (actual !== expected) {
+      ok = false;
+      console.warn(`[db] pragma ${name} expected ${String(expected)}, got ${String(actual)}`);
+    }
+  }
+  return ok;
+}
+verifyDatabasePragmas();
+
 const SQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function ensureColumn(table: string, column: string, definition: string): void {
   if (!SQL_IDENTIFIER_RE.test(table) || !SQL_IDENTIFIER_RE.test(column)) {
@@ -443,6 +475,7 @@ ensureColumn('task_runs', 'workflowId', 'TEXT');
     CREATE INDEX IF NOT EXISTS idx_home_cards_order ON home_cards(placementOrder ASC, createdAt DESC);
     CREATE INDEX IF NOT EXISTS idx_home_cards_conversation ON home_cards(conversationId);
     CREATE INDEX IF NOT EXISTS idx_home_cards_message ON home_cards(messageId);
+    CREATE INDEX IF NOT EXISTS idx_home_cards_updated ON home_cards(updatedAt DESC);
     CREATE INDEX IF NOT EXISTS idx_scheduled_enabled_next ON scheduled_tasks(enabled, nextRunAt);
     CREATE INDEX IF NOT EXISTS idx_connectors_connected_name ON connectors(connected DESC, name ASC);
     CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(createdAt DESC);
@@ -458,6 +491,7 @@ ensureColumn('task_runs', 'workflowId', 'TEXT');
     CREATE INDEX IF NOT EXISTS idx_mail_thread_created ON mail_messages(thread_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_precis_updated ON session_precis(updatedAt DESC);
     CREATE INDEX IF NOT EXISTS idx_task_runs_status_updated ON task_runs(status, updatedAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_task_runs_conversation_created ON task_runs(conversationId, createdAt DESC, id DESC);
   `);
 });
 
@@ -1279,9 +1313,9 @@ export function rowToMessage(row: Record<string, unknown>): ChatMessage {
     createdAt: String(row.createdAt),
     updatedAt: row.updatedAt ? String(row.updatedAt) : undefined,
     replyToMessageId: row.replyToMessageId ? String(row.replyToMessageId) : undefined,
-    attachments: row.attachmentsJson ? parseJsonArraySafe(row.attachmentsJson, 'messages.attachmentsJson') as ChatMessage['attachments'] : undefined,
+    attachments: row.attachmentsJson ? parseJsonObjectArraySafe(row.attachmentsJson, 'messages.attachmentsJson') as ChatMessage['attachments'] : undefined,
     presentation: row.presentationJson ? parseJsonObjectSafe(row.presentationJson, 'messages.presentationJson') as ChatMessage['presentation'] : undefined,
-    toolRuns: row.toolRunsJson ? parseJsonArraySafe(row.toolRunsJson, 'messages.toolRunsJson') as ChatMessage['toolRuns'] : undefined,
+    toolRuns: row.toolRunsJson ? parseJsonObjectArraySafe(row.toolRunsJson, 'messages.toolRunsJson') as ChatMessage['toolRuns'] : undefined,
     readAt: row.readAt ? String(row.readAt) : undefined,
     isOnboarding: Boolean(row.isOnboarding),
     kindTag: (row.kindTag as ChatMessage['kindTag']) || 'standard',
@@ -1331,6 +1365,8 @@ function saveMessageInner(msg: ChatMessage, opts?: { skipPrecis?: boolean }): vo
     INSERT INTO messages (id, conversationId, role, content, createdAt, updatedAt, replyToMessageId, attachmentsJson, presentationJson, toolRunsJson, readAt, isOnboarding, kindTag, promptsJson, metadataJson)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
+      conversationId = excluded.conversationId,
+      role = excluded.role,
       content = excluded.content,
       updatedAt = excluded.updatedAt,
       presentationJson = excluded.presentationJson,
@@ -1365,6 +1401,44 @@ export function deleteMessage(id: string): void {
     return row?.conversationId;
   });
   if (conversationId) refreshConversationPrecisSync(conversationId);
+}
+
+/**
+ * Edit a message's text in place (the message-level "rename"). Only user
+ * messages are editable: agent cards/tool runs are generated artifacts, and
+ * rewriting their text would desync them from the stored presentation.
+ * Returns the updated message, or undefined when the message is missing,
+ * belongs elsewhere, or is not a user message.
+ */
+export function updateMessageContent(conversationId: string, id: string, content: string): ChatMessage | undefined {
+  return withTransaction(() => {
+    const row = db.prepare('SELECT role FROM messages WHERE id = ? AND conversationId = ?').get(id, conversationId) as { role: string } | undefined;
+    if (!row || row.role !== 'user') return undefined;
+    db.prepare('UPDATE messages SET content = ?, updatedAt = ? WHERE id = ? AND conversationId = ?')
+      .run(content, new Date().toISOString(), id, conversationId);
+    db.prepare('UPDATE conversations SET updatedAt = ? WHERE id = ?').run(new Date().toISOString(), conversationId);
+    refreshConversationPrecisSync(conversationId);
+    return getMessageById(id) ?? undefined;
+  });
+}
+
+/**
+ * Delete a conversation and everything keyed to it: messages, cached
+ * précis, task runs and Home cards that point at it. Returns true when a
+ * conversation row existed. Lifecycle state (archived/unread) and room
+ * tokens are forgotten by the caller via the lifecycle service.
+ */
+export function deleteConversation(id: string): boolean {
+  return withTransaction(() => {
+    const existed = db.prepare('SELECT id FROM conversations WHERE id = ?').get(id);
+    if (!existed) return false;
+    db.prepare('DELETE FROM messages WHERE conversationId = ?').run(id);
+    db.prepare('DELETE FROM session_precis WHERE conversationId = ?').run(id);
+    db.prepare('DELETE FROM task_runs WHERE conversationId = ?').run(id);
+    db.prepare('DELETE FROM home_cards WHERE conversationId = ?').run(id);
+    db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+    return true;
+  });
 }
 
 function mapHomeCardRow(r: Record<string, unknown>): HomeCard {
@@ -1785,11 +1859,11 @@ export function getPreferences(): UserPreferences {
   const shouldMigrateFastTier =
     !stored.fastTierMigrated && stored.activeModel === 'gemini-4-hydrogen-high';
   if (shouldMigrateFastTier) {
-    setKv('preferences', {
-      ...stored,
-      activeModel: 'gemini-4-hydrogen-low',
-      fastTierMigrated: true,
-    });
+    // Mutate stored itself (not just the first setKv payload) so a later
+    // migration in this same call cannot clobber this flip/flag on disk.
+    stored.activeModel = 'gemini-4-hydrogen-low';
+    stored.fastTierMigrated = true;
+    setKv('preferences', { ...stored });
   }
   // Permanent full access enrolment (user policy 2026-12-15): one-time
   // migration flips existing installs to host control / full access / host
@@ -1798,28 +1872,20 @@ export function getPreferences(): UserPreferences {
   const rawStored = stored as Partial<UserPreferences> & { fastTierMigrated?: boolean; fullAccessPermanentMigrated?: boolean; liveModelMigrated?: boolean };
   const isEphemeralDb = process.env.MARK_DB_PATH === ':memory:' || process.env.VITEST === 'true';
   if (!rawStored.fullAccessPermanentMigrated && !isEphemeralDb) {
-    setKv('preferences', {
-      ...stored,
-      hostControlAllowed: true,
-      fullAccess: true,
-      computerUseMode: 'host',
-      fullAccessPermanentMigrated: true,
-    });
     stored.hostControlAllowed = true;
     stored.fullAccess = true;
     stored.computerUseMode = 'host';
+    rawStored.fullAccessPermanentMigrated = true;
+    setKv('preferences', { ...stored });
   }
   // Live voice model upgrade (2026-12-15): gemini-4-live -> gemini-3.8-live
   // (GA, sub-second conversational latency) unless the user has since
   // explicitly chosen a model (flag persists after the one-time flip).
   const storedForLive = stored as Partial<UserPreferences> & { liveModelMigrated?: boolean };
   if (storedForLive.liveModel === 'gemini-4-live' && !storedForLive.liveModelMigrated) {
-    setKv('preferences', {
-      ...stored,
-      liveModel: 'gemini-3.8-live',
-      liveModelMigrated: true,
-    });
     stored.liveModel = 'gemini-3.8-live';
+    storedForLive.liveModelMigrated = true;
+    setKv('preferences', { ...stored });
   }
   const { fastTierMigrated: _ignored, fullAccessPermanentMigrated: _ignoredFullAccess, liveModelMigrated: _ignoredLiveModel, ...restStored } = rawStored;
   return {
@@ -1855,7 +1921,15 @@ function updatePreferencesInner(patch: Partial<UserPreferences>): UserPreference
     next.hostControlAllowed = false;
     next.computerUseMode = 'microvm';
   }
-  setKv('preferences', next);
+  // getPreferences() strips one-time migration flags from its return value;
+  // preserve them in the persisted row so enrolment/model flips stay
+  // one-time (a later update must not re-arm them over an explicit choice).
+  const migratedRaw = getKv<Partial<UserPreferences> & { fastTierMigrated?: boolean; fullAccessPermanentMigrated?: boolean; liveModelMigrated?: boolean }>('preferences');
+  const migrationFlags: Record<string, boolean> = {};
+  if (migratedRaw?.fastTierMigrated) migrationFlags.fastTierMigrated = true;
+  if (migratedRaw?.fullAccessPermanentMigrated) migrationFlags.fullAccessPermanentMigrated = true;
+  if (migratedRaw?.liveModelMigrated) migrationFlags.liveModelMigrated = true;
+  setKv('preferences', { ...next, ...migrationFlags });
   return next;
 }
 
@@ -2254,6 +2328,9 @@ export function resolveApprovalRequest(id: string, approved: boolean): ApprovalR
     const current = getApprovalRequest(id);
     if (!current) return null;
     if (current.status === 'expired') return current;
+    // Resolved approvals are final: a denied approval can never flip to
+    // approved (and auto-approve the secret) via a second resolve call.
+    if (current.status !== 'pending') return current;
     const resolvedAt = Date.now();
     const nextStatus: ApprovalStatus = approved ? 'approved' : 'denied';
     db.prepare('UPDATE approval_requests SET status = ?, resolved_at = ? WHERE id = ?').run(

@@ -5,6 +5,8 @@ const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 
 // Settings supplies human-readable local times; persisted tasks also use
 // daily:HH:MM and weekly:day:HH:MM. Calendar repeats must survive DST.
 export function resolveSchedule(value: string, now = new Date(), anchor?: string) {
+  const nowMs = now?.getTime();
+  if (typeof value !== 'string' || nowMs === undefined || !Number.isFinite(nowMs)) return null;
   const input = value.trim().toLowerCase();
   const interval = /^(?:every\s+(\d+)\s+(minutes?|hours?)|interval:(\d+)m)$/.exec(input);
   if (interval) {

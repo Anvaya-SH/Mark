@@ -1,6 +1,7 @@
 
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
+import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -33,9 +34,9 @@ function msg(partial: Partial<ChatMessage> & Pick<ChatMessage, 'id' | 'role' | '
   } as ChatMessage;
 }
 
-function render(messages: ChatMessage[], opts?: { liveRun?: LiveRunState; highlightMessageId?: string | null }) {
+function renderElement(messages: ChatMessage[], opts?: { liveRun?: LiveRunState; highlightMessageId?: string | null }) {
   const noop = () => {};
-  return renderToStaticMarkup(
+  return (
     <ChatView
       conversationId="conv-1"
       messages={messages}
@@ -54,8 +55,27 @@ function render(messages: ChatMessage[], opts?: { liveRun?: LiveRunState; highli
       onOpenNewProject={noop}
       onOpenScheduledTask={noop}
       onConnectConnector={noop}
-    />,
+    />
   );
+}
+
+function render(messages: ChatMessage[], opts?: { liveRun?: LiveRunState; highlightMessageId?: string | null }) {
+  return renderToStaticMarkup(renderElement(messages, opts));
+}
+
+// Markdown renders from a lazy chunk: pipeable SSR awaits Suspense so the
+// markup reflects parsed markdown, not the plain-text fallback (same
+// pattern as tests/chatViewPolish2.test.tsx). Synchronous rendering races
+// the lazy import and flakes under load.
+async function renderAsync(messages: ChatMessage[], opts?: { liveRun?: LiveRunState; highlightMessageId?: string | null }) {
+  return new Promise<string>((resolve, reject) => {
+    let html = '';
+    const sink = new PassThrough();
+    sink.on('data', (chunk) => { html += chunk; });
+    sink.on('end', () => resolve(html));
+    const stream = renderToPipeableStream(renderElement(messages, opts), { onError: reject });
+    stream.pipe(sink);
+  });
 }
 
 describe('ChatView messages — measured bubble geometry (item 5)', () => {
@@ -105,7 +125,7 @@ describe('ChatView messages — measured bubble geometry (item 5)', () => {
 });
 
 describe('ChatView messages — long text, code, tables at phone widths', () => {
-  it('wraps markdown tables/code in overflow-x-auto scrollers and caps images at max-w-full', () => {
+  it('wraps markdown tables/code in overflow-x-auto scrollers and caps images at max-w-full', async () => {
     const longCode = 'const ' + 'x'.repeat(120) + ' = computeSomething();';
     const content = [
       'A narrow but wide table:',
@@ -120,7 +140,7 @@ describe('ChatView messages — long text, code, tables at phone widths', () => 
       '',
       '![chart](https://example.com/chart.png)',
     ].join('\n');
-    const html = render([msg({ id: 'a1', role: 'assistant', content })]);
+    const html = await renderAsync([msg({ id: 'a1', role: 'assistant', content })]);
     expect(html).toContain('<table');
     expect(html).toContain('max-w-full overflow-x-auto');
     expect(html).toContain('class="h-auto max-w-full"');

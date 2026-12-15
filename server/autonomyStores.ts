@@ -406,9 +406,11 @@ async function runDreamNowImpl(args: {
 
   // Tick-triggered dreams (nightly/idle/catchup) must respect quiet hours
   // and must not stack a fresh unread dream_done on top of an existing one:
-  // the briefing already surfaces on the next turn. Manual dreams are
-  // user-initiated and always notify. dedupeKey makes a same-run retry a
-  // coalesce instead of a second record.
+  // the briefing already surfaces on the next turn. When briefing items
+  // were enqueued they ARE the surface, so no dream_done is pushed at all
+  // (an empty tick dream still notifies). Manual dreams are user-initiated
+  // and always notify. dedupeKey makes a same-run retry a coalesce instead
+  // of a second record.
   const trigger = args.trigger ?? 'manual';
   const settingsNow = getAutonomySettings();
   const quietNow =
@@ -418,7 +420,8 @@ async function runDreamNowImpl(args: {
   const unreadDreamDone =
     trigger !== 'manual' &&
     notificationStore.list({ unreadOnly: true, limit: 100 }).some((n) => n.kind === 'dream_done');
-  if (!quietNow && !unreadDreamDone) {
+  const briefingSurfaces = trigger !== 'manual' && applied.briefing > 0;
+  if (!quietNow && !unreadDreamDone && !briefingSurfaces) {
     notificationStore.push({
       kind: 'dream_done',
       title: 'Dream finished',
@@ -519,7 +522,20 @@ export async function runAutonomyTick(args: {
       let spent = 0;
       try {
         const snap = usageSnapshot(defaultUsageStore.getState()) as unknown as { creditsBySubsystem?: Record<string, number> };
-        spent = Object.values(snap.creditsBySubsystem ?? {}).reduce((a, b) => a + (Number(b) || 0), 0);
+        const lifetime = Object.values(snap.creditsBySubsystem ?? {}).reduce((a, b) => a + (Number(b) || 0), 0);
+        // Daily baseline: counters are lifetime-only, so "spent today" is
+        // lifetime minus the lifetime total at local-day rollover (persisted
+        // in kv). Without this, budget check compared lifetime spend to a
+        // daily budget and skipped Dream forever once lifetime > budget.
+        const dayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const baselineRaw = kvPort.get('usageDailyBaseline') as { date?: unknown; baseline?: unknown } | null;
+        let baseline = lifetime;
+        if (baselineRaw && baselineRaw.date === dayKey && typeof baselineRaw.baseline === 'number' && Number.isFinite(baselineRaw.baseline)) {
+          baseline = baselineRaw.baseline;
+        } else {
+          kvPort.set('usageDailyBaseline', { date: dayKey, baseline: lifetime });
+        }
+        spent = Math.max(0, lifetime - baseline);
       } catch {
         spent = 0;
       }
@@ -529,7 +545,7 @@ export async function runAutonomyTick(args: {
         estimatedCredits: 12,
       });
       if (budget.allowed) {
-        await runDreamNow({ decide: args.decide, trigger: decision.trigger ?? 'nightly' });
+        await runDreamNow({ decide: args.decide, trigger: decision.trigger ?? 'nightly', nowIso: now.toISOString() });
       } else {
         console.error('[autonomy] dream skipped by background budget:', budget.reason);
       }

@@ -155,6 +155,11 @@ function handleActiveClientGone(socket: net.Socket): void {
   if (activeClient !== socket) return;
   activeClient = null;
   activeTabs = [];
+  // An 'error' event can arrive without 'close'; make sure the handle
+  // itself is released instead of leaking a half-open socket.
+  if (!socket.destroyed) {
+    try { socket.destroy(); } catch { /* already gone */ }
+  }
   drainPendingRequests(
     'Zen Bridge disconnected before the command completed; the command may not have run and was not retried.',
   );
@@ -174,6 +179,10 @@ export function attachZenBridgeClient(socket: net.Socket): void {
   activeClient = socket;
   lastSeenAt = Date.now();
   let carry = '';
+  // Byte length of the carry buffer, maintained incrementally:
+  // measuring the whole carry on every chunk is O(n^2) for
+  // multi-megabyte frames arriving in small socket chunks.
+  let carryBytes = 0;
   const decoder = new StringDecoder('utf8');
   try {
     socket.setKeepAlive?.(true, 10_000);
@@ -194,9 +203,12 @@ export function attachZenBridgeClient(socket: net.Socket): void {
   socket.on('data', (chunk: Buffer) => {
     if (activeClient !== socket) return;
     lastSeenAt = Date.now();
-    carry += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-    if (Buffer.byteLength(carry, 'utf8') > ZEN_BRIDGE_MAX_FRAME_BYTES) {
+    const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    carry += text;
+    carryBytes += Buffer.byteLength(text, 'utf8');
+    if (carryBytes > ZEN_BRIDGE_MAX_FRAME_BYTES) {
       carry = '';
+      carryBytes = 0;
       try {
         socket.destroy();
       } catch {
@@ -207,7 +219,9 @@ export function attachZenBridgeClient(socket: net.Socket): void {
     }
     let idx = carry.indexOf('\n');
     while (idx !== -1) {
-      const line = carry.slice(0, idx).trim();
+      const rawLine = carry.slice(0, idx);
+      carryBytes -= Buffer.byteLength(rawLine, 'utf8') + 1;
+      const line = rawLine.trim();
       carry = carry.slice(idx + 1);
       idx = carry.indexOf('\n');
       if (!line) continue;
@@ -315,10 +329,14 @@ export function handleExtensionResponse(reqId: string, result: Record<string, un
   // protocol; anything else must answer a live request we actually sent.
   if (!waiter && reqId !== POPUP_SYNC_REQ_ID) return;
   if (safeResult.action === 'sync_from_zen' && Array.isArray(safeResult.cookies)) {
-    ingestZenSessionCookies(
-      safeResult.cookies as SyncedCookie[],
-      Array.isArray(safeResult.tabs) ? (safeResult.tabs as BrowserTabInfo[]) : undefined,
-    );
+    try {
+      ingestZenSessionCookies(
+        safeResult.cookies as SyncedCookie[],
+        Array.isArray(safeResult.tabs) ? (safeResult.tabs as BrowserTabInfo[]) : undefined,
+      );
+    } catch {
+      // A failed ingest must not strand the waiter until its timeout.
+    }
   }
   if (!waiter) return;
   clearTimeout(waiter.timer);
@@ -359,7 +377,7 @@ export async function sendZenCommand(
             tabs: rawResult.tabs || [],
             originsCount: Array.isArray(rawResult.origins) ? rawResult.origins.length : 0,
             cookiesSynced: Array.isArray(rawResult.cookies) ? rawResult.cookies.length : 0,
-            ...(typeof rawResult.error === 'string' ? { error: rawResult.error } : {}),
+            ...(typeof rawResult.error === 'string' ? { error: scrubUnknown(rawResult.error) } : {}),
             ...(rawResult.connected === false ? { connected: false } : {}),
           };
           logComputerUseAction({
@@ -372,8 +390,17 @@ export async function sendZenCommand(
           resolve(safe);
           return;
         }
-        // Scrub any sensitive page strings unless this is our internal blind fill verdict
-        const clean = action === 'blind_fill' ? rawResult : scrubUnknown(rawResult);
+        // Scrub any sensitive page strings. The blind_fill verdict's
+        // boolean/count fields pass through verbatim, but its summary/
+        // error strings are still scrubbed before they can reach logs.
+        const clean =
+          action === 'blind_fill'
+            ? {
+                ...rawResult,
+                ...(typeof rawResult.summary === 'string' ? { summary: scrubUnknown(rawResult.summary) } : {}),
+                ...(typeof rawResult.error === 'string' ? { error: scrubUnknown(rawResult.error) } : {}),
+              }
+            : scrubUnknown(rawResult);
         logComputerUseAction({
           mode: 'browser-cdp',
           action: `zen:${action}`,

@@ -32,6 +32,11 @@ ANYDOC_EXTENSIONS = frozenset({
 # anydoc loads whole files (no streaming); read_file's char budget applies only post-conversion.
 MAX_ANYDOC_BYTES = 50 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
+# Total decompressed bytes one OOXML extraction may materialize: a small
+# archive can otherwise expand to gigabytes of member XML (zip bomb).
+MAX_ZIP_EXTRACT_BYTES = 25 * 1024 * 1024
+# Cap on pdftotext stdout buffered for the scanned-page coverage scan.
+_PDF_TEXT_SCAN_MAX_BYTES = 50 * 1024 * 1024
 _MAX_XLSX_ROWS_PER_SHEET = 5000
 _MAX_XLSX_COLS = 256
 
@@ -244,15 +249,60 @@ _GAP_CONTEXT_CHARS = 60
 
 
 def _pdf_page_texts(path: str) -> Optional[list[str]]:
-    """Per-page extracted text, or None when undeterminable."""
+    """Per-page extracted text, or None when undeterminable (pdftotext missing,
+    failed, timed out, or its output exceeded the scan cap — ``capture_output``
+    alone would buffer a decompression-expanding PDF's whole text unbounded)."""
     if shutil.which("pdftotext") is None:
         return None
     try:
-        proc = subprocess.run(
-            ["pdftotext", path, "-"], stdin=subprocess.DEVNULL, capture_output=True, timeout=PDF_PAGE_SCAN_TIMEOUT, check=False)
+        proc = subprocess.Popen(
+            ["pdftotext", path, "-"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
-    out = proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
+    if proc.stdout is None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.kill()
+        return None
+    chunks: list[bytes] = []
+    total = [0]
+    over_cap = [False]
+
+    def _drain() -> None:
+        try:
+            while True:
+                chunk = proc.stdout.read(65536)  # type: ignore[union-attr]
+                if not chunk:
+                    break
+                total[0] += len(chunk)
+                if total[0] > _PDF_TEXT_SCAN_MAX_BYTES:
+                    over_cap[0] = True
+                    break
+                chunks.append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    # health: allow HX012 -- bounded pipe drainer owned by the deadline loop below, reads no profile-scoped state
+    drainer = threading.Thread(target=_drain, daemon=True)
+    drainer.start()
+    deadline = time.monotonic() + PDF_PAGE_SCAN_TIMEOUT
+    while proc.poll() is None or drainer.is_alive():
+        if over_cap[0] or time.monotonic() > deadline:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                proc.kill()
+            break
+        drainer.join(0.05)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
+    if proc.poll() is None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+    drainer.join(timeout=5)
+    if over_cap[0] or proc.poll() != 0:
+        return None
+    out = b"".join(chunks).decode("utf-8", errors="replace")
     pages = out.split("\f") if out else []
     if pages and not pages[-1].strip():
         pages.pop()  # trailing form-feed artifact
@@ -406,6 +456,7 @@ _CELL_LABELS = {"markdown": "Markdown", "code": "Code", "raw": "Raw"}
 
 def _extract_notebook(path: str, *, display_path: Optional[str] = None) -> str:
     try:
+        _check_size(os.path.getsize(path), MAX_DOCUMENT_BYTES)
         with open(path, encoding="utf-8-sig", errors="replace") as fh:
             nb = json.load(fh)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -445,6 +496,7 @@ def _extract_notebook(path: str, *, display_path: Optional[str] = None) -> str:
 def _open_zip(path: str, kind: str) -> Generator[zipfile.ZipFile, None, None]:
     """Open an OOXML package; bad-zip/OS failures (body included) become ExtractionError."""
     try:
+        _check_size(os.path.getsize(path), MAX_DOCUMENT_BYTES)
         with zipfile.ZipFile(path) as zf:
             yield zf
     except (zipfile.BadZipFile, OSError) as exc:
@@ -452,7 +504,27 @@ def _open_zip(path: str, kind: str) -> Generator[zipfile.ZipFile, None, None]:
         raise ExtractionError(f"Not a valid {kind}: {exc}" if bad_zip else str(exc)) from exc
 
 
-def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:
+def _read_zip_member(zf: zipfile.ZipFile, name: str, budget: list[int]) -> bytes:
+    """One member's decompressed bytes, streamed against the shared extraction
+    *budget* (remaining bytes, decremented). ``zf.read()`` would buffer the
+    whole member however far past the cap its expansion runs."""
+    parts: list[bytes] = []
+    total = 0
+    with zf.open(name) as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > budget[0]:
+                raise ExtractionError(
+                    f"ZIP member {name} exceeds the {MAX_ZIP_EXTRACT_BYTES:,}-byte extraction cap")
+            parts.append(chunk)
+    budget[0] -= total
+    return b"".join(parts)
+
+def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False,
+             budget: Optional[list[int]] = None) -> Any:
     """Parse a package part; ``optional`` parts yield an empty element when absent or malformed."""
     # Call-time: read_file imports this module for every file, and a session left running across an update
     # keeps an environment that may predate the dependency; only the OOXML paths may need it.
@@ -461,8 +533,14 @@ def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:
     # health: allow PLC0415 -- same call-time import as above
     from defusedxml.common import DefusedXmlException
 
+    if budget is None:
+        budget = [MAX_ZIP_EXTRACT_BYTES]
     try:
-        return SafeET.fromstring(zf.read(name))
+        return SafeET.fromstring(_read_zip_member(zf, name, budget))
+    except ExtractionError:
+        if optional:
+            return ET.Element("missing")
+        raise
     except (KeyError, ET.ParseError, DefusedXmlException) as exc:
         if optional:
             return ET.Element("missing")
@@ -502,19 +580,20 @@ def _extract_xlsx(path: str) -> str:
     s, r, pr = f"{{{_NS_S}}}", f"{{{_NS_REL}}}", f"{{{_NS_PKG_REL}}}"
     with _open_zip(path, "XLSX") as zf:
         names = set(zf.namelist())
-        sst = _zip_xml(zf, "xl/sharedStrings.xml", optional=True)
+        budget = [MAX_ZIP_EXTRACT_BYTES]
+        sst = _zip_xml(zf, "xl/sharedStrings.xml", optional=True, budget=budget)
         shared = [_xlsx_string_text(item, s) for item in sst.iter(f"{s}si")]
-        rels_root = _zip_xml(zf, "xl/_rels/workbook.xml.rels", optional=True)
+        rels_root = _zip_xml(zf, "xl/_rels/workbook.xml.rels", optional=True, budget=budget)
         rels = {rel.get("Id", ""): rel.get("Target", "")
                 for rel in rels_root.iter(f"{pr}Relationship") if rel.get("Id")}
         out: list[str] = []
-        for sheet in _zip_xml(zf, "xl/workbook.xml").iter(f"{s}sheet"):
+        for sheet in _zip_xml(zf, "xl/workbook.xml", budget=budget).iter(f"{s}sheet"):
             target = rels.get(sheet.get(f"{r}id", ""), "").lstrip("/")
             part = posixpath.normpath(target if target.startswith("xl/") else f"xl/{target}")
             if sheet.get("state", "visible") in {"hidden", "veryHidden"} or part not in names:
                 continue
             with contextlib.suppress(ET.ParseError, DefusedXmlException):
-                rows = _sheet_rows(zf.read(part), shared)
+                rows = _sheet_rows(_read_zip_member(zf, part, budget), shared)
                 out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──",
                         *(["\t".join(row) for row in rows] or ["(empty)"]), ""]
     return _joined(out, "XLSX has no visible sheets with content")

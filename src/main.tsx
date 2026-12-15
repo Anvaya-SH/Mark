@@ -82,13 +82,24 @@ if (rootEl) {
   // Clear the static boot fallback from index.html before mounting (avoids
   // React's non-empty-container warning and any duplicate first paint).
   rootEl.replaceChildren();
-  ReactDOM.createRoot(rootEl).render(
-    <React.StrictMode>
-      <BootErrorBoundary>
-        <App />
-      </BootErrorBoundary>
-    </React.StrictMode>
-  );
+  try {
+    ReactDOM.createRoot(rootEl).render(
+      <React.StrictMode>
+        <BootErrorBoundary>
+          <App />
+        </BootErrorBoundary>
+      </React.StrictMode>
+    );
+  } catch (err) {
+    // Synchronous mount failure (render errors go to BootErrorBoundary):
+    // restore the static fallback instead of leaving a cleared, blank #root.
+    console.error('Mark failed to start:', err);
+    const fallback = document.createElement('div');
+    fallback.className = 'boot-fallback';
+    fallback.setAttribute('role', 'status');
+    fallback.textContent = 'Loading Mark…';
+    rootEl.replaceChildren(fallback);
+  }
 } else {
   console.error('Mark boot failed: #root element not found.');
 }

@@ -43,6 +43,8 @@ export const NO_TEXT_PROVIDER_REASON =
 
 const DEFAULT_PROVIDER = 'webhook';
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** Hard upper bound for the outbound webhook timeout (fail-fast). */
+export const TEXT_WEBHOOK_MAX_TIMEOUT_MS = 120_000;
 
 export type TextDeliveryState = 'delivered' | 'queued' | 'failed';
 
@@ -242,7 +244,9 @@ function scrubDeliveryError(message: string, url: string): string {
   let out = message;
   if (url) out = out.split(url).join('[webhook-url]');
   out = out.replace(/(\/\/)[^/@\s]+@/g, '$1[redacted]@');
-  out = out.replace(/([?&](?:token|secret|key|password|api[_-]?key)=)[^&\s]+/gi, '$1[redacted]');
+  out = out.replace(/([?&#](?:access[_-]?token|refresh[_-]?token|token|secret|password|passwd|api[_-]?key|x-api-key|key|auth|signature|credential|session)=)[^&\s#]+/gi, '$1[redacted]');
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]');
+  out = out.replace(/\bBasic\s+[A-Za-z0-9+/=]{8,}/g, 'Basic [redacted]');
   return out.slice(0, 300);
 }
 
@@ -373,7 +377,7 @@ export async function deliverText(
   const fetchFn = deps.fetchFn ?? globalThis.fetch;
   const timeoutMs =
     deps.timeoutMs !== undefined && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0
-      ? deps.timeoutMs
+      ? Math.min(deps.timeoutMs, TEXT_WEBHOOK_MAX_TIMEOUT_MS)
       : DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -568,7 +572,10 @@ export async function handleInboundText(
       ...(delivered.status !== undefined ? { status: delivered.status } : {}),
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message.slice(0, 300) : 'Text delivery failed';
+    const message =
+      error instanceof Error
+        ? scrubDeliveryError(error.message, configuredWebhookUrl(deps))
+        : 'Text delivery failed';
     delivery = { delivered: false, queued: true, error: message };
   }
 

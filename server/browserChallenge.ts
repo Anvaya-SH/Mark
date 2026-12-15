@@ -16,8 +16,8 @@ export type BrowserChallengeInspection =
 // on short/interstitial-style pages: on long-form prose (>2500 chars) with no
 // explicit prompt and no visible challenge frame/widget it is an incidental
 // mention, not a gate. Real CAPTCHAs are never bypassed by this refinement.
-const STRONG_VERIFICATION_TEXT = /\bi(?: am|'m|’m) not a robot\b|\byou(?: are|’re|'re) not a robot\b|\bare you (?:a robot|human)\b|verify (?:that )?you(?: are|’re|'re) (?:a )?human|confirm (?:that )?you(?: are|’re|'re) (?:a )?human|prove (?:that )?you(?: are|’re|'re) (?:a )?human|checking your browser before accessing|unusual traffic from your computer network|complete (?:the |this )?(?:security )?(?:check|verification) to (?:continue|proceed)/i;
-const WEAK_VERIFICATION_TEXT = /(?:security|human) verification (?:required|check)/i;
+const STRONG_VERIFICATION_TEXT = /\bi(?: am|'m|’m) not a robot\b|\byou(?: are|’re|'re) not a robot\b|\bare you (?:a robot|a human|human)\b|verify (?:that )?you(?: are|’re|'re) (?:a )?human|confirm (?:that )?you(?: are|’re|'re) (?:a )?human|prove (?:that )?you(?: are|’re|'re) (?:a )?human|checking your browser before accessing|unusual traffic from your computer network|complete (?:the |this )?(?:security )?(?:check|verification)(?: to (?:continue|proceed))?/i;
+const WEAK_VERIFICATION_TEXT = /(?:security|human) verification (?:is )?(?:required|check)/i;
 
 /** Match challenge prompts, not mentions of CAPTCHAs or hidden widget scripts. */
 export function classifyBrowserChallenge(evidence: BrowserChallengeEvidence): BrowserChallengeInspection {
@@ -32,15 +32,15 @@ export function classifyBrowserChallenge(evidence: BrowserChallengeEvidence): Br
   // "Just a moment..." on a near-empty page before any widget frame
   // exists. Title-only + short body avoids flagging long articles that
   // merely mention the phrase.
-  if (/^just a moment\.?\.?\.?$/i.test(evidence.title.trim()) && text.length <= 2500) {
+  if (/^just a moment[.…]*$/i.test(evidence.title.trim()) && text.length <= 2500) {
     return { state: 'challenge', reason: 'verification-text' };
   }
   if (evidence.visibleFrames.some(({ src, title, name }) => {
     const metadata = `${src} ${title} ${name}`.toLowerCase();
     if (/[?&]size=invisible(?:&|\s|$)/.test(metadata)) return false;
-    return /(?:google\.com|recaptcha\.net)\/recaptcha\/|hcaptcha\.com\/captcha|challenges\.cloudflare\.com\/|(?:^|\s)(?:recaptcha|hcaptcha|turnstile)(?:\s|$)/.test(metadata);
+    return /(?:google\.com|recaptcha\.net)\/recaptcha\/|hcaptcha\.com\/captcha|challenges\.cloudflare\.com\/|gstatic\.com\/recaptcha\/|funcaptcha\.com\/|arkoselabs\.com\/|(?:^|\s)(?:recaptcha|hcaptcha|turnstile)(?:\s|$)/.test(metadata);
   })) return { state: 'challenge', reason: 'challenge-frame' };
-  if (evidence.visibleWidgets.some((name) => /^(?:cf-turnstile|g-recaptcha|h-captcha)$/.test(name))) {
+  if (evidence.visibleWidgets.some((name) => /^(?:cf-turnstile|g-recaptcha|h-captcha)$/.test(name.trim().toLowerCase()))) {
     return { state: 'challenge', reason: 'challenge-widget' };
   }
   return { state: 'clear' };

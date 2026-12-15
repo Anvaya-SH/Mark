@@ -52,10 +52,16 @@ export function clampCursorFraction(value: number): number | null {
 let containerUnitsSupported: boolean | null = null;
 function supportsContainerUnits(): boolean {
   if (containerUnitsSupported === null) {
-    containerUnitsSupported =
-      typeof CSS === 'undefined' ||
-      typeof CSS.supports !== 'function' ||
-      CSS.supports('width: 1cqw');
+    try {
+      containerUnitsSupported =
+        typeof CSS === 'undefined' ||
+        typeof CSS.supports !== 'function' ||
+        CSS.supports('width: 1cqw');
+    } catch {
+      // A throwing CSS.supports must not crash the preview render; the
+      // percentage left/top fallback path positions identically.
+      containerUnitsSupported = false;
+    }
   }
   return containerUnitsSupported;
 }

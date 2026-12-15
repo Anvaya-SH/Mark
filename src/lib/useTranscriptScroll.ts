@@ -180,9 +180,17 @@ export function useTranscriptScroll(historyLength: number | null, reduceMotion: 
     list.addEventListener('touchend', onTouchEnd, { passive: true });
     list.addEventListener('touchcancel', onTouchEnd, { passive: true });
     list.addEventListener('scrollend', onScrollEnd, { passive: true });
+    // Streaming growth fires the observer many times per frame; coalesce
+    // the layout reads (scrollHeight/scrollTop) into one per animation
+    // frame instead of a forced layout per callback.
+    let roFrame: number | null = null;
     const observer = new ResizeObserver(() => {
-      readScroll();
-      schedule();
+      if (roFrame !== null) return;
+      roFrame = requestAnimationFrame(() => {
+        roFrame = null;
+        readScroll();
+        schedule();
+      });
     });
     observer.observe(content);
     observer.observe(list);
@@ -190,6 +198,7 @@ export function useTranscriptScroll(historyLength: number | null, reduceMotion: 
     return () => {
       disposed = true;
       stop();
+      if (roFrame !== null) cancelAnimationFrame(roFrame);
       observer.disconnect();
       list.removeEventListener('scroll', readScroll);
       list.removeEventListener('wheel', onWheel);

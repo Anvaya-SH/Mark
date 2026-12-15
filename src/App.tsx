@@ -19,7 +19,7 @@ import type {
 } from '@shared/types';
 import { MotionConfig } from 'framer-motion';
 import { api } from './lib/api';
-import { loadNotifyPrefs, notifyCompletion } from './lib/notify';
+import { loadNotifyPrefs, notifyCompletion, saveNotifyPrefs } from './lib/notify';
 import { usePerf } from './lib/perf';
 import { DEFAULT_CONVERSATION_ID, readConversationSelection, resolveConversationSelection, saveConversationSelection } from './lib/conversationSelection';
 import { SkyCanvas } from './components/SkyCanvas';
@@ -66,23 +66,31 @@ export type AppRoute =
   | { tab: 'site'; siteProjectId: string }
   | { tab: 'settings'; section: SettingsSection };
 
-/** URL -> shell route. Pure so Back/Forward (popstate) and first load share one parser. */
+function routeSegment(pathname: string, index: number): string {
+  const raw = pathname.split('/')[index] || '';
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+const SETTINGS_ROUTE_SECTIONS: SettingsSection[] = [
+  'hub', 'profile', 'scheduled-tasks', 'connected-accounts', 'wallet',
+  'memory', 'api-keys', 'computer-use', 'soul', 'theme', 'data', 'security', 'plans',
+];
+/** URL -> shell route. Pure so Back/Forward (popstate) and first load share one parser.
+ *  Segment-exact (not substring) so /settings/wallet|profile|data|security
+ *  survive reload/Back instead of falling through to hub; trailing segments
+ *  (e.g. /chat/<msgId>, /project/<id>/<msgId>) do not corrupt the id. */
 export function parseAppRoute(pathname: string): AppRoute {
-  if (pathname.startsWith('/site/')) return { tab: 'site', siteProjectId: pathname.replace('/site/', '') };
-  if (pathname.startsWith('/project/')) return { tab: 'projects', projectId: pathname.split('/')[2] || null };
+  if (pathname.startsWith('/site/')) {
+    const siteProjectId = routeSegment(pathname, 2);
+    return siteProjectId ? { tab: 'site', siteProjectId } : { tab: 'chat' };
+  }
+  if (pathname.startsWith('/project/')) return { tab: 'projects', projectId: routeSegment(pathname, 2) || null };
   if (pathname === '/projects/new') return { tab: 'projects', projectId: null };
-  if (pathname.startsWith('/projects')) return { tab: 'projects', projectId: undefined };
+  if (pathname === '/projects' || pathname.startsWith('/projects/')) return { tab: 'projects', projectId: undefined };
   if (pathname === '/plans') return { tab: 'settings', section: 'plans' };
-  if (pathname.startsWith('/settings')) {
-    if (pathname.includes('scheduled-tasks')) return { tab: 'settings', section: 'scheduled-tasks' };
-    if (pathname.includes('connected-accounts')) return { tab: 'settings', section: 'connected-accounts' };
-    if (pathname.includes('connected-cards')) return { tab: 'settings', section: 'wallet' };
-    if (pathname.includes('theme')) return { tab: 'settings', section: 'theme' };
-    if (pathname.includes('memory')) return { tab: 'settings', section: 'memory' };
-    if (pathname.includes('computer-use')) return { tab: 'settings', section: 'computer-use' };
-    if (pathname.includes('soul')) return { tab: 'settings', section: 'soul' };
-    if (pathname.includes('api-keys')) return { tab: 'settings', section: 'api-keys' };
-    return { tab: 'settings', section: 'hub' };
+  if (pathname === '/settings' || pathname.startsWith('/settings/')) {
+    const seg = routeSegment(pathname, 2);
+    if (seg === 'connected-cards') return { tab: 'settings', section: 'wallet' };
+    return { tab: 'settings', section: (SETTINGS_ROUTE_SECTIONS as string[]).includes(seg) ? (seg as SettingsSection) : 'hub' };
   }
   return { tab: 'chat' };
 }
@@ -90,11 +98,37 @@ export function parseAppRoute(pathname: string): AppRoute {
 /** A snapshot generated before a just-sent message landed must not erase it:
  *  snapshot order stays authoritative, local-only rows (already persisted
  *  server-side, just missing from the stale snapshot) keep local order after it. */
-export function mergeSnapshotMessages(snapshot: ChatMessage[], local: ChatMessage[]): ChatMessage[] {
+export function mergeSnapshotMessages(snapshot: ChatMessage[], local: ChatMessage[], deletedIds?: ReadonlySet<string>): ChatMessage[] {
   if (!local.length) return snapshot;
   const ids = new Set(snapshot.map((m) => m.id));
-  const localOnly = local.filter((m) => !ids.has(m.id));
-  return localOnly.length ? [...snapshot, ...localOnly] : snapshot;
+  // Locally/server deleted rows must not resurrect via a stale snapshot.
+  const localOnly = local.filter((m) => !ids.has(m.id) && !deletedIds?.has(m.id));
+  const localById = new Map(local.map((m) => [m.id, m]));
+  // A local row updated (SSE message_updated) after this snapshot was
+  // generated must not be regressed to the snapshot's older content.
+  let upgraded = false;
+  let reused = false;
+  const sameMessage = (a: ChatMessage, b: ChatMessage) =>
+    a.updatedAt === b.updatedAt &&
+    a.content === b.content &&
+    JSON.stringify(a.presentation ?? null) === JSON.stringify(b.presentation ?? null) &&
+    JSON.stringify(a.attachments ?? null) === JSON.stringify(b.attachments ?? null);
+  const mergedSnapshot = snapshot.map((m) => {
+    const localRow = localById.get(m.id);
+    if (localRow && localRow !== m && (Date.parse(localRow.updatedAt || '') || 0) > (Date.parse(m.updatedAt || '') || 0)) {
+      upgraded = true;
+      return localRow;
+    }
+    // Unchanged by content: keep the local object reference so memoised
+    // MessageRows skip re-render/re-parse on every snapshot (B05 report).
+    if (localRow && localRow !== m && sameMessage(localRow, m)) {
+      reused = true;
+      return localRow;
+    }
+    return m;
+  });
+  if (!upgraded && !reused && !localOnly.length) return snapshot;
+  return [...mergedSnapshot, ...localOnly];
 }
 
 /** Below this visual/layout height ratio the OS keyboard is assumed open. */
@@ -107,10 +141,14 @@ export function resolveShellViewport(
   offsetTop: number,
 ): { heightPx: number; offsetYPx: number } | null {
   if (!Number.isFinite(layoutHeight) || !Number.isFinite(visualHeight) || layoutHeight <= 0 || visualHeight <= 0) return null;
-  if (visualHeight >= layoutHeight * SHELL_KEYBOARD_OPEN_RATIO) return null;
+  if (visualHeight >= layoutHeight) return null;
+  // At/above the ratio with no pan offset is URL-bar chrome only. A panned
+  // visual viewport (keyboard covering the layout viewport) pins the shell
+  // at any shrink, so the composer bottom stays inside the visible area.
+  if (visualHeight >= layoutHeight * SHELL_KEYBOARD_OPEN_RATIO && !(offsetTop > 0)) return null;
   return {
-    heightPx: Math.round(visualHeight),
-    offsetYPx: Number.isFinite(offsetTop) && offsetTop > 0 ? Math.round(offsetTop) : 0,
+    heightPx: Math.round(Math.min(visualHeight, layoutHeight)),
+    offsetYPx: Number.isFinite(offsetTop) && offsetTop > 0 ? Math.round(Math.min(offsetTop, Math.max(0, layoutHeight - visualHeight))) : 0,
   };
 }
 
@@ -126,13 +164,22 @@ export function App() {
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
-    const update = () => setShellViewport(resolveShellViewport(window.innerHeight, vv.height, vv.offsetTop));
+    const update = () => setShellViewport((prev) => {
+      const next = resolveShellViewport(window.innerHeight, vv.height, vv.offsetTop);
+      // visualViewport scroll fires per tick; identical geometry must not
+      // re-render the whole shell (composer/rail) during keyboard animation.
+      if (prev === next) return prev;
+      if (prev && next && prev.heightPx === next.heightPx && prev.offsetYPx === next.offsetYPx) return prev;
+      return next;
+    });
     update();
     vv.addEventListener('resize', update);
     vv.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
     return () => {
       vv.removeEventListener('resize', update);
       vv.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
     };
   }, []);
   const closeHomeDrawer = useCallback(() => {
@@ -221,6 +268,9 @@ export function App() {
   const messages = transcript.conversationId === activeConversationId ? transcript.messages : [];
   const historyLength = transcript.conversationId === activeConversationId ? transcript.historyLength : null;
   const messageRevision = useRef(0);
+  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
+  const activeMainIdRef = useRef(activeMainConvId);
+  activeMainIdRef.current = activeMainConvId;
   const appendMessage = useCallback((msg: ChatMessage) => {
     // A send can resolve after the user has switched chats or projects.
     if (msg.conversationId !== activeId.current) return;
@@ -360,6 +410,9 @@ export function App() {
           return;
         }
         setActiveProjectId(route.projectId);
+      } else {
+        // Bare /projects (Back to the list) clears any stale selection.
+        setActiveProjectId(null);
       }
       setActiveTab('projects');
     } else if (route.tab === 'settings') {
@@ -387,11 +440,14 @@ export function App() {
       const selection = resolveConversationSelection(saved, loadedConversations, loadedProjects);
       setActiveMainConvId(selection.mainId);
       const savedProjectId = selection.last.kind === 'project' ? selection.last.projectId : null;
-      if (p === '/' && savedProjectId && loadedProjects?.some((project) => project.id === savedProjectId)) {
+      // A Back/Forward during bootstrap already applied its route; the
+      // saved-selection restore below must not override that navigation.
+      const navigatedDuringLoad = window.location.pathname !== p;
+      if (!navigatedDuringLoad && p === '/' && savedProjectId && loadedProjects?.some((project) => project.id === savedProjectId)) {
         setActiveProjectId(savedProjectId);
         setActiveTab('projects');
         setHomeOpen(false);
-      } else if (p.startsWith('/project/') && loadedProjects && !loadedProjects.some((project) => project.id === p.split('/')[2])) {
+      } else if (!navigatedDuringLoad && p.startsWith('/project/') && loadedProjects && !loadedProjects.some((project) => project.id === p.split('/')[2])) {
         setActiveProjectId(null);
         setActiveTab('chat');
         window.history.replaceState({}, '', '/chat');
@@ -423,7 +479,9 @@ export function App() {
   // Global keyboard shortcut Cmd/Ctrl+K for Search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || e.isComposing || e.altKey) return;
+      // keyCode 229 covers IMEs that fire keydown without isComposing set;
+      // Shift/Alt combos (Ctrl+Shift+K, Alt+Cmd+K) are not Search.
+      if (e.repeat || e.isComposing || e.altKey || e.shiftKey || e.keyCode === 229) return;
       // The workspace terminal / live voice modal own the keyboard while open
       // (Ctrl+K is readline kill-line there) — never layer Search on top.
       if (workspaceOpen || liveModalOpen) return;
@@ -480,7 +538,13 @@ export function App() {
           }
           refreshHomeCards(prefsRef.current?.lat, prefsRef.current?.lon, prefsRef.current?.location);
         } else if (parsed.type === 'conversations_updated') {
-          refreshConversations();
+          void refreshConversations().then((fresh) => {
+            if (!fresh) return;
+            const current = fresh.find((c) => c.id === activeMainIdRef.current);
+            if (current && !current.archived && !current.projectId) return;
+            const next = fresh.find((c) => !c.projectId && !c.archived);
+            if (next && next.id !== activeMainIdRef.current) setActiveMainConvId(next.id);
+          });
         } else if (parsed.type === 'memory_updated' && parsed.payload?.dreamId) {
           notifyCompletion({ kind: 'dream_done', title: 'Dream finished', body: 'Mark worked overnight — your briefing is ready in your next message.' }, { prefs: loadNotifyPrefs() });
         } else if (parsed.type === 'task_run_finished') {
@@ -502,6 +566,41 @@ export function App() {
       es.close();
     };
   }, [userConnection, refreshBootstrap, refreshHomeCards, refreshConversations]);
+  // Server-held notification prefs win on load so the Settings toggles and
+  // the server-side sound/system path stay in sync across tabs/devices.
+  useEffect(() => {
+    void api.getNotificationPrefs()
+      .then(({ prefs }) => { saveNotifyPrefs(prefs); })
+      .catch(() => {});
+  }, []);
+  // Shared-chat link (#room=<token>): join the room and open its chat.
+  useEffect(() => {
+    const match = window.location.hash.match(/#room=([A-Za-z0-9_-]+)/);
+    if (!match) return;
+    const token = match[1];
+    window.history.replaceState({}, '', window.location.pathname + window.location.search);
+    void (async () => {
+      try {
+        const { conversationId } = await api.joinSharedConversation(token);
+        const [freshProjects] = await Promise.all([refreshBootstrap(), refreshConversations()]);
+        const owner = freshProjects?.find((p) => p.conversationId === conversationId);
+        if (owner) {
+          setActiveProjectId(owner.id);
+          setActiveTab('projects');
+          window.history.pushState({}, '', `/project/${owner.id}`);
+        } else {
+          setActiveMainConvId(conversationId);
+          setActiveTab('chat');
+          window.history.pushState({}, '', '/chat');
+        }
+        toast.success('Shared chat opened');
+      } catch {
+        toast.error('That share link is no longer valid');
+      }
+    })();
+    // Mount-only deep link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Missed changes are recovered by one authoritative snapshot. Poll only while
   // disconnected, and discard in-flight reads as soon as SSE takes over again.
   useEffect(() => {
@@ -517,15 +616,43 @@ export function App() {
       poll?.abort();
       poll = undefined;
     };
+    const clearReplyChime = () => {
+      const pendingTimer = runNotifyTimersRef.current[convId];
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        delete runNotifyTimersRef.current[convId];
+      }
+    };
+    const scheduleReplyChime = () => {
+      clearReplyChime();
+      runNotifyTimersRef.current[convId] = window.setTimeout(() => {
+        delete runNotifyTimersRef.current[convId];
+        if (Date.now() - lastTaskNotifyAtRef.current > TASK_NOTIFY_SUPPRESS_MS) {
+          notifyCompletion({ kind: 'agent_response', title: 'Mark replied', conversationId: convId }, { prefs: loadNotifyPrefs() });
+        }
+      }, RUN_ERROR_NOTIFY_GRACE_MS);
+    };
     const applySnapshot = (data: ConversationSnapshot) => {
       if (data.conversationId && data.conversationId !== convId) return;
       const history = data.messages || [];
-      setTranscript((prev) =>
-        prev.conversationId !== convId
-          ? { conversationId: convId, messages: history, historyLength: history.length }
-          : { conversationId: convId, messages: mergeSnapshotMessages(history, prev.messages), historyLength: history.length },
-      );
-      setLiveRuns((prev) => ({ ...prev, [convId]: data.liveRun ?? { active: false, narrative: '', steps: [] } }));
+      setTranscript((prev) => {
+        if (prev.conversationId !== convId) return { conversationId: convId, messages: history, historyLength: history.length };
+        const merged = mergeSnapshotMessages(history, prev.messages, deletedMessageIdsRef.current);
+        // historyLength tracks the merged rows so just-sent local-only rows
+        // keep their entrance state instead of replaying as new history.
+        return { conversationId: convId, messages: merged, historyLength: merged.length };
+      });
+      const liveRun = data.liveRun ?? { active: false, narrative: '', steps: [] };
+      setLiveRuns((prev) => ({ ...prev, [convId]: liveRun }));
+      // The snapshot is the first word on a (re)connect: seed the active ref
+      // from liveRun so a run finished after a reload still gets its chime,
+      // and an active snapshot cancels any chime a stale inactive edge queued.
+      if (data.liveRun) {
+        const wasActive = liveRunActiveRef.current[convId] === true;
+        liveRunActiveRef.current[convId] = liveRun.active === true;
+        if (liveRun.active === true) clearReplyChime();
+        else if (wasActive) scheduleReplyChime();
+      }
       if (data.taskRuns) mergeRuns(convId, data.taskRuns);
       else void refreshTaskRuns(convId);
     };
@@ -557,40 +684,44 @@ export function App() {
     es.addEventListener('message_updated', (ev) => {
       const msg = JSON.parse(ev.data) as ChatMessage;
       if (msg.conversationId !== convId) return;
+      // Bump so a poll snapshot generated before this update cannot regress it.
+      messageRevision.current++;
       setTranscript((prev) => prev.conversationId !== convId ? prev : {
         ...prev,
         messages: prev.messages.map((m) => m.id === msg.id ? msg : m),
       });
     });
+    es.addEventListener('message_deleted', (ev) => {
+      try {
+        const data = JSON.parse(ev.data) as { id: string; conversationId: string };
+        if (data.conversationId !== convId) return;
+        deletedMessageIdsRef.current.add(data.id);
+        messageRevision.current++;
+        setTranscript((prev) => (prev.conversationId !== convId ? prev : {
+          ...prev,
+          messages: prev.messages.filter((m) => m.id !== data.id),
+        }));
+      } catch { /* ignore parse noise */ }
+    });
     es.addEventListener('run_error', (ev) => {
       // The server sends run_state(active:false) first; cancel its pending
       // chime so a failed turn never also plays "Mark replied".
-      const pendingTimer = runNotifyTimersRef.current[convId];
-      if (pendingTimer !== undefined) {
-        window.clearTimeout(pendingTimer);
-        delete runNotifyTimersRef.current[convId];
-      }
-      toast.error(JSON.parse(ev.data).message);
+      clearReplyChime();
+      let message = 'Mark hit a problem. Please try again.';
+      try { message = JSON.parse(ev.data).message || message; } catch { /* keep fallback */ }
+      toast.error(message);
     });
     es.addEventListener('run_state', (ev) => {
       const rs = JSON.parse(ev.data) as LiveRunState & { conversationId: string };
       if (rs.conversationId === convId) {
         setLiveRuns((prev) => ({ ...prev, [convId]: rs }));
         const wasActive = liveRunActiveRef.current[convId] === true;
-        liveRunActiveRef.current[convId] = rs.active === true;
-        if (rs.active === true && runNotifyTimersRef.current[convId] !== undefined) {
-          window.clearTimeout(runNotifyTimersRef.current[convId]);
-          delete runNotifyTimersRef.current[convId];
-        }
-        if (wasActive && rs.active !== true) {
-          window.clearTimeout(runNotifyTimersRef.current[convId]);
-          runNotifyTimersRef.current[convId] = window.setTimeout(() => {
-            delete runNotifyTimersRef.current[convId];
-            if (Date.now() - lastTaskNotifyAtRef.current > TASK_NOTIFY_SUPPRESS_MS) {
-              notifyCompletion({ kind: 'agent_response', title: 'Mark replied', conversationId: convId }, { prefs: loadNotifyPrefs() });
-            }
-          }, RUN_ERROR_NOTIFY_GRACE_MS);
-        }
+        const isActive = rs.active === true;
+        liveRunActiveRef.current[convId] = isActive;
+        // A poll snapshot in flight must not overwrite this transition.
+        if (wasActive !== isActive) messageRevision.current++;
+        if (isActive) clearReplyChime();
+        if (wasActive && !isActive) scheduleReplyChime();
       }
     });
     es.addEventListener('task_run_updated', (ev) => {
@@ -650,6 +781,89 @@ export function App() {
     navigateRoute('/chat');
     setActiveMainConvId(convId);
   };
+  const handleRenameConversation = useCallback(async (convId: string, title: string) => {
+    try {
+      await api.renameConversation(convId, title);
+      await refreshConversations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not rename chat');
+    }
+  }, [refreshConversations]);
+
+  const switchAwayFromRemovedConversation = useCallback(async (removedId: string) => {
+    if (removedId !== activeMainIdRef.current) return;
+    const fresh = await refreshConversations();
+    const next = fresh?.find((c) => !c.projectId && !c.archived);
+    if (next) {
+      setActiveMainConvId(next.id);
+      return;
+    }
+    try {
+      const { conversation } = await api.createConversation('New Chat');
+      setActiveMainConvId(conversation.id);
+      await refreshConversations();
+    } catch { /* keep the stale id; the next send recreates the row server-side */ }
+  }, [refreshConversations]);
+
+  const handleDeleteConversation = useCallback(async (convId: string) => {
+    try {
+      await api.deleteConversation(convId);
+      toast.success('Chat deleted');
+      await switchAwayFromRemovedConversation(convId);
+      await refreshConversations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not delete chat');
+    }
+  }, [refreshConversations, switchAwayFromRemovedConversation]);
+
+  const handleArchiveConversation = useCallback(async (convId: string, archived: boolean) => {
+    try {
+      if (archived) await api.archiveConversation(convId);
+      else await api.unarchiveConversation(convId);
+      toast.success(archived ? 'Chat archived' : 'Chat unarchived');
+      if (archived) await switchAwayFromRemovedConversation(convId);
+      await refreshConversations();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not archive chat');
+    }
+  }, [refreshConversations, switchAwayFromRemovedConversation]);
+
+  const handleShareConversation = useCallback(async (convId: string) => {
+    try {
+      const { joinToken } = await api.shareConversation(convId);
+      const link = `${window.location.origin}${window.location.pathname}#room=${joinToken}`;
+      await navigator.clipboard.writeText(link);
+      toast.success('Share link copied');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not create share link');
+    }
+  }, []);
+
+  const handleEditMessage = useCallback(async (convId: string, msgId: string, content: string) => {
+    const { message } = await api.updateMessage(convId, msgId, content);
+    setTranscript((prev) => (prev.conversationId !== convId ? prev : {
+      ...prev,
+      messages: prev.messages.map((m) => (m.id === msgId ? message : m)),
+    }));
+  }, []);
+
+  const handleDeleteMessage = useCallback(async (convId: string, msgId: string) => {
+    deletedMessageIdsRef.current.add(msgId);
+    if (deletedMessageIdsRef.current.size > 500) {
+      deletedMessageIdsRef.current = new Set([...deletedMessageIdsRef.current].slice(-500));
+    }
+    try {
+      await api.deleteMessage(convId, msgId);
+    } catch (err) {
+      deletedMessageIdsRef.current.delete(msgId);
+      throw err;
+    }
+    setTranscript((prev) => (prev.conversationId !== convId ? prev : {
+      ...prev,
+      messages: prev.messages.filter((m) => m.id !== msgId),
+    }));
+    void refreshConversations();
+  }, [refreshConversations]);
   const handleSendToProject = async (
     conversationId: string,
     projectId: string,
@@ -782,6 +996,10 @@ export function App() {
         activeConversationId={activeMainConvId}
         onSelectConversation={handleSelectConversation}
         onNewChat={handleNewChat}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
+        onArchiveConversation={handleArchiveConversation}
+        onShareConversation={handleShareConversation}
       />
 
       {/* Page views enter with the flat scene fade */}
@@ -854,6 +1072,8 @@ export function App() {
           onOpenBrowserForLearn={openBrowserForLearn}
           learnReview={learnReview}
           onOpenComputerUseSettings={openComputerUseSettings}
+          onEditMessage={async (msgId, content) => { await handleEditMessage(activeMainConvId, msgId, content); }}
+          onDeleteMessage={async (msgId) => { await handleDeleteMessage(activeMainConvId, msgId); }}
           onSubmitChoices={async (msgId, ans, sum) => {
             await api.submitChoices(activeMainConvId, msgId, ans, sum);
           }}
@@ -956,6 +1176,8 @@ export function App() {
             setActiveTab('site');
             navigateRoute(`/site/${projectId}`);
           }}
+          onEditMessage={(convId, msgId, content) => handleEditMessage(convId, msgId, content)}
+          onDeleteMessage={(convId, msgId) => handleDeleteMessage(convId, msgId)}
           onSubmitChoices={(convId, msgId, ans, sum) => api.submitChoices(convId, msgId, ans, sum)}
           onToggleActionItem={(convId, msgId, itemId) => api.toggleActionItem(convId, msgId, itemId)}
           onPayOrder={async (convId, msgId) => {
@@ -969,6 +1191,7 @@ export function App() {
           onOpenConnectors={() => {
             setSettingsSection('connected-accounts');
             setActiveTab('settings');
+            navigateRoute('/settings/connected-accounts');
           }}
           onOpenCreatePanel={() => {
             setActiveTab('chat');
@@ -1080,7 +1303,7 @@ export function App() {
         </div>
       )}
       {/* Search Modal */}
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={searchOpen ? lazyViewFallback : null}>
       <SearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
@@ -1107,7 +1330,7 @@ export function App() {
       />
       </React.Suspense>
       {/* Live Voice Conversation Modal (Gemini 4 Live / Push-to-Talk) */}
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={liveModalOpen ? lazyViewFallback : null}>
       <LiveConversationModal
         open={liveModalOpen}
         onClose={() => setLiveModalOpen(false)}
@@ -1124,7 +1347,7 @@ export function App() {
       />
       </React.Suspense>
       {/* Sovereign Terminal, Zen-Synced Browser & Blind Vault Modal */}
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={workspaceOpen ? lazyViewFallback : null}>
       <SovereignWorkspaceModal
         open={workspaceOpen}
         onClose={() => setWorkspaceOpen(false)}

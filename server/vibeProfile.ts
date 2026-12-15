@@ -10,6 +10,11 @@
  * Orchestrator wiring (agent.ts) is intentionally out of scope for this slice:
  * call inferVibeProfile(userSamples), persist/merge with mergeVibeProfiles,
  * and inject vibePromptSnippet(profile) (empty string when evidence is thin).
+ *
+ * v2 additions are backward-compatible: roman-Hindi/code-switch detection,
+ * question-vs-command style, per-topic (technical/reflective/other) brevity
+ * buckets, and thin-evidence confidence calibration. Older persisted or
+ * hand-built profiles without the new fields are read defensively.
  */
 
 export type DecisionStyle = 'directive' | 'exploratory' | 'deliberative' | 'deferential' | 'balanced';
@@ -62,6 +67,20 @@ export interface VibeStats {
   technicalHitsPer100Words: number;
   humorHitsPer100Words: number;
   emojiPer100Words: number;
+  /** Weighted '?' count per sample (v2). */
+  questionsPerSample: number;
+  /** Weighted imperative-segment count per sample (v2). */
+  imperativePerSample: number;
+  /** All-caps word tokens / letter tokens in [0,1] (v2; shouting signal). */
+  uppercaseRatio: number;
+  /** Roman-Hindi (Hinglish) lexicon token hits, weighted (v2). */
+  romanHindiTokenCount: number;
+  /** Roman-Hindi tokens / Latin-script tokens in [0,1] (v2). */
+  romanHindiRatio: number;
+  /** Samples classified as Hinglish (roman Hindi + English), weighted (v2). */
+  hinglishSampleCount: number;
+  /** Share of sample weight classified as mixed-language (v2). */
+  codeSwitchingRatio: number;
 }
 
 export interface VibeLabels {
@@ -78,6 +97,21 @@ export interface DecisionStyleScores {
   exploratory: number;
   deliberative: number;
   deferential: number;
+}
+
+export type QuestionStyle = 'question-heavy' | 'command-heavy' | 'balanced';
+
+/**
+ * Average message length for one cheaply derivable topic bucket. Samples carry
+ * no topic labels, so the only robust buckets are technical (technical/code
+ * signal present), reflective (exploratory/deliberative phrasing, no technical
+ * signal) and other. Buckets are exposed raw; guidance uses a bucket only
+ * when it holds >= 2 samples.
+ */
+export interface TopicBrevityBucket {
+  topic: 'technical' | 'reflective' | 'other';
+  sampleCount: number;
+  avgWordsPerMessage: number;
 }
 
 export interface VibeProfile {
@@ -105,6 +139,15 @@ export interface VibeProfile {
   labels: VibeLabels;
   scripts: string[];
   codeSwitching: boolean;
+  /** Additive v2 fields; optional so older hand-built/persisted profiles stay valid. */
+  romanHindiRatio?: number;
+  codeSwitchingRatio?: number;
+  questionsPerSample?: number;
+  imperativePerSample?: number;
+  questionStyle?: QuestionStyle;
+  topicBrevity?: TopicBrevityBucket[];
+  /** Relative spread (max-min)/max of eligible topic-bucket averages, [0,1]. */
+  brevityVariance?: number;
   stats: VibeStats;
 }
 
@@ -130,6 +173,12 @@ function round(n: number, dp: number): number {
 }
 const r3 = (n: number) => round(clamp01(n), 3);
 const r4 = (n: number) => round(clamp01(n), 4);
+/** Non-negative per-sample rate rounded to 4dp; unlike r4 it does not clamp to 1
+ * (a sample can contain several questions/imperatives). */
+function perSampleRate(v: unknown): number {
+  const n = typeof v === 'number' ? v : Number.NaN;
+  return Number.isFinite(n) && n > 0 ? round(n, 4) : 0;
+}
 /** Saturating 0..1 map for "hits per 100 words": rate == scale gives ~0.63. */
 function saturate(ratePer100: number, scale: number): number {
   if (!(ratePer100 > 0)) return 0;
@@ -167,6 +216,8 @@ function emptyStats(): VibeStats {
     codeSpanCount: 0, linkCount: 0, listLineRatio: 0, imperativeRatio: 0,
     hedgeHitsPer100Words: 0, slangHitsPer100Words: 0, formalPhraseHitsPer100Words: 0,
     technicalHitsPer100Words: 0, humorHitsPer100Words: 0, emojiPer100Words: 0,
+    questionsPerSample: 0, imperativePerSample: 0, uppercaseRatio: 0,
+    romanHindiTokenCount: 0, romanHindiRatio: 0, hinglishSampleCount: 0, codeSwitchingRatio: 0,
   };
 }
 
@@ -189,6 +240,13 @@ export function createEmptyVibeProfile(): VibeProfile {
     labels: labelsFor(base),
     scripts: [],
     codeSwitching: false,
+    romanHindiRatio: 0,
+    codeSwitchingRatio: 0,
+    questionsPerSample: 0,
+    imperativePerSample: 0,
+    questionStyle: 'balanced',
+    topicBrevity: [],
+    brevityVariance: 0,
     stats: emptyStats(),
   };
 }
@@ -198,6 +256,7 @@ export const EMPTY_VIBE_PROFILE: VibeProfile = (() => {
   Object.freeze(p.decisionStyleScores);
   Object.freeze(p.labels);
   Object.freeze(p.scripts);
+  Object.freeze(p.topicBrevity);
   Object.freeze(p.stats);
   return Object.freeze(p);
 })();
@@ -274,6 +333,28 @@ const TECHNICAL_WORDS = new Set([
   'nullish', 'boolean', 'string', 'integer', 'array', 'object', 'objects', 'interface',
   'interfaces', 'config', 'configuration', 'env', 'environment', 'log', 'logs', 'logging',
   'debug', 'debugging', 'inspect', 'profile', 'profiling', 'benchmark', 'benchmarks',
+]);
+
+/**
+ * Distinctive roman-Hindi (Hinglish) tokens. Deliberately excludes highly
+ * ambiguous short forms that are also common English words (main, to, the,
+ * do, me, is, us, par, le, lo) so plain English rarely registers as Hindi;
+ * detection needs >= 2 hits in a sample with English alongside (see infer).
+ */
+const ROMAN_HINDI = new Set([
+  'aaj', 'abhi', 'acha', 'accha', 'aisa', 'aisi', 'apka', 'aap', 'aapka', 'aapki', 'aapke',
+  'aur', 'baad', 'baar', 'bahut', 'bas', 'bata', 'batao', 'bhai', 'bhi', 'bilkul', 'bohot',
+  'chahiye', 'chahta', 'chahti', 'chahte', 'dost', 'ek', 'gaya', 'gayi', 'gaye',
+  'hai', 'hain', 'hoga', 'hogi', 'honge', 'hua', 'hui', 'hum', 'humara', 'humari',
+  'iska', 'iski', 'iske', 'ka', 'kab', 'kabhi', 'kahan', 'kal', 'kar', 'karke', 'karo', 'karna',
+  'kaun', 'ke', 'ki', 'ko', 'kaisa', 'kaisi', 'kitna', 'kitne', 'kitni', 'kuch', 'koi',
+  'kya', 'kyu', 'kyun', 'kyon', 'kyunki', 'lagta', 'lagti', 'lekin', 'liye',
+  'mai', 'mat', 'matlab', 'mein', 'mera', 'meri', 'mere', 'mujhe', 'mujhko',
+  'ne', 'nahi', 'nahin', 'pehle', 'phir', 'raha', 'rahi', 'rahe',
+  'sab', 'sakta', 'sakti', 'sakte', 'samjho', 'se', 'shayad', 'suno',
+  'tera', 'teri', 'tere', 'tha', 'thi', 'theek', 'thik', 'toh', 'tum', 'tumhara', 'tumhari',
+  'uska', 'uski', 'uske', 'wahan', 'wala', 'wali', 'waala', 'wo', 'woh',
+  'yaar', 'yaaron', 'yahan', 'ye', 'yeh', 'zaroor', 'zyada',
 ]);
 
 const SCRIPT_PATTERNS: Array<[string, RegExp]> = [
@@ -374,8 +455,34 @@ function dominantHabit(counts: Partial<Record<GreetingHabit, number>>): Greeting
 function confidenceFromEvidence(sampleCount: number, effectiveTokens: number): number {
   if (!(sampleCount > 0) || !(effectiveTokens > 0)) return 0;
   const wordFactor = Math.min(1, effectiveTokens / 250);
-  const sampleFactor = Math.min(1, sampleCount / 8);
+  // v2 calibration: distinct-sample evidence saturates at 10 samples (was 8),
+  // so e.g. two emoji-only samples (5 tokens) stay below the snippet threshold
+  // instead of just clearing it, while established personas are unaffected.
+  const sampleFactor = Math.min(1, sampleCount / 10);
   return r3(0.55 * wordFactor + 0.45 * sampleFactor);
+}
+
+function deriveQuestionStyle(questionsPerSample: number, imperativePerSample: number): QuestionStyle {
+  const q = Number.isFinite(questionsPerSample) && questionsPerSample > 0 ? questionsPerSample : 0;
+  const imp = Number.isFinite(imperativePerSample) && imperativePerSample > 0 ? imperativePerSample : 0;
+  if (q >= 0.75 && q >= imp * 1.5) return 'question-heavy';
+  if (imp >= 1.25 && imp >= q * 1.5) return 'command-heavy';
+  return 'balanced';
+}
+
+type TopicName = TopicBrevityBucket['topic'];
+const TOPIC_NAMES: TopicName[] = ['technical', 'reflective', 'other'];
+
+/** Relative spread (max-min)/max across topic buckets with >= 2 samples. */
+function brevityVarianceFromBuckets(buckets: readonly TopicBrevityBucket[]): number {
+  const eligible = buckets.filter(
+    (b) => b && b.sampleCount >= 2 && Number.isFinite(b.avgWordsPerMessage) && b.avgWordsPerMessage > 0,
+  );
+  if (eligible.length < 2) return 0;
+  const avgs = eligible.map((b) => b.avgWordsPerMessage);
+  const max = Math.max(...avgs);
+  const min = Math.min(...avgs);
+  return max > 0 ? r4((max - min) / max) : 0;
 }
 
 function brevityFromAvgUnits(avgUnits: number): number {
@@ -417,6 +524,9 @@ interface Acc {
   greetingCounts: Partial<Record<GreetingHabit, number>>;
   signoffCounts: Partial<Record<GreetingHabit, number>>;
   scriptCounts: Record<string, number>;
+  romanHindi: number; latinTokens: number; letterTokens: number;
+  hinglishSamples: number; hinglishRaw: number; mixedSamples: number;
+  topicBuckets: Record<TopicName, { n: number; weight: number; words: number }>;
 }
 
 function newAcc(): Acc {
@@ -427,6 +537,13 @@ function newAcc(): Acc {
     imperative: 0, capStarts: 0, lowerStarts: 0, letterStarts: 0, terminal: 0, fragments: 0, allLower: 0,
     uppercaseWords: 0, digitTokens: 0, codeSpans: 0, links: 0, listLines: 0, totalLines: 0, elongated: 0,
     wordCounts: [], greetingCounts: {}, signoffCounts: {}, scriptCounts: {},
+    romanHindi: 0, latinTokens: 0, letterTokens: 0,
+    hinglishSamples: 0, hinglishRaw: 0, mixedSamples: 0,
+    topicBuckets: {
+      technical: { n: 0, weight: 0, words: 0 },
+      reflective: { n: 0, weight: 0, words: 0 },
+      other: { n: 0, weight: 0, words: 0 },
+    },
   };
 }
 
@@ -486,26 +603,42 @@ export function inferVibeProfile(
     const segments = sentenceSegments(text);
     const sentenceCount = Math.max(segments.length, words > 0 || emojiCount > 0 ? 1 : 0);
 
+    // v2 per-sample locals (unweighted; folded into weighted acc below)
+    let techThis = 0;
+    let reflectiveThis = 0;
+    const latinThis = tokens.reduce((n, t) => n + (/[a-z]/.test(t) ? 1 : 0), 0);
+    const romanThis = tokens.reduce((n, t) => n + (ROMAN_HINDI.has(t) ? 1 : 0), 0);
+    const letterTokensThis = origTokens.reduce((n, t) => n + (/\p{L}/u.test(t) ? 1 : 0), 0);
+    const englishApproxThis = Math.max(0, latinThis - romanThis);
+    const hinglishThis =
+      romanThis >= 2 && englishApproxThis >= 2 && latinThis > 0 && romanThis / latinThis >= 0.12;
+
     acc.sampleCount += 1;
     acc.weightSum += w;
     acc.words += w * words;
     acc.emoji += w * emojiCount;
     acc.sentences += w * sentenceCount;
     acc.wordCounts.push(words + emojiCount);
+    acc.romanHindi += w * romanThis;
+    acc.latinTokens += w * latinThis;
+    acc.letterTokens += w * letterTokensThis;
+    if (hinglishThis) { acc.hinglishSamples += w; acc.hinglishRaw += 1; }
 
     for (const t of tokens) {
       if (SLANG.has(t)) acc.slang += w;
       if (LAUGHTER.has(t) || HUMOR_WORDS.has(t)) acc.humorHits += w;
       if (POLITE.has(t)) acc.polite += w;
       if (FORMAL_WORDS.has(t)) acc.formalWords += w;
-      if (TECHNICAL_WORDS.has(t)) acc.tech += w;
+      if (TECHNICAL_WORDS.has(t)) techThis += 1;
       if (HEDGE_WORDS.has(t)) acc.hedge += w;
       if (/'(re|ve|ll|d|m|s)$|n't$/.test(t)) acc.contractions += w;
       if (/(.)\1\1/.test(t) && t.length >= 4) acc.elongated += w;
     }
     for (const t of origTokens) {
-      if (/^[A-Z]{2,6}$/.test(t)) { acc.uppercaseWords += w; if (t === t.toUpperCase() && /[A-Z]/.test(t)) acc.tech += w * 0.5; }
-      if (/^[a-z]+_[a-z0-9_]+$/.test(t) || /^[a-z]+(?:[A-Z][a-z]+)+/.test(t) || /\d/.test(t) && /[a-zA-Z]/.test(t)) acc.tech += w;
+      // All-caps alone is shouting, not technical depth (v2): acronyms that are
+      // genuinely technical (API, SQL, ...) already hit TECHNICAL_WORDS above.
+      if (/^[A-Z]{2,6}$/.test(t)) acc.uppercaseWords += w;
+      if (/^[a-z]+_[a-z0-9_]+$/.test(t) || /^[a-z]+(?:[A-Z][a-z]+)+/.test(t) || /\d/.test(t) && /[a-zA-Z]/.test(t)) techThis += 1;
       if (/^\d+$/.test(t)) acc.digitTokens += w;
     }
 
@@ -513,17 +646,27 @@ export function inferVibeProfile(
     acc.formalPhrases += w * countPhrases(lower, FORMAL_PHRASES);
     acc.formalWords += w * countPhrases(lower, ['please']);
     acc.hedge += w * countPhrases(lower, HEDGE_PHRASES);
-    acc.exploratory += w * countPhrases(lower, EXPLORATORY_PHRASES);
-    acc.deliberative += w * countPhrases(lower, DELIBERATIVE_PHRASES);
+    const exploratoryThis = countPhrases(lower, EXPLORATORY_PHRASES);
+    const deliberativeThis = countPhrases(lower, DELIBERATIVE_PHRASES);
+    acc.exploratory += w * exploratoryThis;
+    acc.deliberative += w * deliberativeThis;
+    reflectiveThis = exploratoryThis + deliberativeThis;
     acc.deferential += w * countPhrases(lower, DEFERENTIAL_PHRASES);
 
     const fenceCount = (text.match(/```/g) ?? []).length;
     const inlineCode = (text.match(new RegExp(BT + '[^' + BT + '\\n]+' + BT, 'g')) ?? []).length;
     acc.codeSpans += w * (inlineCode + Math.floor(fenceCount / 2) * 3);
-    if (inlineCode + fenceCount > 0) acc.tech += w * (inlineCode + fenceCount);
+    if (inlineCode + fenceCount > 0) techThis += inlineCode + fenceCount;
     acc.links += w * ((text.match(/https?:\/\/|www\./g) ?? []).length);
-    acc.tech += w * ((text.match(/\b[\w-]+\.(?:ts|tsx|js|jsx|py|json|md|css|html|yml|yaml|toml|sh)\b/g) ?? []).length) * 2;
-    acc.tech += w * ((text.match(/(?:^|\s)(?:[\w.-]+\/)+[\w.-]+/g) ?? []).length);
+    techThis += ((text.match(/\b[\w-]+\.(?:ts|tsx|js|jsx|py|json|md|css|html|yml|yaml|toml|sh)\b/g) ?? []).length) * 2;
+    techThis += (text.match(/(?:^|\s)(?:[\w.-]+\/)+[\w.-]+/g) ?? []).length;
+    acc.tech += w * techThis;
+
+    const bucketTopic: TopicName = techThis > 0 ? 'technical' : reflectiveThis > 0 ? 'reflective' : 'other';
+    const bucket = acc.topicBuckets[bucketTopic];
+    bucket.n += 1;
+    bucket.weight += w;
+    bucket.words += w * words;
 
     acc.exclam += w * ((text.match(/!/g) ?? []).length);
     acc.question += w * ((text.match(/[?？]/g) ?? []).length);
@@ -557,11 +700,13 @@ export function inferVibeProfile(
     const s = classifySignoff(text);
     if (s) acc.signoffCounts[s] = (acc.signoffCounts[s] ?? 0) + w;
 
+    let scriptKindsThis = 0;
     for (const [name, re] of SCRIPT_PATTERNS) {
       re.lastIndex = 0;
       const m = text.match(re);
-      if (m) acc.scriptCounts[name] = (acc.scriptCounts[name] ?? 0) + w * m.length;
+      if (m) { scriptKindsThis += 1; acc.scriptCounts[name] = (acc.scriptCounts[name] ?? 0) + w * m.length; }
     }
+    if (hinglishThis || scriptKindsThis >= 2) acc.mixedSamples += w;
     // CJK word counts counted per char above; script totals use weighted chars.
   }
 
@@ -586,6 +731,22 @@ export function inferVibeProfile(
   const terminalRatio = acc.sentences > 0 ? Math.min(1, acc.terminal / acc.sentences) : 0;
   const listLineRatio = acc.totalLines > 0 ? acc.listLines / acc.totalLines : 0;
 
+  // --- v2 additions
+  const questionsPerSample = acc.weightSum > 0 ? acc.question / acc.weightSum : 0;
+  const imperativePerSample = acc.weightSum > 0 ? acc.imperative / acc.weightSum : 0;
+  const uppercaseRatio = clamp01(acc.letterTokens > 0 ? acc.uppercaseWords / acc.letterTokens : 0);
+  const romanHindiRatio = clamp01(acc.latinTokens > 0 ? acc.romanHindi / acc.latinTokens : 0);
+  const codeSwitchingRatio = clamp01(acc.weightSum > 0 ? acc.mixedSamples / acc.weightSum : 0);
+  const topicBrevity: TopicBrevityBucket[] = TOPIC_NAMES.map((topic) => {
+    const b = acc.topicBuckets[topic];
+    return {
+      topic,
+      sampleCount: b.n,
+      avgWordsPerMessage: round(b.weight > 0 ? b.words / b.weight : 0, 2),
+    };
+  }).filter((b) => b.sampleCount > 0);
+  const brevityVariance = brevityVarianceFromBuckets(topicBrevity);
+
   // --- formality
   let formality = 0.5;
   formality += 0.32 * saturate(per100(acc.formalPhrases + acc.formalWords * 0.5), 3);
@@ -599,6 +760,8 @@ export function inferVibeProfile(
   formality -= 0.1 * Math.min(1, acc.allLower / acc.sampleCount);
   formality -= 0.1 * saturate(per100(acc.emoji), 2);
   formality -= 0.06 * Math.min(1, (acc.contractions / Math.max(1, acc.sentences)));
+  // Shouting (mostly all-caps words) is not formality either (v2).
+  formality -= 0.25 * clamp01((uppercaseRatio - 0.35) / 0.65);
   formality += 0.06 * ((acc.greetingCounts.formal ?? 0) > 0 ? 1 : 0);
   formality += 0.06 * ((acc.signoffCounts.formal ?? 0) > 0 ? 1 : 0);
   formality = clamp01(formality);
@@ -666,6 +829,12 @@ export function inferVibeProfile(
     directness: r3(directness), emojiTolerance: r3(emojiTolerance), technicalDepth: r3(technicalDepth),
   };
 
+  // v2 thin-evidence calibration lives at the snippet gate, not here: scores
+  // stay faithful measurements of the observed samples (existing tests pin
+  // single-sample technicalDepth and tiny emoji-sample extremes), while
+  // vibePromptSnippet withholds guidance below the confidence threshold
+  // and for fewer than 2 samples.
+
   return {
     ...scores,
     humour: scores.humor,
@@ -678,7 +847,14 @@ export function inferVibeProfile(
     effectiveSampleWeight: round(acc.weightSum, 3),
     labels: labelsFor(scores),
     scripts,
-    codeSwitching: scripts.length >= 2,
+    codeSwitching: scripts.length >= 2 || acc.hinglishRaw >= 2,
+    romanHindiRatio: r4(romanHindiRatio),
+    codeSwitchingRatio: r4(codeSwitchingRatio),
+    questionsPerSample: perSampleRate(questionsPerSample),
+    imperativePerSample: perSampleRate(imperativePerSample),
+    questionStyle: deriveQuestionStyle(questionsPerSample, imperativePerSample),
+    topicBrevity,
+    brevityVariance,
     stats: {
       sampleCount: acc.sampleCount,
       effectiveSampleWeight: round(acc.weightSum, 3),
@@ -709,6 +885,13 @@ export function inferVibeProfile(
       technicalHitsPer100Words: round(techPer100, 2),
       humorHitsPer100Words: round(humorHitsPer100, 2),
       emojiPer100Words: round(emojiPer100, 2),
+      questionsPerSample: perSampleRate(questionsPerSample),
+      imperativePerSample: perSampleRate(imperativePerSample),
+      uppercaseRatio: r4(uppercaseRatio),
+      romanHindiTokenCount: Math.round(acc.romanHindi),
+      romanHindiRatio: r4(romanHindiRatio),
+      hinglishSampleCount: Math.round(acc.hinglishSamples),
+      codeSwitchingRatio: r4(codeSwitchingRatio),
     },
   };
 }
@@ -730,6 +913,8 @@ export function vibePromptSnippet(profile: VibeProfile | null | undefined): stri
   let confidence = clampScore(profile.confidence, sampleCount > 0 ? 0.5 : 0);
   if (sampleCount === 0 && confidence === 0) return '';
   if (confidence < VIBE_SNIPPET_MIN_CONFIDENCE) return '';
+  // v2: one sample alone never steers the agent, however long it is.
+  if (sampleCount < 2) return '';
 
   const formality = clampScore(profile.formality);
   const brevity = clampScore(profile.brevity);
@@ -738,6 +923,23 @@ export function vibePromptSnippet(profile: VibeProfile | null | undefined): stri
   const emojiTolerance = clampScore(profile.emojiTolerance);
   const technicalDepth = clampScore(profile.technicalDepth);
   const decisionStyle = profile.decisionStyle ?? 'balanced';
+  // Additive v2 reads, defensive for older/hand-built profiles missing fields.
+  const pStats = (profile.stats ?? {}) as Partial<VibeStats>;
+  const qStyle: QuestionStyle =
+    profile.questionStyle === 'question-heavy' || profile.questionStyle === 'command-heavy' || profile.questionStyle === 'balanced'
+      ? profile.questionStyle
+      : deriveQuestionStyle(
+          perSampleRate(profile.questionsPerSample ?? pStats.questionsPerSample),
+          perSampleRate(profile.imperativePerSample ?? pStats.imperativePerSample),
+        );
+  const romanHindiRatio = clampScore(profile.romanHindiRatio ?? pStats.romanHindiRatio, 0);
+  const hinglishSampleCount =
+    typeof pStats.hinglishSampleCount === 'number' && Number.isFinite(pStats.hinglishSampleCount)
+      ? (pStats.hinglishSampleCount as number)
+      : 0;
+  const topicBrevity = (Array.isArray(profile.topicBrevity) ? profile.topicBrevity : []).filter(
+    (b) => b && typeof b === 'object' && Number.isFinite(b.sampleCount) && Number.isFinite(b.avgWordsPerMessage),
+  );
 
   const mirror: string[] = [];
   if (brevity >= 0.7) mirror.push('brief: lead with the answer, then stop');
@@ -774,9 +976,28 @@ export function vibePromptSnippet(profile: VibeProfile | null | undefined): stri
     default: break;
   }
 
+  if (qStyle === 'question-heavy') mirror.push('question-led: answer the question asked first');
+  else if (qStyle === 'command-heavy') mirror.push('command-led: act first, confirm briefly');
+
+  const techBucket = topicBrevity.find((b) => b.topic === 'technical' && b.sampleCount >= 2);
+  const reflectiveBucket = topicBrevity.find((b) => b.topic === 'reflective' && b.sampleCount >= 2);
+  const topicVariance =
+    typeof profile.brevityVariance === 'number' && Number.isFinite(profile.brevityVariance)
+      ? clampScore(profile.brevityVariance, 0)
+      : brevityVarianceFromBuckets(topicBrevity);
+  if (techBucket && reflectiveBucket && topicVariance >= 0.35) {
+    if (techBucket.avgWordsPerMessage <= reflectiveBucket.avgWordsPerMessage * 0.65) {
+      mirror.push('brief on technical asks, fuller on reflective topics');
+    } else if (reflectiveBucket.avgWordsPerMessage <= techBucket.avgWordsPerMessage * 0.65) {
+      mirror.push('fuller on technical asks, briefer on reflective topics');
+    }
+  }
+
   const scripts: string[] = Array.isArray(profile.scripts) ? profile.scripts : [];
   const codeSwitching = profile.codeSwitching === true || scripts.length >= 2;
-  if (codeSwitching) mirror.push('mixing languages/scripts as they do');
+  const hinglish = romanHindiRatio >= 0.1 && hinglishSampleCount >= 2;
+  if (hinglish) mirror.push('mixes Roman Hindi with English; mirror that mix naturally');
+  else if (codeSwitching) mirror.push('mixing languages/scripts as they do');
 
   if (profile.greetingHabit && profile.greetingHabit !== 'none' && profile.greetingHabit !== 'mixed') {
     mirror.push('greeting habit: ' + profile.greetingHabit);
@@ -837,6 +1058,25 @@ function sanitizeProfile(p: VibeProfile | null | undefined): VibeProfile {
   const habits: GreetingHabit[] = ['formal', 'warm', 'playful', 'minimal', 'none', 'mixed'];
   const st = { ...emptyStats(), ...(p.stats ?? {}) };
   const scripts = Array.isArray(p.scripts) ? [...p.scripts] : [];
+  const romanHindiRatio = r4(clampScore(p.romanHindiRatio ?? st.romanHindiRatio, 0));
+  const codeSwitchingRatio = r4(clampScore(p.codeSwitchingRatio ?? st.codeSwitchingRatio, 0));
+  const questionsPerSample = perSampleRate(p.questionsPerSample ?? st.questionsPerSample);
+  const imperativePerSample = perSampleRate(p.imperativePerSample ?? st.imperativePerSample);
+  const questionStyle: QuestionStyle =
+    p.questionStyle === 'question-heavy' || p.questionStyle === 'command-heavy' || p.questionStyle === 'balanced'
+      ? p.questionStyle
+      : deriveQuestionStyle(questionsPerSample, imperativePerSample);
+  const topicBrevity: TopicBrevityBucket[] = (Array.isArray(p.topicBrevity) ? p.topicBrevity : [])
+    .filter((b) => b && TOPIC_NAMES.includes(b.topic) && Number.isFinite(b.sampleCount) && Number.isFinite(b.avgWordsPerMessage))
+    .map((b) => ({
+      topic: b.topic,
+      sampleCount: Math.max(0, Math.floor(b.sampleCount)),
+      avgWordsPerMessage: round(Math.max(0, b.avgWordsPerMessage), 2),
+    }));
+  const brevityVariance =
+    typeof p.brevityVariance === 'number' && Number.isFinite(p.brevityVariance)
+      ? r4(clampScore(p.brevityVariance, 0))
+      : brevityVarianceFromBuckets(topicBrevity);
   return {
     ...scores, humour: humor,
     decisionStyle, decisionStyleScores,
@@ -847,7 +1087,14 @@ function sanitizeProfile(p: VibeProfile | null | undefined): VibeProfile {
     effectiveSampleWeight: round(Math.max(0, typeof p.effectiveSampleWeight === 'number' && Number.isFinite(p.effectiveSampleWeight) ? p.effectiveSampleWeight : (st.effectiveSampleWeight ?? 0)), 3),
     labels: labelsFor(scores),
     scripts,
-    codeSwitching: p.codeSwitching === true || scripts.length >= 2,
+    codeSwitching: p.codeSwitching === true || scripts.length >= 2 || st.hinglishSampleCount >= 2,
+    romanHindiRatio,
+    codeSwitchingRatio,
+    questionsPerSample,
+    imperativePerSample,
+    questionStyle,
+    topicBrevity,
+    brevityVariance,
     stats: st,
   };
 }
@@ -892,6 +1139,19 @@ export function mergeVibeProfiles(a: VibeProfile | null | undefined, b: VibeProf
   const sum = (k: keyof VibeStats) => Math.round((pa.stats[k] as number) + (pb.stats[k] as number));
   const scripts = [...new Set([...pa.scripts, ...pb.scripts])].sort();
   const sampleCount = pa.sampleCount + pb.sampleCount;
+  const romanHindiRatio = r4(((pa.romanHindiRatio ?? 0) * wa + (pb.romanHindiRatio ?? 0) * wb) / (wa + wb));
+  const codeSwitchingRatio = r4(((pa.codeSwitchingRatio ?? 0) * wa + (pb.codeSwitchingRatio ?? 0) * wb) / (wa + wb));
+  const questionsPerSample = perSampleRate(((pa.questionsPerSample ?? 0) * wa + (pb.questionsPerSample ?? 0) * wb) / (wa + wb));
+  const imperativePerSample = perSampleRate(((pa.imperativePerSample ?? 0) * wa + (pb.imperativePerSample ?? 0) * wb) / (wa + wb));
+  const topicBrevity: TopicBrevityBucket[] = TOPIC_NAMES.flatMap((topic) => {
+    const ba = pa.topicBrevity?.find((b) => b.topic === topic);
+    const bb = pb.topicBrevity?.find((b) => b.topic === topic);
+    const n = (ba?.sampleCount ?? 0) + (bb?.sampleCount ?? 0);
+    if (n <= 0) return [];
+    const avg = (((ba?.avgWordsPerMessage ?? 0) * (ba?.sampleCount ?? 0)) + ((bb?.avgWordsPerMessage ?? 0) * (bb?.sampleCount ?? 0))) / n;
+    return [{ topic, sampleCount: n, avgWordsPerMessage: round(avg, 2) }];
+  });
+  const brevityVariance = brevityVarianceFromBuckets(topicBrevity);
   const weightSum = pa.effectiveSampleWeight + pb.effectiveSampleWeight;
   const tokenCount = sum('tokenCount');
   const confidence = confidenceFromEvidence(sampleCount, Math.max(tokenCount, pa.stats.wordCount + pb.stats.wordCount));
@@ -919,6 +1179,13 @@ export function mergeVibeProfiles(a: VibeProfile | null | undefined, b: VibeProf
     technicalHitsPer100Words: round((pa.stats.technicalHitsPer100Words * wa + pb.stats.technicalHitsPer100Words * wb) / (wa + wb), 2),
     humorHitsPer100Words: round((pa.stats.humorHitsPer100Words * wa + pb.stats.humorHitsPer100Words * wb) / (wa + wb), 2),
     emojiPer100Words: round((pa.stats.emojiPer100Words * wa + pb.stats.emojiPer100Words * wb) / (wa + wb), 2),
+    questionsPerSample: perSampleRate((pa.stats.questionsPerSample * wa + pb.stats.questionsPerSample * wb) / (wa + wb)),
+    imperativePerSample: perSampleRate((pa.stats.imperativePerSample * wa + pb.stats.imperativePerSample * wb) / (wa + wb)),
+    uppercaseRatio: r4((pa.stats.uppercaseRatio * wa + pb.stats.uppercaseRatio * wb) / (wa + wb)),
+    romanHindiTokenCount: sum('romanHindiTokenCount'),
+    romanHindiRatio: r4((pa.stats.romanHindiRatio * wa + pb.stats.romanHindiRatio * wb) / (wa + wb)),
+    hinglishSampleCount: sum('hinglishSampleCount'),
+    codeSwitchingRatio: r4((pa.stats.codeSwitchingRatio * wa + pb.stats.codeSwitchingRatio * wb) / (wa + wb)),
   };
   void s;
 
@@ -933,7 +1200,14 @@ export function mergeVibeProfiles(a: VibeProfile | null | undefined, b: VibeProf
     effectiveSampleWeight: round(weightSum, 3),
     labels: labelsFor(scores),
     scripts,
-    codeSwitching: scripts.length >= 2,
+    codeSwitching: scripts.length >= 2 || stats.hinglishSampleCount >= 2,
+    romanHindiRatio,
+    codeSwitchingRatio,
+    questionsPerSample,
+    imperativePerSample,
+    questionStyle: deriveQuestionStyle(questionsPerSample, imperativePerSample),
+    topicBrevity,
+    brevityVariance,
     stats,
   };
 }

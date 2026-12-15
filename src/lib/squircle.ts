@@ -31,7 +31,10 @@ export function generateSquirclePath(x: number, y: number, w: number, h: number,
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return '';
   if (w <= 0 || h <= 0) return '';
   if (!Number.isFinite(x + w) || !Number.isFinite(y + h)) return '';
-  const r = Math.min(Number.isNaN(radius) ? 0 : radius, Math.min(w, h) / 2);
+  // Non-number/NaN radii coerce to square (0); Infinity still clamps to
+  // half the smaller side via Math.min, negatives clamp to 0 below.
+  const safeRadius = typeof radius === 'number' && !Number.isNaN(radius) ? radius : 0;
+  const r = Math.max(0, Math.min(safeRadius, Math.min(w, h) / 2));
   if (r <= 0.5) {
     return `M ${fnum(x)} ${fnum(y)} h ${fnum(w)} v ${fnum(h)} h ${fnum(-w)} Z`;
   }
@@ -76,14 +79,19 @@ export function generateSquirclePath(x: number, y: number, w: number, h: number,
 export function generateSquircleRingPath(w: number, h: number, radius: number, strokeWidth = 1): string {
   const outer = generateSquirclePath(0, 0, w, h, radius);
   if (!outer) return '';
-  const sw = Number.isNaN(strokeWidth) ? 0 : Math.max(0, strokeWidth);
+  // Non-finite/non-number strokes clamp to 0 (outer path only); finite
+  // strokes clamp at 0, oversized ones fall back via the empty inner path.
+  const sw =
+    typeof strokeWidth === 'number' && Number.isFinite(strokeWidth)
+      ? Math.max(0, strokeWidth)
+      : 0;
   if (sw === 0) return outer;
   const inner = generateSquirclePath(
     sw,
     sw,
     w - 2 * sw,
     h - 2 * sw,
-    Math.max(0, (Number.isNaN(radius) ? 0 : radius) - sw)
+    Math.max(0, (typeof radius === 'number' && !Number.isNaN(radius) ? radius : 0) - sw)
   );
   return inner ? `${outer} ${inner}` : outer;
 }

@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 import * as core from '../server/markCoreClient';
 import { getBackendDir, getBackendPythonBin } from '../server/backendPath';
 import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest';
@@ -74,7 +77,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
   beforeAll(async () => {
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
-        // This file interleaves fetch calls with blocking execFileSync
+        // This file interleaves fetch calls with async python imports
         // python imports (10-17s). The default 5s server keepAliveTimeout
         // expires pooled undici sockets while the event loop is frozen,
         // so the next fetch reuses a stale socket -> ECONNRESET (see
@@ -110,7 +113,8 @@ describe('Mark Backend API & Agent Synthesis', () => {
 
     const agy = await fetch(`${baseUrl}/api/antigravity/status`).then((r) => r.json());
     expect(typeof agy.authenticated).toBe('boolean');
-  }, 15000);
+    // Harness timeout only: measured 12.9s standalone under machine load ~25.
+  }, 120000);
 
   it('searches seeded watches & projects cleanly', async () => {
     const res = await fetch(`${baseUrl}/api/search?q=blackout`).then((r) => r.json());
@@ -304,23 +308,23 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(cfg.wsEndpoint).toContain('BidiGenerateContent');
   });
 
-  it('enforces google-antigravity as sole OAuth provider in backend', () => {
+  it('enforces google-antigravity as sole OAuth provider in backend', async () => {
     const pyBin = getBackendPythonBin();
     const backendDir = getBackendDir();
-    const out = execFileSync(
+    const out = (await execFileAsync(
       pyBin,
       [
         '-c',
         `import sys, json; sys.path.insert(0, ${JSON.stringify(backendDir)}); import mark_api; from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID; print(json.dumps({"providers": mark_api.get_identity_payload()["oauthProviders"], "method": TERMINAL_SETUP_AUTH_METHOD_ID}))`,
       ],
-      { encoding: 'utf8' }
-    );
+      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
+    )).stdout;
     const parsed = JSON.parse(out.trim());
     expect(parsed.providers).toEqual(['google-antigravity']);
     expect(parsed.method).toBe('hermes-setup');
     // Harness timeout only: identity-payload import measured 15.5s isolated
     // and exceeded the 30s suite bound under load (load avg ~11).
-  }, 60000);
+  }, 300000);
   it('serves the full Mark contract on GET /api/mark/contract', async () => {
     const res = await fetch(`${baseUrl}/api/mark/contract`);
     expect(res.status).toBe(200);
@@ -739,7 +743,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
       body: JSON.stringify({}),
     }).then((r) => r.json());
     expect(sentMail.mail.status).toBe('dispatched');
-  }, 120000);
+  }, 300000);
 
   it('enforces Gen Z + Mark-serious Mark identity, strips GUI/TUI files, and exposes OmniRoute Antigravity OAuth', async () => {
     const boot = await fetch(`${baseUrl}/api/bootstrap`).then((r) => r.json());
@@ -757,24 +761,25 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(fs.existsSync(path.join(getBackendDir(), 'gateway', 'session_tui_config.py'))).toBe(false);
 
     // Check OmniRoute Antigravity OAuth module cleanly generates Google consent URL (without openid)
-    const pyOut = execFileSync(
+    const pyOut = (await execFileAsync(
       getBackendPythonBin(),
       [
         '-c',
         "import sys, json; sys.path.insert(0, 'backend'); import antigravity_oauth as ao; res = ao.start_oauth_flow('http://127.0.0.1:3100/api/auth/antigravity/callback'); print(json.dumps(res))",
       ],
-      { encoding: 'utf8' }
-    );
+      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
+    )).stdout;
     const oauthStart = JSON.parse(pyOut);
     expect(oauthStart.ok).toBe(true);
     expect(oauthStart.method).toBe('omniroute-antigravity-oauth');
     expect(oauthStart.authUrl).toContain('https://accounts.google.com/o/oauth2/v2/auth');
     expect(oauthStart.authUrl).toContain('cloud-platform');
     expect(oauthStart.authUrl).not.toContain('openid');
-  });
+    // Harness timeout only: async python OAuth-import snippet under full-suite load.
+  }, 120000);
 
   it('exposes full Mark Generative UI & web toolset and builds structured table presentations', async () => {
-    const pyCheck = execFileSync(
+    const pyCheck = (await execFileAsync(
       getBackendPythonBin(),
       [
         '-c',
@@ -794,8 +799,8 @@ describe('Mark Backend API & Agent Synthesis', () => {
           "print(json.dumps({'count': len(names), 'names': names, 'tbl': tbl, 'captured': captured, 'hasTerminal': 'terminal(' in prompt, 'hasRenderTable': 'mark_render_table(' in prompt}))",
         ].join('; '),
       ],
-      { encoding: 'utf8' }
-    );
+      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
+    )).stdout;
     const parsed = JSON.parse(pyCheck);
     expect(parsed.count).toBeGreaterThanOrEqual(30);
     expect(parsed.names).toContain('mark_render_table');
@@ -817,7 +822,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(parsed.captured.presentation.table.rows).toHaveLength(2);
     // Harness timeout only: measured backend import snippet is 17.3s+ isolated
     // (heavier with get_definitions/dispatch) and consistently exceeded 20s.
-  }, 45000);
+  }, 300000);
 
   it('enforces model-blind Security Vault (hiding loginId, password & TOTP), RFC 6238 TOTP & DLP scrubbing', async () => {
     const createRes = await fetch(`${baseUrl}/api/vault/secrets`, {
@@ -951,7 +956,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(cuBody.hostToolsAvailable.bwrap).toBe(true);
     expect(cuBody.zenBridge).toBeTruthy();
 
-    const pyTools = execFileSync(
+    const pyTools = (await execFileAsync(
       getBackendPythonBin(),
       [
         '-c',
@@ -968,8 +973,8 @@ describe('Mark Backend API & Agent Synthesis', () => {
           "print(json.dumps({'count': len(names), 'names': names, 'hasVaultTool': 'mark_vault_autofill(' in prompt, 'hasZenTool': 'mark_browser_control(' in prompt}))",
         ].join('; '),
       ],
-      { encoding: 'utf8' }
-    );
+      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
+    )).stdout;
     const parsedPy = JSON.parse(pyTools);
     expect(parsedPy.names).toContain('mark_terminal_exec');
     expect(parsedPy.names).toContain('mark_host_desktop');
@@ -979,7 +984,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(parsedPy.hasZenTool).toBe(true);
     // Harness timeout only: PTY execs plus the closing python import snippet
     // (17.3s+ measured base) consistently exceeded the previous 20s bound.
-  }, 45000);
+  }, 300000);
 
   it('controls Home panels from chat (add, edit, remove) without touching sibling panels or leaking robotic sir phrasing', async () => {
     await panelTool('create', { template: 'hydration', title: 'Water', prompt: 'Water' });
@@ -1061,7 +1066,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
   });
 
   it('registers Home CRUD tools and new metrics/timeline/chart UI card types in backend', async () => {
-    const pyCheck = execFileSync(
+    const pyCheck = (await execFileAsync(
       getBackendPythonBin(),
       [
         '-c',
@@ -1082,8 +1087,8 @@ describe('Mark Backend API & Agent Synthesis', () => {
           "print(json.dumps({'names': names, 'mOk': m_res.get('ok'), 'mKind': (m_card or {}).get('presentation', {}).get('kind'), 'sDocType': (s_card or {}).get('presentation', {}).get('docType')}))",
         ].join('; '),
       ],
-      { encoding: 'utf8' }
-    );
+      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
+    )).stdout;
     const parsed = JSON.parse(pyCheck);
     expect(parsed.names).toContain('mark_list_home_panels');
     expect(parsed.names).toContain('mark_update_home_panel');
@@ -1112,7 +1117,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(weirdCard.content).toContain('Grab the AULA F75');
     // Harness timeout only: closing python import snippet measured 17.3s+
     // isolated (heavier with definitions/dispatches) and exceeded 20s under load.
-  }, 45000);
+  }, 300000);
 
   it('allows real host directory creation and recursive folder deletion when hostControlAllowed is enabled', async () => {
     const tmpDir = path.join(os.tmpdir(), `mark-host-dir-${Date.now().toString(36)}`);
@@ -1149,7 +1154,8 @@ describe('Mark Backend API & Agent Synthesis', () => {
         body: JSON.stringify({ hostControlAllowed: false, computerUseMode: 'microvm' }),
       }).catch(() => {});
     }
-  }, 15000);
+    // Harness timeout only: real host exec + fetches under full-suite load.
+  }, 120000);
 
   it('creates new chat sessions, compresses session précis, and recalls items to buy across sessions', async () => {
     const createRes = await fetch(`${baseUrl}/api/conversations`, {
@@ -1198,7 +1204,8 @@ describe('Mark Backend API & Agent Synthesis', () => {
     const combinedContent = foundSession.matchedMessages.map((m: { content: string }) => m.content).join(' ');
     expect(combinedContent).toContain('HDMI 2.1 cable');
     expect(combinedContent).toContain('mechanical keycaps');
-  });
+    // Harness timeout only: multiple fetches; starved past the 5s default under full-suite load.
+  }, 120000);
 });
 
 
@@ -1291,10 +1298,10 @@ describe('Mark Memory Retrieval & Cross-Chat Continuity', () => {
     }
   });
 
-  it('registers mark_search_memory and mark_read_session in the Mark Core toolset', () => {
+  it('registers mark_search_memory and mark_read_session in the Mark Core toolset', async () => {
     const pyBin = getBackendPythonBin();
     const backendDir = getBackendDir();
-    const out = execFileSync(
+    const out = (await execFileAsync(
       pyBin,
       [
         '-c',
@@ -1311,15 +1318,15 @@ describe('Mark Memory Retrieval & Cross-Chat Continuity', () => {
           "print(json.dumps({'names': names}))",
         ].join('; '),
       ],
-      { encoding: 'utf8' }
-    );
+      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
+    )).stdout;
     const parsed = JSON.parse(out.trim());
     expect(parsed.names).toContain('mark_search_memory');
     expect(parsed.names).toContain('mark_read_session');
     expect(parsed.names).toContain('mark_recall_session');
     // Harness timeout only: measured 19.1s isolated for this import snippet
     // (same class as the Generative/Home-CRUD snippets, bounded at 45000).
-  }, 45000);
+  }, 300000);
 });
 
 
@@ -1341,7 +1348,8 @@ describe('Mark Advanced Memory: profile synthesis, diversity, consolidation', ()
     // The two near-identical dark-mode facts collapse into one entry.
     const prefLine = lines.find((l) => l.includes('Preferences:'))!;
     expect((prefLine.match(/dark mode/g) || []).length).toBe(1);
-  });
+    // Harness timeout only: 16ms standalone; starved past 5s default under full-suite load ~25.
+  }, 60000);
 
   it('detects temporal intent and selects a diverse memory set', () => {
     expect(temporalFreshnessHint('what did I say yesterday')).toBeGreaterThan(0.5);
@@ -1398,10 +1406,10 @@ describe('Mark Advanced Memory: profile synthesis, diversity, consolidation', ()
 
 
 describe('Mark system prompt: full tool catalog + memory', () => {
-  it('documents exactly the tools the Mark Core runtime actually registers', () => {
+  it('documents exactly the tools the Mark Core runtime actually registers', async () => {
     const pyBin = getBackendPythonBin();
     const backendDir = getBackendDir();
-    const out = execFileSync(
+    const out = (await execFileAsync(
       pyBin,
       [
         '-c',
@@ -1415,8 +1423,8 @@ describe('Mark system prompt: full tool catalog + memory', () => {
           "print(json.dumps(sorted(registry.get_all_tool_names())))",
         ].join('; '),
       ],
-      { encoding: 'utf8' }
-    );
+      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
+    )).stdout;
     const registered: string[] = JSON.parse(out.trim());
 
     // Every documented tool must exist, and every registered tool must be documented.
@@ -1425,7 +1433,7 @@ describe('Mark system prompt: full tool catalog + memory', () => {
     expect(MARK_TOOL_GROUPS.length).toBeGreaterThanOrEqual(10);
     // Cold backend import (run_agent/tool discovery) measured 11.3s isolated,
     // beyond the 5s default test timeout; explicit timeout only, no assertion change.
-  }, 30000);
+  }, 300000);
 
   it('renders a full-access system prompt with the complete toolset and the memory layer', () => {
     expect(MARK_GUIDANCE).toContain('FULL ACCESS & AUTONOMY');

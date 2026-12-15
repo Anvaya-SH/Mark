@@ -68,7 +68,7 @@ export function tokenize(text: string): string[] {
     // Keep numeric tokens ("500", "2026") — they are the most discriminative
     // terms in prices/dates — and single digits. 'not'/'no' are deliberately
     // not stopwords so negated preferences can be told apart from positive ones.
-    .filter((w) => (w.length >= 2 || /^\d$/.test(w)) && !STOPWORDS.has(w));
+    .filter((w) => (w.length >= 2 || /^\d$/.test(w) || /^[\u3400-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]$/.test(w)) && !STOPWORDS.has(w));
   const out: string[] = [];
   for (const w of raw) {
     out.push(w);
@@ -76,6 +76,13 @@ export function tokenize(text: string): string[] {
     if (stem !== w) out.push(stem);
     const syn = SYNONYMS[w];
     if (syn) for (const s of syn) out.push(s);
+    // CJK runs have no spaces, so a whole-sentence token can never match a
+    // short query ('抹茶' vs '抹茶を毎朝…'). Emit overlapping bigrams so
+    // short CJK queries match inside longer CJK memories (and vice versa).
+    const chars = [...w];
+    if (chars.length > 2 && /[\u3400-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/.test(w)) {
+      for (let i = 0; i + 1 < chars.length; i++) out.push(chars[i] + chars[i + 1]);
+    }
   }
   return out;
 }
@@ -241,9 +248,16 @@ export function rankMemories(
         segmentTokens.add(seg);
         segmentTokens.add(stemLight(seg));
       }
-      if (queryTokens.some((t) => segmentTokens.has(t))) exact += 1.5;
+      if (queryTokens.some((t) => segmentTokens.has(t))) exact += 2.5;
     }
-    if (queryTokens.length > 0 && queryTokens.every((t) => docTokens.includes(t))) exact += 1;
+    if (queryTokens.length > 0 && queryTokens.every((t) => docTokens.includes(t))) {
+      exact += 1;
+      // Title-like exact name: a short memory containing every query token
+      // is the named thing itself, not a generic mention of it. Boost it so
+      // a long, recent, oft-repeated decoy cannot outrank the exact match
+      // on recency/importance alone.
+      if (docTokens.length <= 12) exact += 1;
+    }
 
     // Normalize BM25 (unbounded) into a bounded lexical signal.
     const lexicalNorm = lexical / (1 + lexical);
@@ -344,7 +358,19 @@ export function rankPrecis(precisList: SessionPrecis[], query: string, opts: Ran
     const lexical = bm25(queryTokens, docs[i], corpus);
     const lexicalNorm = lexical / (1 + lexical);
     const recency = recencyWeight(p.updatedAt, now, halfLife);
-    const score = lexicalNorm * 1.2 + recency * (0.4 + temporal * 0.4) + Math.min(1, p.messageCount / 20) * 0.1;
+    // Exact title match is the strongest précis signal: a chat titled with
+    // the queried name must outrank a recent generic chat that merely
+    // repeats the words in its summary.
+    let titleBonus = 0;
+    const normQ = String(query || '').toLowerCase().trim();
+    const titleLower = String(p.title || '').toLowerCase();
+    if (normQ.length >= 4 && titleLower.includes(normQ)) {
+      titleBonus = 0.75;
+    } else if (queryTokens.length > 0) {
+      const titleTokens = tokenize(p.title);
+      if ([...new Set(queryTokens)].every((t) => titleTokens.includes(t))) titleBonus = 0.4;
+    }
+    const score = lexicalNorm * 1.2 + recency * (0.4 + temporal * 0.4) + Math.min(1, p.messageCount / 20) * 0.1 + titleBonus;
     return { precis: p, score, lexical };
   });
   // Mirror rankMemories: with a real query, recency/popularity alone must not

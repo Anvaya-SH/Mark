@@ -11,29 +11,62 @@ function resolveIconSize(size: number | undefined): number {
   return typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : 16;
 }
 
+// Box-driving style keys a caller must not use to break the square box:
+// CSS width/height beat the width/height attributes, and min/max or
+// aspect-ratio can clamp one axis only (asymmetric distortion).
+const ICON_SIZE_STYLE_KEYS = new Set([
+  'width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'aspectRatio',
+]);
+
+function sanitizeIconStyle(style: React.CSSProperties | undefined): React.CSSProperties | undefined {
+  if (!style || typeof style !== 'object' || Array.isArray(style)) return undefined;
+  const entries = Object.entries(style).filter(([key]) => !ICON_SIZE_STYLE_KEYS.has(key));
+  return entries.length > 0 ? (Object.fromEntries(entries) as React.CSSProperties) : undefined;
+}
+
+// Tailwind size utilities (w-/h-/size-/min-/max-, incl. variant-prefixed and
+// arbitrary-property forms) would override the width/height attributes from
+// a stylesheet the class order cannot outrank — strip them so `size` stays
+// the single source of truth. Colour/spacing/etc. classes pass through.
+const ICON_SIZE_CLASS_RE = /^(size|min-w|max-w|min-h|max-h|w|h)-|^\[(width|height|min-width|max-width|min-height|max-height|aspect-ratio):/;
+
+function sanitizeIconClassName(className: unknown): string {
+  if (typeof className !== 'string') return '';
+  return className
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((token) => !ICON_SIZE_CLASS_RE.test(token.replace(/^(?:[a-z0-9-]+:)+/, '')))
+    .join(' ');
+}
+
 // Single source of truth for every 16-unit glyph: fixed square box (no layout
 // shift on icon swap), shrink-0 in flex parents, and aria-hidden unless the
 // caller supplies an accessible name (then role="img" instead). Caller-passed
-// width/height/viewBox/fill are ignored so one-sided overrides cannot distort
-// or crop the glyph; style/data-*/handlers pass through untouched.
+// width/height/viewBox/fill, box-driving style keys and size utility classes
+// are ignored so one-sided overrides cannot distort or crop the glyph; other
+// style/data-*/handlers pass through untouched. Rendered children are the
+// glyph paths themselves, so a caller-supplied child is not an accessible
+// name and does not un-hide the icon.
 function markIconSvgProps(props: MarkIconProps): React.SVGProps<SVGSVGElement> {
-  const { size, className, width: _width, height: _height, viewBox: _viewBox, fill: _fill, role, 'aria-hidden': _ariaHidden, ...rest } = props;
+  const { size, className, style, width: _width, height: _height, viewBox: _viewBox, fill: _fill, role, 'aria-hidden': _ariaHidden, ...rest } = props;
   const label = rest['aria-label'];
   const labelledBy = rest['aria-labelledby'];
   const labelled =
     (typeof label === 'string' && label.trim() !== '') ||
-    (typeof labelledBy === 'string' && labelledBy.trim() !== '') ||
-    rest.children != null;
+    (typeof labelledBy === 'string' && labelledBy.trim() !== '');
   const resolved = resolveIconSize(size);
+  const cleanClassName = sanitizeIconClassName(className);
+  const cleanStyle = sanitizeIconStyle(style);
   return {
     ...rest,
+    ...(cleanStyle ? { style: cleanStyle } : {}),
     width: resolved,
     height: resolved,
     viewBox: MARK_ICON_VIEWBOX,
     fill: 'none',
     'data-slot': 'icon',
     focusable: 'false',
-    className: className ? 'shrink-0 ' + className : 'shrink-0',
+    className: cleanClassName ? 'shrink-0 ' + cleanClassName : 'shrink-0',
     ...(labelled
       ? { role: role ?? 'img', 'aria-hidden': undefined }
       : { role: undefined, 'aria-hidden': true }),
@@ -271,7 +304,7 @@ export const MarkCircleLoader: React.FC<{ size?: number; className?: string; lab
     aria-hidden={name ? undefined : true}
     focusable="false"
     data-circle-loader=""
-    className={`shrink-0 ${className}`}
+    className={`shrink-0 ${sanitizeIconClassName(className)}`.trim()}
   >
     <g className="mark-circle-spin">
       <circle

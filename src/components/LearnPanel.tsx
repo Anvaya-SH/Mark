@@ -64,6 +64,28 @@ export function removeLearnStepAt(steps: LearnedWorkflowStep[], index: number): 
   return steps.filter((_, i) => i !== index);
 }
 
+/**
+ * Recording poll resolution: a successful poll is authoritative (inactive
+ * clears the banner), but a FAILED poll must never clear a known active
+ * recording — the previous state is retained until a poll succeeds.
+ */
+export function resolveLearnRecordingPoll(
+  previous: LearnRecordingState | null,
+  fetched: LearnRecordingState | null | undefined,
+  failed: boolean
+): LearnRecordingState | null {
+  if (failed) return previous ?? null;
+  return fetched?.active ? fetched : null;
+}
+
+/** Empty-library copy: a no-match search must not claim nothing is saved. */
+export function learnEmptyLibraryCopy(query: string): string {
+  const q = query.trim();
+  return q
+    ? `No workflows match “${q}”. Clear the search to see all saved workflows.`
+    : 'No saved workflows yet. Teach by text, or Show it in the browser, to save your first one.';
+}
+
 export type LearnPanelView = 'library' | 'teach' | 'review';
 
 export interface LearnPanelProps {
@@ -121,6 +143,10 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
   const [recordingState, setRecordingState] = useState<LearnRecordingState | null>(initialRecording?.active ? initialRecording : null);
   const [recordingBusyAction, setRecordingBusyAction] = useState<'stop' | 'cancel' | null>(null);
   const recordingBusy = recordingBusyAction !== null;
+  const [recordingStatusUnknown, setRecordingStatusUnknown] = useState(false);
+  // Synchronous duplicate-save guard: rendered disabled state alone can miss
+  // a same-tick double click that lands before the busy state paints.
+  const savingRef = useRef(false);
   // Latest-wins guards: a slow earlier poll/search must never overwrite a newer result.
   const recordingRequestRef = useRef(0);
   const workflowRequestRef = useRef(0);
@@ -139,7 +165,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     } catch (err) {
       if (requestId !== workflowRequestRef.current) return;
       setListError(err instanceof Error ? err.message : 'Could not load saved workflows.');
-      setWorkflows([]);
+      // Keep the last loaded list under the error instead of flashing it away.
     } finally {
       if (requestId === workflowRequestRef.current) setLoading(false);
     }
@@ -159,12 +185,15 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     try {
       const res = await api.getLearnRecordingStatus();
       if (requestId !== recordingRequestRef.current) return null;
-      const state = res.state?.active ? res.state : null;
+      const state = resolveLearnRecordingPoll(null, res.state, false);
       setRecordingState(state);
+      setRecordingStatusUnknown(false);
       return state;
     } catch {
       // A transient failure must not hide a recording that is actually running:
       // keep the last known state visible until a later poll succeeds.
+      setRecordingState((prev) => resolveLearnRecordingPoll(prev, null, true));
+      setRecordingStatusUnknown(true);
       return null;
     }
   }, []);
@@ -247,8 +276,11 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     try {
       const res = await api.stopLearnRecording();
       setRecordingState(res.state?.active ? res.state : null);
+      setRecordingStatusUnknown(false);
       if (res.state?.active) {
-        setFormError('The recording is still active — try Stop & Save again.');
+        setFormError(
+          'Stop was requested, but the recording session is still active — nothing was saved or sent to review. Try Stop & Save again, or Resume Show it to inspect it.'
+        );
         return;
       }
       const steps = res.steps || res.state?.steps || [];
@@ -262,7 +294,12 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
       setAliasesText('');
       setView('review');
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Could not stop the recording.');
+      const message = err instanceof Error ? err.message : null;
+      setFormError(
+        message
+          ? `Could not stop the recording — it may still be active: ${message}`
+          : 'Could not stop the recording — it may still be active.'
+      );
     } finally {
       setRecordingBusyAction(null);
     }
@@ -275,13 +312,21 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     try {
       const res = await api.cancelLearnRecording();
       setRecordingState(res.state?.active ? res.state : null);
+      setRecordingStatusUnknown(false);
       if (res.state?.active) {
-        setFormError('The recording is still active — try Cancel again.');
+        setFormError(
+          'Cancel was requested, but the recording session is still active — it was not cancelled. Try Cancel again, or Resume Show it to inspect it.'
+        );
         return;
       }
       dispatchLearnRecordingCancelled();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Could not cancel the recording.');
+      const message = err instanceof Error ? err.message : null;
+      setFormError(
+        message
+          ? `Could not cancel the recording — it may still be active: ${message}`
+          : 'Could not cancel the recording — it may still be active.'
+      );
     } finally {
       setRecordingBusyAction(null);
     }
@@ -291,7 +336,8 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     async (runAfter: boolean) => {
       const trimmedName = name.trim();
       const trimmedInstructions = instructions.trim();
-      if (!trimmedName || !trimmedInstructions || saving) return;
+      if (!trimmedName || !trimmedInstructions || saving || savingRef.current) return;
+      savingRef.current = true;
       setSavingAction(runAfter ? 'run' : 'save');
       setFormError(null);
       try {
@@ -312,11 +358,18 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
           if (ok !== false) onClose?.();
           return;
         }
+        if (runAfter) {
+          // Saved (editing now points at it, so a retry updates rather than
+          // duplicates) but honestly not run: this view cannot run it.
+          setFormError('Saved, but not run — this view has no run handler wired. Use Run from the library in chat.');
+          return;
+        }
         setEditing(null);
         goToLibrary();
       } catch (err) {
         setFormError(err instanceof Error ? err.message : 'Could not save this workflow.');
       } finally {
+        savingRef.current = false;
         setSavingAction(null);
       }
     },
@@ -325,7 +378,8 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
 
   const saveReviewedWorkflow = useCallback(async () => {
     const trimmedName = name.trim();
-    if (!trimmedName || saving) return;
+    if (!trimmedName || saving || savingRef.current) return;
+    savingRef.current = true;
     setSavingAction('review');
     setFormError(null);
     try {
@@ -341,6 +395,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not save this workflow.');
     } finally {
+      savingRef.current = false;
       setSavingAction(null);
     }
   }, [aliasesText, capturedSteps, goToLibrary, name, reviewInstructions, saving]);
@@ -476,6 +531,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
               size="sm"
               material="clear"
               disabled={recordingBusy}
+              aria-busy={recordingBusyAction === 'stop' || undefined}
               onClick={() => void stopActiveRecording()}
               data-testid="learn-active-recording-stop-btn"
             >
@@ -486,6 +542,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
               size="sm"
               material="clear"
               disabled={recordingBusy}
+              aria-busy={recordingBusyAction === 'cancel' || undefined}
               onClick={() => void cancelActiveRecording()}
               data-testid="learn-active-recording-cancel-btn"
             >
@@ -495,9 +552,23 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
         </div>
       )}
 
+      {recordingStatusUnknown && (
+        <p
+          data-testid="learn-recording-status-unknown"
+          role="status"
+          className="mt-3 rounded-[14px] border border-[var(--stroke-primary)] bg-[var(--cell-bg)] px-3 py-2 text-[12px] leading-[17px] text-[var(--text-secondary)]"
+        >
+          {recordingState?.active
+            ? 'Status check failed — showing the last known recording until the next successful check.'
+            : "Couldn't verify whether a Show-it recording is running — checking again automatically; nothing was stopped."}
+        </p>
+      )}
+
       {view === 'library' && (
         <div className="mt-3">
+          <label htmlFor="learn-search" className="sr-only">Search workflows</label>
           <Input
+            id="learn-search"
             size="md"
             className="w-full flex-1"
             value={query}
@@ -516,6 +587,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
               size="sm"
               material="clear"
               disabled={showBusy || !!(recordingState?.active && !onOpenBrowserForLearn)}
+              aria-busy={showBusy || undefined}
               onClick={() => void handleShowIt()}
               data-testid="learn-show-it-btn"
               icon={<MarkGlobeIcon size={14} />}
@@ -535,7 +607,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
               </p>
             ) : workflows.length === 0 ? (
               <p data-testid="learn-empty-state" className="px-1 py-2 text-[12.5px] leading-[17px] text-[var(--text-secondary)]">
-                No saved workflows yet. Teach by text, or Show it in the browser, to save your first one.
+                {learnEmptyLibraryCopy(query)}
               </p>
             ) : (
               workflows.map((workflow) => (
@@ -566,6 +638,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
                       size="sm"
                       material="tinted"
                       disabled={runningId !== null}
+                      aria-busy={runningId === workflow.id || undefined}
                       onClick={() => void handleRun(workflow)}
                       data-testid={'learn-run-btn-' + workflow.id}
                       aria-label={'Run ' + workflow.name}
@@ -586,7 +659,8 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
                       type="button"
                       size="sm"
                       material="clear"
-                      disabled={deletingId === workflow.id}
+                      disabled={deletingId !== null}
+                      aria-busy={deletingId === workflow.id || undefined}
                       onClick={() => void handleDelete(workflow)}
                       data-testid={'learn-delete-btn-' + workflow.id}
                       aria-label={confirmDeleteId === workflow.id ? 'Confirm delete ' + workflow.name : 'Delete ' + workflow.name}
@@ -668,16 +742,18 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
               size="sm"
               material="clear"
               disabled={saving || !name.trim() || !instructions.trim()}
+              aria-busy={savingAction === 'run' || undefined}
               onClick={() => void saveWorkflow(true)}
               data-testid="learn-save-run-btn"
             >
-              {savingAction === 'run' ? 'Saving…' : 'Save & Run'}
+              {savingAction === 'run' ? 'Saving & running…' : 'Save & Run'}
             </Button>
             <Button
               type="button"
               size="sm"
               material="tinted"
               disabled={saving || !name.trim() || !instructions.trim()}
+              aria-busy={savingAction === 'save' || undefined}
               onClick={() => void saveWorkflow(false)}
               data-testid="learn-save-btn"
               className="ml-auto"
@@ -786,6 +862,7 @@ export const LearnPanel: React.FC<LearnPanelProps> = ({
               size="sm"
               material="tinted"
               disabled={saving || !name.trim()}
+              aria-busy={savingAction === 'review' || undefined}
               onClick={() => void saveReviewedWorkflow()}
               data-testid="learn-save-workflow-btn"
               className="ml-auto"

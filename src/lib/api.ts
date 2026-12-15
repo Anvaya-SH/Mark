@@ -367,6 +367,55 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
 
+  renameConversation: (conversationId: string, title: string) =>
+    jsonFetch<{ ok: boolean; conversation: ConversationSummaryItem }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+      { method: 'PATCH', body: JSON.stringify({ title }) }
+    ),
+
+  deleteConversation: (conversationId: string) =>
+    jsonFetch<{ ok: boolean; deleted: string }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+      { method: 'DELETE' }
+    ),
+
+  archiveConversation: (conversationId: string) =>
+    jsonFetch<{ conversationId: string; archived: boolean }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/archive`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  unarchiveConversation: (conversationId: string) =>
+    jsonFetch<{ conversationId: string; archived: boolean }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/unarchive`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  /** Mint a share (room) link token for a chat; opening it joins the room. */
+  shareConversation: (conversationId: string) =>
+    jsonFetch<{ roomId: string; joinToken: string }>('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId }),
+    }),
+
+  joinSharedConversation: (token: string) =>
+    jsonFetch<{ conversationId: string }>('/api/rooms/join', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
+  deleteMessage: (conversationId: string, messageId: string) =>
+    jsonFetch<{ ok: boolean; deleted: string }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' }
+    ),
+
+  updateMessage: (conversationId: string, messageId: string, content: string) =>
+    jsonFetch<{ ok: boolean; message: ChatMessage }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'PATCH', body: JSON.stringify({ content }) }
+    ),
+
   recallSessions: (opts: { query?: string; conversationId?: string; dateHint?: string; excludeConversationId?: string; limit?: number }) =>
     jsonFetch<{
       ok: boolean;
@@ -400,6 +449,9 @@ export const api = {
   getDreamLast: () =>
     jsonFetch<{ run: { id: string; ranAt: string; applied?: { memories: number; panels: number; followups: number; briefing: number } } | null }>('/api/memory/dream/last'),
 
+  getDreamRuns: (limit = 5) =>
+    jsonFetch<{ runs: { id: string; ranAt: string; trigger?: string; applied?: { memories?: number; panels?: number; followups?: number; briefing?: number } }[] }>(`/api/memory/dream/runs?limit=${limit}`),
+
   runDreamNow: () =>
     jsonFetch<{ summary: string; consolidatedCount: number; candidatesCreated: number; briefingEnqueued?: number }>('/api/memory/dream', {
       method: 'POST',
@@ -407,6 +459,15 @@ export const api = {
 
   getAutonomySettings: () =>
     jsonFetch<{ settings: { dream: { enabled: boolean }; vibeEnabled: boolean; backgroundBudgetCredits: number } }>('/api/autonomy/settings'),
+
+  getVibeProfileSnapshot: () =>
+    jsonFetch<{
+      enabled: boolean;
+      sampleCount: number;
+      confidence: number;
+      traits: { key: string; label: string; level: string }[];
+      snippetChars: number;
+    }>('/api/vibe-profile'),
 
   updateAutonomySettings: (patch: { dream?: { enabled?: boolean }; vibeEnabled?: boolean }) =>
     jsonFetch<{ settings: { dream: { enabled: boolean }; vibeEnabled: boolean } }>('/api/autonomy/settings', {
@@ -418,6 +479,18 @@ export const api = {
     jsonFetch<{ notifications: unknown[]; unread: number }>(`/api/notifications?limit=${limit}`),
 
   markNotificationsRead: () => jsonFetch<{ updated: number }>('/api/notifications/read', { method: 'POST' }),
+
+  getNotificationPrefs: () =>
+    jsonFetch<{ prefs: { sound: boolean; system: boolean; browser: boolean } }>('/api/notifications/prefs'),
+
+  updateNotificationPrefs: (prefs: { sound?: boolean; system?: boolean; browser?: boolean }) =>
+    jsonFetch<{ prefs: { sound: boolean; system: boolean; browser: boolean } }>('/api/notifications/prefs', {
+      method: 'PUT',
+      body: JSON.stringify(prefs),
+    }),
+
+  testNotification: () =>
+    jsonFetch<{ ok: boolean; soundPlayed: boolean; sent: boolean; soundFile: string; reason?: string }>('/api/notifications/test', { method: 'POST', body: JSON.stringify({}) }),
 
   searchMemory: (query: string, limit = 8) =>
     jsonFetch<{

@@ -150,17 +150,17 @@ function numberTokens(text: string): string[] {
   return out;
 }
 
-function positiveCap(value: number | undefined, fallback: number): number {
+function positiveCap(value: number | undefined, fallback: number, ceiling: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.floor(value));
+  return Math.min(ceiling, Math.max(0, Math.floor(value)));
 }
 
 export function buildDreamEvidence(
   input: DreamEvidenceInput,
   opts: DreamBuildOptions = {},
 ): DreamEvidence {
-  const maxPrecis = positiveCap(opts.maxPrecis, DEFAULT_MAX_PRECIS);
-  const maxChars = positiveCap(opts.maxChars, DEFAULT_MAX_CHARS);
+  const maxPrecis = positiveCap(opts.maxPrecis, DEFAULT_MAX_PRECIS, DEFAULT_MAX_PRECIS);
+  const maxChars = positiveCap(opts.maxChars, DEFAULT_MAX_CHARS, DEFAULT_MAX_CHARS);
   const sinceIso = typeof opts.sinceIso === 'string' && opts.sinceIso ? opts.sinceIso : undefined;
   const source: DreamEvidenceInput = input ?? ({} as DreamEvidenceInput);
 
@@ -188,8 +188,8 @@ export function buildDreamEvidence(
     if (cleaned.bullets.length) row.bullets = cleaned.bullets;
     if (cleaned.openThreads.length) row.openThreads = cleaned.openThreads;
     if (cleaned.updatedAt) row.updatedAt = cleaned.updatedAt;
-    precis.push(row);
     if (precis.length >= maxPrecis) break;
+    precis.push(row);
   }
 
   const memories: string[] = [];

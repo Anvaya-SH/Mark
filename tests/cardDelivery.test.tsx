@@ -20,8 +20,9 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe('agent card delivery', () => {
   const python = getBackendPythonBin();
   it.skipIf(!existsSync(python))('captures actual rendering tool results across worker threads and turns', async () => {
-    await promisify(execFile)(python, ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'card_capture_test.py']);
-  }, 30000);
+    await promisify(execFile)(python, ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'card_capture_test.py'], { encoding: 'utf8', timeout: 290000, maxBuffer: 16 * 1024 * 1024 });
+    // Harness timeout only: python discovery snippet measured >30s under full-suite load.
+  }, 300000);
 
   it('reports a failed model turn separately without inserting a canned reply', async () => {
     const id = 'conv-empty-model';

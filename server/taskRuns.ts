@@ -262,9 +262,9 @@ const MAX_ID_CHARS = 128;
 export function scrubTaskText(text: string): string {
   return String(text)
     .replace(/data:[^\s"']+/gi, '[redacted]')
-    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/Bearer\s+(?:"[^"]+"|'[^']*'|\S+)/gi, 'Bearer [redacted]')
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
-    .replace(/(api[_-]?key|access[_-]?token|password|passwd|pwd|passphrase|secret|token|authorization|cookie|otp|passcode|pin|ssn|cvv|cvc)\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/gi, '$1=[redacted]')
+    .replace(/["']?(api[_-]?key|access[_-]?token|password|passwd|pwd|passphrase|secret|token|authorization|cookie|otp|passcode|pin|ssn|cvv|cvc)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/gi, '$1=[redacted]')
     .replace(/[A-Za-z0-9+/=_.-]{80,}/g, '[redacted]');
 }
 
@@ -282,7 +282,7 @@ export function sanitizeTaskRunSteps(steps: readonly ToolRunStep[]): ToolRunStep
       ? Math.max(0, Math.round(step.durationMs))
       : undefined;
     return {
-      id: String(step?.id || `step-${index}`).slice(0, MAX_ID_CHARS),
+      id: scrubTaskText(String(step?.id || `step-${index}`)).slice(0, MAX_ID_CHARS),
       tool,
       label,
       status,
@@ -616,11 +616,14 @@ export function isCuaTaskRun(run: TaskRun): boolean {
 
 export function buildTaskResumePrompt(source: TaskRun): string | null {
   let original = source;
-  const seen = new Set<string>();
-  while (original.resumedFrom && !seen.has(original.id)) {
-    seen.add(original.id);
+  // Stop before stepping onto an already-seen run: a corrupt cycle
+  // (A->B->A) settles on its pre-cycle head instead of relabelling the
+  // resume note as the original goal.
+  const seen = new Set<string>([source.id]);
+  while (original.resumedFrom && !seen.has(original.resumedFrom)) {
     const previous = getTaskRun(original.resumedFrom);
     if (!previous || previous.conversationId !== source.conversationId) break;
+    seen.add(previous.id);
     original = previous;
   }
   const goalMessage = getMessageById(original.userMessageId);

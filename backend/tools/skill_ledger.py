@@ -147,6 +147,29 @@ def _store_blob(data: bytes) -> str:
     return digest
 
 
+def _store_blob_from_path(path: Path) -> str:
+    """``_store_blob`` for an on-disk file: hash + copy in chunks so a large
+    file is never buffered whole. Same digest/blob result as ``_store_blob``."""
+    dest_dir = blobs_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dest_dir / f".tmp-{uuid.uuid4().hex[:8]}"
+    digest_q: hashlib._Hash = hashlib.sha256()
+    try:
+        with open(path, "rb") as src, open(tmp, "wb") as dst:
+            while chunk := src.read(1024 * 1024):
+                digest_q.update(chunk)
+                dst.write(chunk)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    digest = digest_q.hexdigest()
+    dest = dest_dir / digest
+    if dest.exists():
+        tmp.unlink(missing_ok=True)
+    else:
+        os.replace(tmp, dest)
+    return digest
+
 def read_blob(sha256: str) -> Optional[bytes]:
     """Return blob content or None when missing/invalid."""
     if not sha256 or not all(c in "0123456789abcdef" for c in sha256):
@@ -170,7 +193,7 @@ def snapshot_paths(root: Optional[Path], *, complete_package: bool = False) -> l
                          and not any(part in _SNAPSHOT_EXCLUDE_DIRS
                                      for part in p.relative_to(root).parts[:-1]))
              if root.is_dir() else [])
-    out = [{"path": str(f), "sha256": _store_blob(f.read_bytes())} for f in files]
+    out = [{"path": str(f), "sha256": _store_blob_from_path(f)} for f in files]
     return fill_snapshot_from_curator_backup(root, out) if complete_package else out
 
 
@@ -204,28 +227,33 @@ def package_prefixes(
     return list(dict.fromkeys(p for p in ((c or "").strip("/") for c in candidates) if p))
 
 
-def _read_package_files_from_latest_backup(prefixes: list[str]) -> dict[str, bytes]:
-    """``{posix-relpath: bytes}`` under *prefixes* in the newest ``skills/.curator_backups/*/
-    skills.tar.gz``; malicious member names (absolute, ``..`` traversal) are rejected."""
+def _iter_package_files_from_latest_backup(prefixes: list[str]):
+    """Yield ``(posix-relpath, bytes)`` under *prefixes* from the newest
+    ``skills/.curator_backups/*/skills.tar.gz``; malicious member names
+    (absolute, ``..`` traversal) are rejected. Streams one member at a time
+    (tar index never materializes, and matched members are never all held in
+    memory at once — the per-member cap in :func:`fill_snapshot_from_curator_backup`
+    still applies to each yielded member)."""
     backups = _skills_dir() / ".curator_backups"
     try:
         children = list(backups.iterdir()) if prefixes and backups.is_dir() else []
     except OSError:
-        return {}
+        return
     candidates = [
         child / "skills.tar.gz" for child in children
         if child.is_dir() and _BACKUP_ID_RE.match(child.name) and (child / "skills.tar.gz").is_file()]
     if not candidates:
-        return {}
+        return
     # Parent dirs sort lexicographically == chronologically for the id shape.
     archive = max(candidates, key=lambda p: p.parent.name)
     prefixed = tuple(p if p.endswith("/") else p + "/" for p in prefixes)
     exact = set(prefixes)
-    out: dict[str, bytes] = {}
     try:
         with tarfile.open(archive, "r:gz") as tf:
-            for member in tf.getmembers():
-                name = member.name.replace("\\", "/").lstrip("./")
+            for member in tf:
+                name = member.name.replace("\\", "/")
+                while name.startswith("./"):
+                    name = name[2:]
                 if (not member.isfile() or not name or name.startswith("/")
                         or ".." in Path(name).parts
                         or (name not in exact and not name.startswith(prefixed))):
@@ -236,11 +264,10 @@ def _read_package_files_from_latest_backup(prefixes: list[str]) -> dict[str, byt
                     if len(data) > _MAX_BACKUP_MEMBER_BYTES:
                         logger.warning("skill_ledger: skipping oversized backup member %s (over %d-byte cap)", name, _MAX_BACKUP_MEMBER_BYTES)
                         continue
-                    out[name] = data
+                    yield name, data
     except (OSError, tarfile.TarError) as exc:
         logger.debug("skill_ledger: could not read curator backup package: %s", exc)
-        return {}
-    return out
+        return
 
 
 def fill_snapshot_from_curator_backup(
@@ -256,35 +283,32 @@ def fill_snapshot_from_curator_backup(
     prefixes = package_prefixes(root, skill, out)
     if not prefixes:
         return out
-    try:
-        extra = _read_package_files_from_latest_backup(prefixes)
-    except Exception as exc:
-        logger.debug("skill_ledger: backup package fill failed: %s", exc)
-        return out
-    if not extra:
-        return out
     skills = _skills_dir()
     dest_root = Path(root) if root is not None else None
     pkg_names = {dest_root.name, _strip_archive_timestamp(dest_root.name)} if dest_root else set()
     have = {rel for rel in (_rel_posix(str(i.get("path", "")), skills) for i in out) if rel is not None}
-    for rel, data in extra.items():
-        parts = rel.split("/")
-        if dest_root is not None and parts and parts[0] in pkg_names:
-            parts = parts[1:]
-        if not parts:
-            continue
-        dest = (dest_root if dest_root is not None else skills).joinpath(*parts)
-        if not _is_within(skills, dest) or not _is_within(get_hermes_home(), dest):
-            continue
-        rel_key = _rel_posix(dest, skills)
-        if rel_key is None or rel_key in have:
-            continue
-        try:
-            out.append({"path": str(dest), "sha256": _store_blob(data)})
-        except Exception as exc:
-            logger.debug("skill_ledger: backup blob store failed for %s: %s", rel, exc)
-            continue
-        have.add(rel_key)
+    try:
+        for rel, data in _iter_package_files_from_latest_backup(prefixes):
+            parts = rel.split("/")
+            if dest_root is not None and parts and parts[0] in pkg_names:
+                parts = parts[1:]
+            if not parts:
+                continue
+            dest = (dest_root if dest_root is not None else skills).joinpath(*parts)
+            if not _is_within(skills, dest) or not _is_within(get_hermes_home(), dest):
+                continue
+            rel_key = _rel_posix(dest, skills)
+            if rel_key is None or rel_key in have:
+                continue
+            try:
+                out.append({"path": str(dest), "sha256": _store_blob(data)})
+            except Exception as exc:
+                logger.debug("skill_ledger: backup blob store failed for %s: %s", rel, exc)
+                continue
+            have.add(rel_key)
+    except Exception as exc:
+        logger.debug("skill_ledger: backup package fill failed: %s", exc)
+        return out
     return out
 
 
@@ -602,7 +626,7 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
     # Safety entry: CURRENT state of every touched path, so the rollback itself is undoable.
     touched = {str(i["path"]) for i in before + after if i.get("path")}
     try:
-        safety_before = [{"path": p, "sha256": _store_blob(Path(p).read_bytes())}
+        safety_before = [{"path": p, "sha256": _store_blob_from_path(Path(p))}
                          for p in sorted(touched) if Path(p).is_file()]
         safety_id = append_entry(
             "pre-rollback", entry.get("skill", "?"), before=safety_before, after=safety_before,

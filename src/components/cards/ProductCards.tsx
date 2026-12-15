@@ -25,7 +25,9 @@ interface ProductCardsProps {
 export const ProductCards: React.FC<ProductCardsProps> = ({ title, products, layout }) => {
   const [expanded, setExpanded] = useState(false);
   const [lightbox, setLightbox] = useState<{ url: string; name: string } | null>(null);
-  const items = Array.isArray(products) ? products : [];
+  const items = (Array.isArray(products) ? products : []).filter(
+    (r) => r && typeof r === 'object' && (r.name || r.photo),
+  );
   const needsFold = items.length > 4;
   const hasHeader = Boolean(title) || needsFold;
   if (items.length === 0) return null;
@@ -81,36 +83,29 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ title, products, lay
                 className="dm40lg3 group min-h-[77px] rounded-[12px] transition-colors duration-150 hover:bg-[var(--hover-wash)]"
                 data-testid="product-list-row"
               >
-                <div
-                  {...(row.photo
-                    ? {
-                        role: 'button' as const,
-                        tabIndex: 0,
-                        onClick: () => setLightbox({ url: row.photo as string, name: row.name }),
-                        onKeyDown: (e: React.KeyboardEvent) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setLightbox({ url: row.photo as string, name: row.name });
-                          }
-                        },
-                        'aria-label': `Preview ${row.name}`,
-                      }
-                    : {})}
-                  className={`shrink-0 block h-[77px] w-[77px] rounded-[12px] overflow-hidden bg-[var(--cell-bg)] ${row.photo ? 'cursor-zoom-in' : ''}`}
-                >
-                  {row.photo ? (
+                {row.photo ? (
+                  <button
+                    type="button"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setLightbox({ url: row.photo as string, name: row.name || 'Product photo' })}
+                    aria-label={`Preview ${row.name || 'Product photo'}`}
+                    className="shrink-0 block h-[77px] w-[77px] cursor-zoom-in overflow-hidden rounded-[12px] border-0 bg-[var(--cell-bg)] p-0"
+                  >
                     <img
                       src={row.photo}
-                      alt={row.name}
-                      className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105"
+                      alt={row.name || 'Product photo'}
+                      className="h-full w-full min-w-0 object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105"
                       loading="lazy"
                     />
-                  ) : (
+                  </button>
+                ) : (
+                  <div className="shrink-0 block h-[77px] w-[77px] overflow-hidden rounded-[12px] bg-[var(--cell-bg)]">
                     <div className="flex h-full w-full items-center justify-center text-[var(--text-secondary)]">
                       <HugeiconsIcon icon={Image01Icon} size={20} />
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 <div className="dm40lg5 min-w-0 flex-1">
                   {row.href ? (
@@ -168,36 +163,29 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ title, products, lay
                 className="btz027c group rounded-[12px] p-1 -m-1 transition-colors duration-150 hover:bg-[var(--hover-wash)]"
                 data-testid="product-grid-tile"
               >
-                <div
-                  {...(row.photo
-                    ? {
-                        role: 'button' as const,
-                        tabIndex: 0,
-                        onClick: () => setLightbox({ url: row.photo as string, name: row.name }),
-                        onKeyDown: (e: React.KeyboardEvent) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setLightbox({ url: row.photo as string, name: row.name });
-                          }
-                        },
-                        'aria-label': `Preview ${row.name}`,
-                      }
-                    : {})}
-                  className={`btz0273 relative bg-[var(--cell-bg)] ${row.photo ? 'cursor-zoom-in' : ''}`}
-                >
-                  {row.photo ? (
+                {row.photo ? (
+                  <button
+                    type="button"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setLightbox({ url: row.photo as string, name: row.name || 'Product photo' })}
+                    aria-label={`Preview ${row.name || 'Product photo'}`}
+                    className="btz0273 relative block w-full cursor-zoom-in border-0 bg-[var(--cell-bg)] p-0 text-left"
+                  >
                     <img
                       src={row.photo}
-                      alt={row.name}
-                      className="btz0277 motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105"
+                      alt={row.name || 'Product photo'}
+                      className="btz0277 min-w-0 motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105"
                       loading="lazy"
                     />
-                  ) : (
+                  </button>
+                ) : (
+                  <div className="btz0273 relative bg-[var(--cell-bg)]">
                     <div className="flex h-full w-full items-center justify-center text-[var(--text-secondary)]">
                       <HugeiconsIcon icon={Image01Icon} size={24} />
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
                 {row.href ? (
                   <a
                     href={row.href}

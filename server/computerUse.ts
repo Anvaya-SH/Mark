@@ -182,10 +182,24 @@ export async function loadPlaywright(): Promise<{ chromium: any; firefox?: any }
 // newassets.hcaptcha.com/captcha that the old substring list missed, and
 // the strong prompt phrases mirror server/browserChallenge.ts.
 const CAPTCHA_STRONG_TEXT =
-  /i(?: am|'m|’m) not a robot|you(?: are|’re|'re) not a robot|are you (?:a robot|human)|verify (?:that )?you(?: are|’re|'re) (?:a )?human|confirm (?:that )?you(?: are|’re|'re) (?:a )?human|prove (?:that )?you(?: are|’re|'re) (?:a )?human|checking your browser before accessing|unusual traffic from your computer network|enable javascript and cookies to continue/;
+  /i(?: am|'m|’m) not a robot|you(?: are|’re|'re) not a robot|are you (?:a robot|a human|human)|verify (?:that )?you(?: are|’re|'re) (?:a )?human|confirm (?:that )?you(?: are|’re|'re) (?:a )?human|prove (?:that )?you(?: are|’re|'re) (?:a )?human|checking your browser before accessing|unusual traffic from your computer network|complete (?:the |this )?(?:security )?(?:check|verification)(?: to (?:continue|proceed))?|enable javascript and cookies to continue/;
 
 export function detectCaptchaText(text: string, htmlSnippet = ''): boolean {
-  const combined = `${text}\n${htmlSnippet}`.toLowerCase();
+  const textStr = typeof text === 'string' ? text : String(text ?? '');
+  const htmlStr = typeof htmlSnippet === 'string' ? htmlSnippet : String(htmlSnippet ?? '');
+  const combined = `${textStr}\n${htmlStr}`.toLowerCase();
+  // Mirrors browserChallenge.ts: the weaker verification wording and the
+  // Cloudflare interstitial title only count on short pages (the text
+  // argument is title + <=2500-char innerText at every call site), so
+  // long-form prose mentioning them stays clear.
+  const justAMomentTitle = textStr.split('\n', 1)[0].trim().toLowerCase();
+  if (
+    textStr.length <= 2600 &&
+    (/^just a moment[.…]*$/.test(justAMomentTitle) ||
+      /(?:security|human) verification (?:is )?(?:required|check)/.test(textStr.toLowerCase()))
+  ) {
+    return true;
+  }
   return (
     CAPTCHA_STRONG_TEXT.test(combined) ||
     combined.includes('recaptcha') ||
@@ -193,6 +207,30 @@ export function detectCaptchaText(text: string, htmlSnippet = ''): boolean {
     combined.includes('turnstile') ||
     combined.includes('challenges.cloudflare.com')
   );
+}
+
+export const BROWSER_ACTION_CHALLENGE_MESSAGE =
+  'Page presents a CAPTCHA or anti-bot verification gate — stopping cleanly for user intervention.';
+export const BROWSER_ACTION_CHALLENGE_UNKNOWN_MESSAGE =
+  'Could not inspect the browser page for verification. Automation is paused; check the page and explicitly resume.';
+
+/**
+ * Fail-closed challenge gate for the legacy CDP actions (runBrowserAction
+ * main path, open_tab landing, and legacy vault blind-fill). An inspection
+ * failure or malformed page meta pauses exactly like a detected gate —
+ * never treated as clear — and the page title is scanned (title-only
+ * interstitials otherwise slip through). Returns the stop message, or null
+ * when the page inspected clear.
+ */
+export function browserActionChallengeGate(
+  meta: { title?: unknown; text?: unknown; html?: unknown } | null | undefined,
+  inspectionFailed: boolean,
+): string | null {
+  if (inspectionFailed || !meta || typeof meta !== 'object') return BROWSER_ACTION_CHALLENGE_UNKNOWN_MESSAGE;
+  const title = typeof meta.title === 'string' ? meta.title : '';
+  const text = typeof meta.text === 'string' ? meta.text : '';
+  const html = typeof meta.html === 'string' ? meta.html : '';
+  return detectCaptchaText(`${title}\n${text}`, html) ? BROWSER_ACTION_CHALLENGE_MESSAGE : null;
 }
 
 /**
@@ -748,6 +786,28 @@ export async function runBrowserAction(
       }
       const title = await page.title().catch(() => '');
       const url = page.url();
+      // A tab landing on a verification gate must not report success: stop
+      // cleanly (never auto-solve), exactly like the main action path.
+      let openInspectionFailed = false;
+      const openMeta = await page
+        .evaluate(() => ({
+          title: document.title || '',
+          text: (document.body?.innerText || '').slice(0, 2500),
+          html: (document.body?.innerHTML || '').slice(0, 20000),
+        }))
+        .catch(() => { openInspectionFailed = true; return { title: '', text: '', html: '' }; });
+      const openGateError = browserActionChallengeGate(openMeta, openInspectionFailed);
+      if (openGateError) {
+        logComputerUseAction({
+          mode: 'browser-cdp',
+          action: 'open_tab',
+          detail: { url },
+          allowed: true,
+          ok: false,
+          resultSummary: openInspectionFailed ? 'Stopped: challenge inspection unavailable' : 'Stopped at CAPTCHA/anti-bot gate',
+        });
+        return { ok: false, action: 'open_tab', title, url, error: openGateError };
+      }
       const result: BrowserActionResult = {
         ok: true,
         action: 'open_tab',
@@ -786,7 +846,11 @@ export async function runBrowserAction(
       await page.goto(payload.url, { waitUntil: 'domcontentloaded', timeout: 15000 });
     }
 
-    // Check for CAPTCHA / anti-bot gates and stop cleanly if encountered
+    // Check for CAPTCHA / anti-bot gates and stop cleanly if encountered.
+    // Fail closed: an inspection failure pauses like a detected gate instead
+    // of proceeding blind, and the title is scanned too (title-only
+    // interstitials otherwise slip through).
+    let inspectionFailed = false;
     const pageMeta = await page
       .evaluate(() => ({
         title: document.title || '',
@@ -796,24 +860,29 @@ export async function runBrowserAction(
         // by head/nav markup before any captcha iframe, so scan wider.
         html: (document.body?.innerHTML || '').slice(0, 20000),
       }))
-      .catch(() => ({ title: '', url: page.url(), text: '', html: '' }));
+      .catch(() => {
+        inspectionFailed = true;
+        let url = '';
+        try { url = page.url() || ''; } catch { url = ''; }
+        return { title: '', url, text: '', html: '' };
+      });
 
-    if (detectCaptchaText(pageMeta.text, pageMeta.html)) {
+    const gateError = browserActionChallengeGate(pageMeta, inspectionFailed);
+    if (gateError) {
       const blocked: BrowserActionResult = {
         ok: false,
         action: payload.action,
-        url: pageMeta.url,
-        title: pageMeta.title,
-        error:
-          'Page presents a CAPTCHA or anti-bot verification gate — stopping cleanly for user intervention.',
+        url: pageMeta?.url || page.url(),
+        title: pageMeta?.title || '',
+        error: gateError,
       };
       logComputerUseAction({
         mode: 'browser-cdp',
         action: payload.action,
-        detail: { url: pageMeta.url },
+        detail: { url: blocked.url },
         allowed: true,
         ok: false,
-        resultSummary: 'Stopped at CAPTCHA/anti-bot gate',
+        resultSummary: inspectionFailed ? 'Stopped: challenge inspection unavailable' : 'Stopped at CAPTCHA/anti-bot gate',
       });
       return blocked;
     }
@@ -1074,6 +1143,21 @@ export async function blindFillVaultTarget(params: {
     }
     if (!page) {
       return { ok: false, error: 'No active tab open in target browser to receive Vault credentials' };
+    }
+    if (!mark) {
+      // Legacy Chromium-CDP blind fill must stop on a verification gate
+      // (fail-closed on inspection failure) before any credential is
+      // released into the page, exactly like the Mark guard above.
+      let fillInspectionFailed = false;
+      const fillMeta = await page
+        .evaluate(() => ({
+          title: document.title || '',
+          text: (document.body?.innerText || '').slice(0, 2500),
+          html: (document.body?.innerHTML || '').slice(0, 20000),
+        }))
+        .catch(() => { fillInspectionFailed = true; return { title: '', text: '', html: '' }; });
+      const fillGateError = browserActionChallengeGate(fillMeta, fillInspectionFailed);
+      if (fillGateError) return { ok: false, error: fillGateError };
     }
 
     const currentUrl = page.url();

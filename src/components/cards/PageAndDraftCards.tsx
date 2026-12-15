@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import React, { useEffect, useState } from 'react';
+import { MarkdownWithFallback } from '../lazyMarkdown';
 import type { SiteCommentThread, SiteReference, LinkUnfurl } from '@shared/types';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
@@ -38,6 +37,7 @@ export const SummaryCard: React.FC<{
 }> = ({ messageId, title, origin, docType, markdown, onReply }) => {
   const [readerOpen, setReaderOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  if (typeof markdown !== 'string' || !markdown.trim()) return null;
 
   const docTypeLabel =
     docType === 'brief'
@@ -109,7 +109,7 @@ export const SummaryCard: React.FC<{
           }`}
           data-testid="summary-preview"
         >
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown}</ReactMarkdown>
+          <MarkdownWithFallback content={markdown} />
           {markdown.length > 220 && (
             <div
               data-feather-blur=""
@@ -163,7 +163,7 @@ export const SummaryCard: React.FC<{
             {title || 'Summary'}
           </h1>
           <div className="mark-prose prose prose-sm max-w-none space-y-3 text-[15px] leading-[1.6] tracking-[-0.012em] text-[var(--text-primary)] [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-[15.5px] [&_h2]:font-semibold [&_li]:my-1">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown}</ReactMarkdown>
+            <MarkdownWithFallback content={markdown} />
           </div>
         </div>
       </MarkReaderOverlay>
@@ -179,6 +179,8 @@ export const TextTemplateCard: React.FC<{
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(body);
   const [copied, setCopied] = useState(false);
+  useEffect(() => { setText(typeof body === 'string' ? body : ''); setEditing(false); }, [body]);
+  if (typeof body !== 'string' || !body.trim()) return null;
 
   return (
     <div
@@ -244,7 +246,9 @@ export const TextTemplateCard: React.FC<{
 export const WebsiteHeroCard: React.FC<{
   site: SiteReference;
   onOpenSite: (projectId: string) => void;
-}> = ({ site, onOpenSite }) => (
+}> = ({ site, onOpenSite }) => {
+  if (!site || typeof site !== 'object' || !site.projectId) return null;
+  return (
   <div
     onClick={() => onOpenSite(site.projectId)}
     onKeyDown={(e) => {
@@ -302,20 +306,24 @@ export const WebsiteHeroCard: React.FC<{
       </Button>
     </div>
   </div>
-);
+  );
+};
 
 export const SiteCommentsCard: React.FC<{
   projectId: string;
   threads: SiteCommentThread[];
   onOpenSite: (projectId: string) => void;
-}> = ({ projectId, threads, onOpenSite }) => (
+}> = ({ projectId, threads, onOpenSite }) => {
+  const items = (Array.isArray(threads) ? threads : []).filter((t) => t && typeof t === 'object' && (t.text || t.author));
+  if (!projectId || items.length === 0) return null;
+  return (
   <div
     className="mt-1.5 w-full max-w-[440px] rounded-[20px] border border-[var(--stroke-primary)] surface-panel p-4"
     data-testid="site-comments-card"
   >
     <div className="flex items-center justify-between gap-2 mb-2">
       <span className="min-w-0 truncate text-[13px] font-medium text-[var(--text-primary)]">
-        {threads.length} {threads.length === 1 ? 'Page Comment' : 'Page Comments'}
+        {items.length} {items.length === 1 ? 'Page Comment' : 'Page Comments'}
       </span>
       <Button
         type="button"
@@ -328,19 +336,25 @@ export const SiteCommentsCard: React.FC<{
       </Button>
     </div>
     <div className="space-y-2">
-      {threads.slice(0, 3).map((t) => (
-        <div key={t.id} className="min-w-0 rounded-[12px] bg-[var(--cell-bg)] p-2.5 text-[12.5px]">
+      {items.slice(0, 3).map((t, ti) => (
+        <div key={t.id || ti} className="min-w-0 rounded-[12px] bg-[var(--cell-bg)] p-2.5 text-[12.5px]">
           <div className="truncate font-medium text-[var(--text-primary)]" title={t.author}>{t.author}</div>
           <div className="mt-0.5 line-clamp-3 [overflow-wrap:anywhere] text-[var(--text-secondary)]">{t.text}</div>
         </div>
       ))}
     </div>
   </div>
-);
+  );
+};
 
-export const LinkUnfurlCard: React.FC<{ links: LinkUnfurl[] }> = ({ links }) => (
-  <div className="mt-1.5 flex flex-col gap-2 w-full max-w-[460px]">
-    {links.map((l, idx) => (
+export const LinkUnfurlCard: React.FC<{ links: LinkUnfurl[] }> = ({ links }) => {
+  const items = (Array.isArray(links) ? links : []).filter(
+    (l) => l && typeof l === 'object' && typeof l.url === 'string' && /^https?:\/\//i.test(l.url),
+  );
+  if (items.length === 0) return null;
+  return (
+  <div className="mt-1.5 flex w-full max-w-[460px] flex-col gap-2">
+    {items.map((l, idx) => (
       <a
         key={idx}
         href={l.url}
@@ -350,7 +364,7 @@ export const LinkUnfurlCard: React.FC<{ links: LinkUnfurl[] }> = ({ links }) => 
       >
         {l.image && (
           <div className="overflow-hidden border-b border-[var(--stroke-secondary)]">
-            <img src={l.image} alt="" className="h-40 w-full object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105" />
+            <img src={l.image} alt={l.title || ''} className="h-40 w-full min-w-0 object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105" />
           </div>
         )}
         <div className="p-3.5">
@@ -372,32 +386,28 @@ export const LinkUnfurlCard: React.FC<{ links: LinkUnfurl[] }> = ({ links }) => 
       </a>
     ))}
   </div>
-);
+  );
+};
 
 export const ImagesGalleryCard: React.FC<{ images: { url: string; alt: string; title?: string }[] }> = ({ images }) => {
   const [active, setActive] = useState<{ url: string; alt: string } | null>(null);
-  const items = Array.isArray(images) ? images : [];
+  const items = (Array.isArray(images) ? images : []).filter((im) => im && typeof im === 'object' && typeof im.url === 'string' && im.url.trim());
   if (items.length === 0) return null;
   return (
     <>
       <div className="mt-1.5 grid w-full max-w-[460px] grid-cols-2 gap-2">
         {items.map((im, i) => (
-          <div
+          <button
             key={i}
+            type="button"
             onClick={() => setActive({ url: im.url, alt: im.alt || im.title || `Image ${i + 1}` })}
             role="button"
             tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setActive({ url: im.url, alt: im.alt || im.title || `Image ${i + 1}` });
-              }
-            }}
             aria-label={im.alt || im.title || `Preview image ${i + 1}`}
-            className={`group overflow-hidden rounded-[16px] border border-[var(--stroke-primary)] bg-[var(--cell-bg)] cursor-zoom-in ${items.length === 1 ? 'col-span-2' : ''}`}
+            className={`group w-full cursor-zoom-in overflow-hidden rounded-[16px] border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-0 text-left ${items.length === 1 ? 'col-span-2' : ''}`}
           >
-            <img src={im.url} alt={im.alt} className="h-40 w-full object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105" />
-          </div>
+            <img src={im.url} alt={im.alt || im.title || `Image ${i + 1}`} className="h-40 w-full min-w-0 object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105" />
+          </button>
         ))}
       </div>
       <Dialog open={Boolean(active)} onOpenChange={(next) => !next && setActive(null)}>

@@ -131,7 +131,11 @@ async function handleNativeCommand(msg) {
   const secrets = V.collectPayloadSecrets(payload);
 
   const reply = (result) => {
-    sendResponse(reqId, result);
+    // A result that never reached the native port must not read as
+    // delivered locally either (popup sync keys off this return value).
+    if (!sendResponse(reqId, result)) {
+      return { ...result, ok: false, error: result?.error || 'Bridge disconnected; response not delivered' };
+    }
     return result;
   };
 
@@ -240,7 +244,7 @@ async function handleNativeCommand(msg) {
             .map((el) => ({
               tag: el.tagName.toLowerCase(),
               role: el.getAttribute('role') || el.getAttribute('type') || undefined,
-              name: (el.getAttribute('aria-label') || el.getAttribute('name') || el.getAttribute('placeholder') || el.textContent || '')
+              name: (el.getAttribute('aria-label') || el.getAttribute('name') || el.getAttribute('placeholder') || (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? '' : el.textContent) || '')
                 .trim()
                 .slice(0, 80),
               id: el.id || undefined,

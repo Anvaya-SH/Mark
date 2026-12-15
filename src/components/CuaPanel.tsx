@@ -178,7 +178,7 @@ export const CuaPanel: React.FC<CuaPanelProps> = ({
         <div className="flex gap-2">
           <dt className="w-[104px] shrink-0 text-[var(--text-secondary)]">Platform</dt>
           <dd data-testid="cua-platform" className="min-w-0 [overflow-wrap:anywhere] font-medium text-[var(--text-primary)]">
-            {status?.platform || (loading ? 'Detecting…' : 'Unavailable')}
+            {status?.platform || (loading ? 'Detecting…' : !status && !displayError ? "Unknown — couldn't verify" : 'Unavailable')}
           </dd>
         </div>
         <div className="flex gap-2">
@@ -187,7 +187,9 @@ export const CuaPanel: React.FC<CuaPanelProps> = ({
             {loading && !status
               ? 'Checking…'
               : !status
-                ? "Couldn't verify — refresh, or check the error above"
+                ? displayError
+                  ? "Couldn't verify — refresh, or check the error above"
+                  : "Couldn't verify — refresh to check"
                 : allowed
                   ? 'Host control allowed — enabled by you in Settings'
                   : 'Host control off — read-only. /cua cannot enable it from chat; enable it in Settings → Computer use, then resend'}

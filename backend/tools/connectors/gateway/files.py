@@ -243,9 +243,16 @@ def _read_bytes(raw: str, path: str) -> bytes:
             raise FileInputError("FILE_TOO_LARGE",
                                  f"{raw} is {size // (1024 * 1024)} MiB; connector file inputs are limited to "
                                  f"{CONNECTOR_FILE_MAX_BYTES // (1024 * 1024)} MiB.")
-        data = Path(path).read_bytes()
+        # Cap the read itself too: a file grown between getsize and here must
+        # not be buffered whole past the limit.
+        with open(path, "rb") as fh:
+            data = fh.read(CONNECTOR_FILE_MAX_BYTES + 1)
     except OSError as exc:
         raise FileInputError("FILE_NOT_FOUND", f"{raw} could not be read: {exc.strerror or exc}.") from exc
+    if len(data) > CONNECTOR_FILE_MAX_BYTES:
+        raise FileInputError("FILE_TOO_LARGE",
+                             f"{raw} is {len(data) // (1024 * 1024)} MiB; connector file inputs are limited to "
+                             f"{CONNECTOR_FILE_MAX_BYTES // (1024 * 1024)} MiB.")
     if not data:
         raise FileInputError("FILE_NOT_FOUND", f"{raw} is empty.")
     return data

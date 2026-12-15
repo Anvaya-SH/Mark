@@ -1,12 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { ConversationSummaryItem } from '@shared/types';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  Archive01Icon,
+  ArchiveRestoreIcon,
   ComputerTerminal01Icon,
+  Delete01Icon,
+  PencilEdit01Icon,
+  Share01Icon,
 } from '@hugeicons/core-free-icons';
 import {
   MarkCheckIcon,
   MarkClockIcon,
+  MarkCloseIcon,
   MarkHomeIcon,
   MarkPlusIcon,
   MarkSearchIcon,
@@ -17,6 +23,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from './ui/overlays';
 
@@ -40,6 +47,11 @@ interface TopBarProps {
   activeConversationId?: string;
   onSelectConversation?: (conversationId: string) => void;
   onNewChat?: () => void;
+  /** Chat management actions shown per row in the session switcher. */
+  onRenameConversation?: (conversationId: string, title: string) => void | Promise<void>;
+  onDeleteConversation?: (conversationId: string) => void | Promise<void>;
+  onArchiveConversation?: (conversationId: string, archived: boolean) => void | Promise<void>;
+  onShareConversation?: (conversationId: string) => void | Promise<void>;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -56,11 +68,153 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeConversationId,
   onSelectConversation,
   onNewChat,
+  onRenameConversation,
+  onDeleteConversation,
+  onArchiveConversation,
+  onShareConversation,
 }) => {
   const isProjects = activeTab === 'projects' || activeTab === 'site';
   const isChat = activeTab === 'chat';
   const homeActive = homeOpen && isChat;
   const sessionTitle = conversations.find((conversation) => conversation.id === activeConversationId)?.title || 'Main Chat';
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  const mainConversations = conversations.filter((c) => !c.projectId && !c.archived);
+  const archivedConversations = conversations.filter((c) => !c.projectId && c.archived);
+  const hasRowActions = Boolean(onRenameConversation || onDeleteConversation || onArchiveConversation || onShareConversation);
+
+  const rowActionBtn = 'flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)]';
+
+  const renderConversationRow = (conversation: ConversationSummaryItem) => {
+    if (renamingId === conversation.id) {
+      return (
+        <form
+          key={conversation.id}
+          className="flex items-center gap-1 px-2 py-1.5"
+          data-testid={`session-rename-${conversation.id}`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const title = renameDraft.trim();
+            setRenamingId(null);
+            if (title && title !== conversation.title) void onRenameConversation?.(conversation.id, title);
+          }}
+        >
+          <input
+            autoFocus
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setRenamingId(null); }}
+            aria-label="Chat title"
+            className="min-w-0 flex-1 rounded-[10px] bg-[var(--fill-tertiary)] px-2.5 py-1.5 text-sm text-[var(--text-primary)] outline-none"
+          />
+          <button type="submit" aria-label="Save title" className={rowActionBtn}>
+            <MarkCheckIcon size={14} />
+          </button>
+          <button type="button" aria-label="Cancel rename" className={rowActionBtn} onClick={() => setRenamingId(null)}>
+            <MarkCloseIcon size={14} />
+          </button>
+        </form>
+      );
+    }
+    if (confirmingDeleteId === conversation.id) {
+      return (
+        <div key={conversation.id} className="flex items-center gap-2 px-3 py-2" data-testid={`session-delete-confirm-${conversation.id}`}>
+          <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--text-primary)]">Delete this chat?</span>
+          <button
+            type="button"
+            className="shrink-0 rounded-full bg-rose-500/20 px-3 py-1 text-[12px] font-medium text-rose-300"
+            aria-label={`Confirm delete ${conversation.title || 'chat'}`}
+            onClick={() => { setConfirmingDeleteId(null); void onDeleteConversation?.(conversation.id); }}
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            className="shrink-0 rounded-full px-3 py-1 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            onClick={() => setConfirmingDeleteId(null)}
+          >
+            Cancel
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div key={conversation.id} className="group flex items-start gap-0.5" data-testid={`session-row-${conversation.id}`}>
+        <DropdownMenuItem
+          onSelect={() => onSelectConversation?.(conversation.id)}
+          className="!h-auto min-h-11 min-w-0 flex-1 items-start py-2 gap-2 text-[var(--text-primary)]"
+          data-testid={`session-item-${conversation.id}`}
+        >
+          <span className="flex min-w-0 flex-1 flex-col text-left">
+            <span className="truncate font-medium text-[var(--text-primary)]">
+              {conversation.title || 'New Chat'}
+            </span>
+            {conversation.precis && (
+              <span className="line-clamp-2 text-[11px] font-normal text-[var(--text-secondary)]">
+                {conversation.precis}
+              </span>
+            )}
+          </span>
+          {conversation.id === activeConversationId && (
+            <MarkCheckIcon size={13} className="mt-0.5 shrink-0 text-[var(--color-info)]" />
+          )}
+        </DropdownMenuItem>
+        {hasRowActions && (
+          <div className="flex shrink-0 items-center gap-0.5 pt-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+            {onRenameConversation && (
+              <button
+                type="button"
+                className={rowActionBtn}
+                aria-label={`Rename ${conversation.title || 'chat'}`}
+                title="Rename chat"
+                data-testid={`session-rename-btn-${conversation.id}`}
+                onClick={() => { setConfirmingDeleteId(null); setRenameDraft(conversation.title || ''); setRenamingId(conversation.id); }}
+              >
+                <HugeiconsIcon icon={PencilEdit01Icon} size={14} />
+              </button>
+            )}
+            {onShareConversation && (
+              <button
+                type="button"
+                className={rowActionBtn}
+                aria-label={`Share ${conversation.title || 'chat'}`}
+                title="Copy share link"
+                data-testid={`session-share-btn-${conversation.id}`}
+                onClick={() => void onShareConversation(conversation.id)}
+              >
+                <HugeiconsIcon icon={Share01Icon} size={14} />
+              </button>
+            )}
+            {onArchiveConversation && (
+              <button
+                type="button"
+                className={rowActionBtn}
+                aria-label={`${conversation.archived ? 'Unarchive' : 'Archive'} ${conversation.title || 'chat'}`}
+                title={conversation.archived ? 'Unarchive chat' : 'Archive chat'}
+                data-testid={`session-archive-btn-${conversation.id}`}
+                onClick={() => void onArchiveConversation(conversation.id, !conversation.archived)}
+              >
+                <HugeiconsIcon icon={conversation.archived ? ArchiveRestoreIcon : Archive01Icon} size={14} />
+              </button>
+            )}
+            {onDeleteConversation && (
+              <button
+                type="button"
+                className={rowActionBtn}
+                aria-label={`Delete ${conversation.title || 'chat'}`}
+                title="Delete chat"
+                data-testid={`session-delete-btn-${conversation.id}`}
+                onClick={() => { setRenamingId(null); setConfirmingDeleteId(conversation.id); }}
+              >
+                <HugeiconsIcon icon={Delete01Icon} size={14} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <header
@@ -107,28 +261,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </span>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="max-h-80 w-[320px] max-w-[calc(100vw-88px)] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-testid="session-switcher-menu">
-                    {conversations.filter((conversation) => !conversation.projectId).map((conversation) => (
-                      <DropdownMenuItem
-                        key={conversation.id}
-                        onSelect={() => onSelectConversation(conversation.id)}
-                        className="!h-auto min-h-11 items-start py-2 gap-2 text-[var(--text-primary)]"
-                        data-testid={`session-item-${conversation.id}`}
-                      >
-                        <span className="flex min-w-0 flex-1 flex-col text-left">
-                          <span className="truncate font-medium text-[var(--text-primary)]">
-                            {conversation.title || 'New Chat'}
-                          </span>
-                          {conversation.precis && (
-                            <span className="line-clamp-2 text-[11px] font-normal text-[var(--text-secondary)]">
-                              {conversation.precis}
-                            </span>
-                          )}
-                        </span>
-                        {conversation.id === activeConversationId && (
-                          <MarkCheckIcon size={13} className="mt-0.5 shrink-0 text-[var(--color-info)]" />
-                        )}
-                      </DropdownMenuItem>
-                    ))}
+                    {mainConversations.map(renderConversationRow)}
+                    {archivedConversations.length > 0 && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <div className="px-3 pt-1 pb-0.5 text-[11px] font-medium tracking-wide text-[var(--text-secondary)]">Archived</div>
+                        {archivedConversations.map(renderConversationRow)}
+                      </>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : (
@@ -156,14 +296,14 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Center: Chat / Projects segmented lens */}
         <div
-          className={`home-scene pointer-events-auto absolute top-14 sm:top-0 -translate-x-1/2 flex min-w-0 items-center gap-2 transition-[left] duration-200 [transition-timing-function:var(--ease-scene)] ${
+          className={`home-scene pointer-events-auto absolute -translate-x-1/2 flex min-w-0 items-center gap-2 transition-[left] duration-200 [transition-timing-function:var(--ease-scene)] ${
             homeActive
-              ? 'left-1/2 md:left-[min(calc(50%+170px),calc(100%-264px))] lg:left-[calc(50%+180px)] xl:left-[calc(50%+210px)]'
-              : 'left-1/2'
+              ? 'top-14 md:top-0 left-1/2 md:left-[min(calc(50%+170px),calc(100%-280px))] lg:left-[calc(50%+180px)] xl:left-[calc(50%+210px)]'
+              : 'top-14 sm:top-0 left-1/2'
           }`}
         >
           <Tabs<'chat' | 'projects'>
-            className="!border-0 !p-0.5 max-sm:[&_button]:px-2.5"
+            className="!border-0 !p-0.5 max-sm:[&_button]:px-2.5 max-[480px]:[&_button]:min-w-11 max-[480px]:[&_button]:min-h-11"
             aria-label="Primary views"
             size="lg"
             value={isProjects ? 'projects' : 'chat'}

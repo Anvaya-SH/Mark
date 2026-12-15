@@ -104,11 +104,13 @@ export function Input({
           type="button"
           aria-label={clearLabel}
           onClick={() => emit('')}
-          className="press-scale inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          className="press-scale inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
         >
-          <svg viewBox="0 0 10 10" className="size-2.5" fill="none" aria-hidden="true">
-            <path d="M2 2l6 6M8 2L2 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
+          <span className="inline-flex size-5 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
+            <svg viewBox="0 0 10 10" className="size-2.5" fill="none" aria-hidden="true">
+              <path d="M2 2l6 6M8 2L2 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </span>
         </button>
       ) : null}
     </motion.div>
@@ -717,6 +719,7 @@ export function SlideToConfirm({
       </div>
       <motion.button
         type="button"
+        tabIndex={-1}
         aria-label={children}
         disabled={state === 'pending' || state === 'success'}
         onPointerDown={(e) => {

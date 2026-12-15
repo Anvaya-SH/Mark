@@ -80,6 +80,8 @@ interface ProjectsViewProps {
   onPayOrder: (convId: string, msgId: string) => Promise<void>;
   onEndCall: (convId: string, msgId: string) => Promise<void>;
   onOpenConnectors: () => void;
+  onEditMessage?: (convId: string, msgId: string, content: string) => Promise<void> | void;
+  onDeleteMessage?: (convId: string, msgId: string) => Promise<void> | void;
   onOpenComputerUseSettings?: () => void;
   onOpenCreatePanel: () => void;
   onConnectConnector: (id: string) => void;
@@ -108,6 +110,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onToggleActionItem,
   onPayOrder,
   onEndCall,
+  onEditMessage,
+  onDeleteMessage,
   onOpenConnectors,
   onOpenComputerUseSettings,
   onOpenBrowserForLearn,
@@ -253,10 +257,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               type="button"
               size="lg"
               material="clear"
-              className={`!h-[58px] w-full justify-between rounded-[12px] px-6 text-[15px] ${active ? 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]' : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)]'}`}
+              className={`!h-[58px] w-full min-w-0 justify-between rounded-[12px] px-6 text-[15px] ${active ? 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]' : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)]'}`}
               icon={p.locked ? <HugeiconsIcon icon={LockIcon} /> : undefined}
               iconPosition="end"
               aria-current={active ? 'page' : undefined}
+              title={p.title}
               onClick={() => runWithSweep(() => onSelectProject(p.id))}
               data-testid={`project-nav-${p.id}`}
             >
@@ -278,8 +283,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   type="button"
                   size="sm"
                   material="clear"
-                  className="max-w-full"
+                  className="max-w-full min-w-0 overflow-hidden"
                   icon={p.locked ? <HugeiconsIcon icon={LockIcon} /> : undefined}
+                  title={p.title}
                   onClick={() => onSelectProject(p.id)}
                 >
                   <span className="min-w-0 truncate">{p.title}</span>
@@ -288,6 +294,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             </div>
 
             <div className="flex w-full max-w-[540px] flex-col items-center gap-3">
+              {projects.length === 0 && (
+                <p className="text-center text-[13px] text-[var(--text-tertiary)]" data-testid="projects-empty-list">
+                  No projects yet — start your first project below.
+                </p>
+              )}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -335,32 +346,35 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 type="button"
                 size="sm"
                 material="clear"
-                className="max-w-full overflow-hidden"
+                className="max-w-full min-w-0 overflow-hidden sm:max-w-[320px]"
                 icon={<HugeiconsIcon icon={Folder01Icon} />}
                 onClick={openDirModal}
+                title={selectedRootPath}
                 data-testid="project-dir-picker-btn"
               >
-                <span className="min-w-0 truncate">Folder: {formatDisplayPath(selectedRootPath)}</span>
+                <span className="min-w-0 flex-1 truncate">Folder: {formatDisplayPath(selectedRootPath)}</span>
               </Button>
             </div>
           </div>
         ) : isLockedGate ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4">
-                        <Button
+            <Button
               type="button"
               size="sm"
               material="clear"
+              className="max-w-full shrink-0"
               icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
               onClick={() => runWithSweep(() => onSelectProject(null))}
+              aria-label="Back to projects"
               data-testid="locked-project-back-btn"
             >
-              Back to projects
+              <span className="hidden min-[430px]:inline">Back to projects</span>
             </Button>
             <div className="w-full max-w-[360px] rounded-[24px] border border-[var(--stroke-primary)] surface-panel p-6 text-center" data-testid="project-lock-gate">
               <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
                 <HugeiconsIcon icon={LockIcon} className="size-5 text-[var(--text-primary)]" />
               </div>
-              <h3 className="text-[16px] font-semibold text-[var(--text-primary)]">{activeProject.title}</h3>
+              <h3 className="min-w-0 truncate text-[16px] font-semibold text-[var(--text-primary)]" title={activeProject.title}>{activeProject.title}</h3>
               <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
                 This project is locked. Enter PIN (default 1234) to unlock.
               </p>
@@ -384,7 +398,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   placeholder="Enter PIN"
                   aria-label="Project lock PIN"
                 />
-                {pinError && (<div className="text-[12px] text-[var(--system-red)]" role="alert">{pinError}</div>)}
+                {pinError && (<div className="text-[12px] text-[var(--system-red)]" role="alert" data-testid="project-pin-error">{pinError}</div>)}
                 <Button
                   type="submit"
                   size="md"
@@ -412,20 +426,20 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   data-testid="project-back-btn"
                   className="w-8 shrink-0 !px-0 sm:hidden"
                 />
-                <h2 className="min-w-0 truncate text-[15px] font-semibold text-[var(--text-primary)]">
+                <h2 className="min-w-0 truncate text-[15px] font-semibold text-[var(--text-primary)]" title={activeProject.title}>
                   {activeProject.title}
                 </h2>
                 <Button
                   type="button"
                   size="sm"
                   material="clear"
-                  className="max-w-[42vw] overflow-hidden sm:max-w-[240px]"
+                  className="max-w-[42vw] min-w-0 overflow-hidden sm:max-w-[240px]"
                   icon={<HugeiconsIcon icon={Folder01Icon} />}
                   onClick={openDirModal}
                   data-testid="project-dir-picker-btn"
                   title={activeProject.rootPath || 'Set project storage directory'}
                 >
-                  <span className="min-w-0 truncate">
+                  <span className="min-w-0 flex-1 truncate">
                     {formatDisplayPath(activeProject.rootPath || DEFAULT_ROOT_PATH)}
                   </span>
                 </Button>
@@ -492,6 +506,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   onToggleActionItem={(msgId, itemId) => onToggleActionItem(activeProject.conversationId, msgId, itemId)}
                   onPayOrder={(msgId) => onPayOrder(activeProject.conversationId, msgId)}
                   onEndCall={(msgId) => onEndCall(activeProject.conversationId, msgId)}
+                  onEditMessage={onEditMessage ? (msgId, content) => onEditMessage(activeProject.conversationId, msgId, content) : undefined}
+                  onDeleteMessage={onDeleteMessage ? (msgId) => onDeleteMessage(activeProject.conversationId, msgId) : undefined}
                   onOpenSite={onOpenSite}
                   onOpenConnectors={onOpenConnectors}
                   onOpenBrowserForLearn={onOpenBrowserForLearn}
@@ -505,13 +521,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               </div>
 
               {activeProject.pageHtml && showPageSplit && (
-                <div className="flex h-[42%] w-full shrink-0 flex-col border-t border-[var(--stroke-secondary)] p-3 xl:h-auto xl:w-[44%] xl:max-w-[520px] xl:border-l xl:border-t-0" data-testid="project-page-preview">
+                <div className="flex h-[42%] min-h-[160px] w-full shrink-0 flex-col border-t border-[var(--stroke-secondary)] p-3 xl:h-auto xl:min-h-0 xl:w-[44%] xl:max-w-[520px] xl:border-l xl:border-t-0" data-testid="project-page-preview">
                   <div className="surface-solid flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-[var(--stroke-primary)]">
                     <div className="flex items-center justify-between border-b border-[var(--stroke-secondary)] px-3.5 py-2 text-[12px]">
-                      <span className="truncate font-medium text-[var(--text-primary)]">
+                      <span className="min-w-0 truncate font-medium text-[var(--text-primary)]" title={activeProject.pageTitle || activeProject.title}>
                         {activeProject.pageTitle || activeProject.title}
                       </span>
-                      <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]">
                         <HugeiconsIcon icon={Message01Icon} className="size-3" />
                         {activeProject.comments.length}
                       </span>
@@ -570,6 +586,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     material={idx === breadcrumbs.length - 1 ? 'tinted' : 'clear'}
                     className={idx === breadcrumbs.length - 1 ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]' : ''}
                     onClick={() => void loadDirectory(bc.path)}
+                    title={bc.path}
                   >
                     {bc.label}
                   </Button>
@@ -626,7 +643,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           </div>
 
           {dirError && (
-            <div className="mt-2.5 rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">
+            <div className="mt-2.5 rounded-xl bg-[var(--system-red)]/15 px-3 py-2 text-[12px] text-[var(--system-red)]" role="alert">
               {dirError}
             </div>
           )}
@@ -658,7 +675,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <HugeiconsIcon icon={Folder01Icon} className="size-4 shrink-0 text-[var(--text-secondary)]" />
-                    <span className="truncate">{entry.name}</span>
+                    <span className="min-w-0 truncate" title={entry.path}>{entry.name}</span>
                   </span>
                   <HugeiconsIcon icon={ArrowRight01Icon} className="size-3.5 shrink-0 opacity-45" />
                 </div>
@@ -667,7 +684,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           </div>
 
           <DialogFooter>
-            <div className="mr-auto min-w-0 truncate font-mono text-[11.5px] text-[var(--text-secondary)] self-center">
+            <div className="mr-auto min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--text-secondary)] self-center" title={dirCurrentPath}>
               {formatDisplayPath(dirCurrentPath)}
             </div>
             <DialogClose variant="quiet">Cancel</DialogClose>
@@ -699,8 +716,19 @@ export const SiteViewer: React.FC<{
 
   if (!project) {
     return (
-      <div className="flex h-dvh items-center justify-center text-[var(--text-secondary)]">
-        Page not found.
+      <div className="flex h-dvh flex-col items-center justify-center gap-3 p-4 text-[var(--text-secondary)]">
+        <p>Page not found.</p>
+        <Button
+          type="button"
+          size="md"
+          material="clear"
+          icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
+          onClick={onBack}
+          aria-label="Back to Project"
+          data-testid="site-viewer-back-btn"
+        >
+          Back to Project
+        </Button>
       </div>
     );
   }
@@ -716,10 +744,11 @@ export const SiteViewer: React.FC<{
             icon={<HugeiconsIcon icon={ArrowLeft01Icon} />}
             onClick={onBack}
             aria-label="Back to Project"
+            data-testid="site-viewer-back-btn"
           >
             <span className="hidden min-[430px]:inline">Back to Project</span>
           </Button>
-          <span className="min-w-0 truncate text-[14px] font-medium text-[var(--text-primary)]">
+          <span className="min-w-0 truncate text-[14px] font-medium text-[var(--text-primary)]" title={project.pageTitle || project.title}>
             {project.pageTitle || project.title}
           </span>
         </div>

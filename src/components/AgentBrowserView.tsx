@@ -41,6 +41,32 @@ export function agentBrowserProfileLabel(engine?: AgentBrowserEngine): string {
     : 'Mark Browser (Gecko) · dedicated isolated profile — separate from your personal browser';
 }
 
+/** A frame older than this is no longer "live" (this view polls every
+ * 900ms full / 1200ms compact; the in-chat preview polls at 700ms). */
+export const AGENT_BROWSER_PREVIEW_STALE_MS = 4000;
+
+/** Pure freshness check: a successfully polled but old frame (cached/last
+ * capture, stuck poll, hidden-tab pause) must never keep claiming "Live". */
+export function isAgentBrowserPreviewStale(
+  preview: Pick<AgentBrowserPreview, 'connected' | 'screenshotBase64' | 'capturedAt'> | null | undefined,
+  nowMs: number,
+): boolean {
+  if (!preview?.connected || !preview.screenshotBase64) return false;
+  const capturedAtMs = preview.capturedAt ? Date.parse(preview.capturedAt) : NaN;
+  return Number.isFinite(capturedAtMs) && nowMs - capturedAtMs > AGENT_BROWSER_PREVIEW_STALE_MS;
+}
+
+/** Per-challenge attestation key: folds tab + URL so a tick for one
+ * challenge can never carry over to the next page/tab challenge, even
+ * while verificationRequired stays true across polls. Null when no
+ * challenge is active. */
+export function agentBrowserVerificationKey(
+  preview: Pick<AgentBrowserPreview, 'verificationRequired' | 'tabId' | 'url'> | null | undefined,
+): string | null {
+  if (!preview?.verificationRequired) return null;
+  return JSON.stringify([preview.tabId ?? '', preview.url ?? '']);
+}
+
 /**
  * Live preview/control surface for Mark's dedicated agent browser.
  * Full mode: clickable/scrollable/typeable viewport mirroring the real
@@ -60,15 +86,21 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
   const [actionError, setActionError] = useState('');
   const [previewPollError, setPreviewPollError] = useState<string | null>(null);
   const [previewRetrying, setPreviewRetrying] = useState(false);
+  const [brokenScreenshotSrc, setBrokenScreenshotSrc] = useState<string | null>(null);
   const [wasConnected, setWasConnected] = useState(false);
   const [verificationConfirmed, setVerificationConfirmed] = useState(false);
   const [zenCheckFailed, setZenCheckFailed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const verificationBannerRef = useRef<HTMLDivElement>(null);
-  // Input is only honest against a fresh preview: a failed poll means the
-  // screenshot (and page) may have moved on, so control pauses until retry.
-  const controlEnabled = Boolean(preview?.connected) && !previewPollError;
+  const screenshotSrc = preview?.screenshotBase64 ? `data:image/jpeg;base64,${preview.screenshotBase64}` : null;
+  const frameBroken = Boolean(screenshotSrc && brokenScreenshotSrc === screenshotSrc);
+  const hasLiveFrame = Boolean(screenshotSrc) && !frameBroken;
+  // Input is only honest against a fresh, displayable preview: a failed
+  // poll, an over-4s-old frame, a broken image, or a degraded capture all
+  // pause control until a fresh frame arrives via Retry/next poll.
+  const previewStale = Boolean(previewPollError) || frameBroken || isAgentBrowserPreviewStale(preview, Date.now());
+  const controlEnabled = Boolean(preview?.connected) && hasLiveFrame && !previewStale && !preview?.error;
   const urlFocusedRef = useRef(false);
   const refreshInFlightRef = useRef(false);
   const [polledLearnRecording, setPolledLearnRecording] = useState<LearnRecordingState | null>(null);
@@ -113,10 +145,13 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
     if (!previewVerificationRequired) return;
     void checkZenBridge();
   }, [checkZenBridge, previewVerificationRequired]);
-  // The explicit “I completed it myself” attestation resets per tab/challenge.
+  // The explicit “I completed it myself” attestation resets per tab/challenge:
+  // the key folds in tab + URL, so a new challenge page (even on the same tab,
+  // with verificationRequired still true) never inherits a prior tick.
+  const verificationKey = agentBrowserVerificationKey(preview);
   useEffect(() => {
     setVerificationConfirmed(false);
-  }, [preview?.tabId, previewVerificationRequired]);
+  }, [verificationKey]);
   // When a challenge first pauses automation, move focus to the banner only
   // if the user is not already interacting (URL bar, viewport, note field).
   const wasVerificationRequiredRef = useRef(false);
@@ -352,7 +387,7 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
 
   if (compact) {
     const verificationRequired = Boolean(preview?.verificationRequired);
-    const stale = Boolean(previewPollError);
+    const stale = previewStale;
     if (!preview?.connected) {
       // Before the first successful poll stay silent (no Home clutter); once
       // the browser has run or polling is failing, say so honestly instead
@@ -395,15 +430,18 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-medium text-[var(--text-primary)]">{browserShortName}</span>
-          <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${verificationRequired || stale ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-emerald-500/15 text-emerald-500'}`}>
-            {verificationRequired ? 'Verification needed' : stale ? 'Preview stale' : preview.active ? (preview.lastSource === 'agent' ? 'Agent is browsing' : 'You are controlling') : 'Connected'}
+          <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${verificationRequired || stale || !hasLiveFrame ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-emerald-500/15 text-emerald-500'}`}>
+            {verificationRequired ? 'Verification needed' : stale ? 'Preview stale' : !hasLiveFrame ? 'Preview loading' : preview.active ? (preview.lastSource === 'agent' ? 'Agent is browsing' : 'You are controlling') : 'Connected'}
           </span>
         </div>
         <div className="truncate text-[11px] text-[var(--text-secondary)]">{host}</div>
         <div data-testid="agent-browser-profile-label" className="truncate text-[10.5px] text-[var(--text-tertiary)]">{agentBrowserProfileLabel(browserEngine)}</div>
         {stale && (
-          <div data-testid="home-agent-browser-stale" role="alert" className="text-[11px] text-rose-600 dark:text-rose-400">
-            Connection lost — this preview may be out of date. Input is paused until it reconnects.
+          <div data-testid="home-agent-browser-stale" role="alert" className="flex flex-wrap items-center gap-2 text-[11px] text-rose-600 dark:text-rose-400">
+            <span className="min-w-0 flex-1">Connection lost — this preview may be out of date. Input is paused until it reconnects.</span>
+            <Button type="button" size="sm" material="clear" className="shrink-0" disabled={previewRetrying} onClick={() => void refresh({ force: true })} data-testid="home-agent-browser-retry">
+              {previewRetrying ? 'Retrying…' : 'Retry preview'}
+            </Button>
           </div>
         )}
         {verificationRequired && (
@@ -416,20 +454,21 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
           className="block w-full cursor-pointer"
           onClick={onOpenFull}
         >
-          {preview.screenshotBase64 ? (
+          {screenshotSrc && !frameBroken ? (
             <div className="relative mx-auto w-fit max-w-full">
               <img
                 ref={imgRef}
-                src={`data:image/jpeg;base64,${preview.screenshotBase64}`}
+                src={screenshotSrc}
                 alt={stale ? `Last captured ${browserShortName} preview (stale)` : `Live ${browserShortName} preview`}
                 className="block max-h-[150px] w-auto max-w-full rounded-xl border border-[var(--stroke-secondary)] bg-black/60"
                 draggable={false}
+                onError={() => setBrokenScreenshotSrc(screenshotSrc)}
               />
-              {preview.cursor && preview.cursor.width > 0 ? (<AgentCursorArrow fx={preview.cursor.x / preview.cursor.width} fy={preview.cursor.y / preview.cursor.height} pressedAt={preview.cursorPressedAt} />) : null}
+              {preview?.cursor && preview.cursor.width > 0 ? (<AgentCursorArrow fx={preview.cursor.x / preview.cursor.width} fy={preview.cursor.y / preview.cursor.height} pressedAt={preview.cursorPressedAt} />) : null}
             </div>
           ) : (
             <div className="flex h-[90px] items-center justify-center rounded-xl bg-[var(--cell-bg)] text-[12px] text-[var(--text-secondary)]">
-              Preview loading…
+              {frameBroken ? 'Preview frame couldn’t be displayed.' : 'Preview loading…'}
             </div>
           )}
         </div>
@@ -449,16 +488,22 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
     ? ''
     : verificationRequired
       ? ' · Paused for your verification'
-      : previewPollError
+      : previewStale
         ? ' · Preview stale — input paused until it reconnects'
-        : preview?.active
-          ? preview.lastSource === 'agent' ? ' · Agent is controlling this browser' : ' · You are controlling this browser'
-          : ' · Idle — no one is controlling it right now';
+        : !hasLiveFrame
+          ? ' · No preview frame yet — input paused'
+          : preview?.active
+            ? preview.lastSource === 'agent' ? ' · Agent is controlling this browser' : ' · You are controlling this browser'
+            : ' · Idle — no one is controlling it right now';
   const viewportLabel = !connected
     ? `${browserName} viewport. Browser is not running.`
-    : previewPollError
+    : previewStale
       ? `${browserName} viewport (preview stale, input paused).`
-      : `${browserName} viewport. Click, scroll or type to control the browser.`;
+      : !hasLiveFrame
+        ? `${browserName} viewport (no preview frame, input paused).`
+        : verificationRequired
+          ? `${browserName} viewport. Click, scroll or type to complete the verification yourself.`
+          : `${browserName} viewport. Click, scroll or type to control the browser.`;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="agent-browser-view">
@@ -570,6 +615,9 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
+              // No fresh frame (stale/broken/missing): don't navigate blind.
+              // Launch below still uses the typed URL while disconnected.
+              if (!controlEnabled) return;
               void queueAction(() => api.agentBrowserGoto(urlInput, 'user'), 'Navigation failed');
             }
           }}
@@ -597,14 +645,18 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
             ? `${browserName} preview unavailable — could not reach Mark.`
             : `${browserShortName} is not running yet.`}
       </div>
-      {(previewPollError || (connected && preview?.error)) && (
+      {(previewStale || (connected && preview?.error)) && (
         <div data-testid="agent-browser-connection-error" role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2">
           <span className="min-w-0 flex-1 text-[12px] text-[var(--text-primary)]">
             {previewPollError
               ? connected
                 ? 'Connection lost — showing the last preview. Input is paused until the preview reconnects.'
                 : 'Couldn’t reach the browser preview. The browser may be disconnected, or Mark may be unreachable.'
-              : `Preview degraded: ${preview?.error}`}
+              : frameBroken
+                ? 'Preview frame couldn’t be displayed. Input is paused — retry to recapture.'
+                : previewStale
+                  ? 'Preview stale — the last frame stopped updating (over 4s old). Input is paused until it reconnects.'
+                  : `Preview degraded: ${preview?.error}`}
           </span>
           <Button type="button" size="sm" material="clear" disabled={previewRetrying} onClick={() => void refresh({ force: true })} data-testid="agent-browser-retry-preview">
             {previewRetrying ? 'Retrying…' : 'Retry preview'}
@@ -724,22 +776,23 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
           if (pt) void sendInput({ kind: 'click', x: pt.x, y: pt.y, clickCount: e.detail === 2 ? 2 : 1 });
         }}
       >
-        {preview?.screenshotBase64 ? (
+        {screenshotSrc && !frameBroken ? (
           <div className="relative mx-auto top-1/2 -translate-y-1/2" style={vp?.width && vp?.height ? { aspectRatio: vp.width + ' / ' + vp.height, width: 'min(100%, calc(100cqh * (' + vp.width + ' / ' + vp.height + ')))', height: 'auto', maxHeight: '100%' } : { width: '100%' }}>
             <img
               ref={imgRef}
-              src={`data:image/jpeg;base64,${preview.screenshotBase64}`}
-              alt={previewPollError ? `Last captured ${browserShortName} viewport (stale)` : `Live ${browserShortName} viewport`}
+              src={screenshotSrc}
+              alt={previewStale ? `Last captured ${browserShortName} viewport (stale)` : `Live ${browserShortName} viewport`}
               className="absolute inset-0 h-full w-full object-contain"
               draggable={false}
+              onError={() => setBrokenScreenshotSrc(screenshotSrc)}
             />
-            {preview.cursor && preview.cursor.width > 0 ? (<AgentCursorArrow fx={preview.cursor.x / preview.cursor.width} fy={preview.cursor.y / preview.cursor.height} pressedAt={preview.cursorPressedAt} />) : null}
+            {preview?.cursor && preview.cursor.width > 0 ? (<AgentCursorArrow fx={preview.cursor.x / preview.cursor.width} fy={preview.cursor.y / preview.cursor.height} pressedAt={preview.cursorPressedAt} />) : null}
           </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
             <div className="text-[13px] text-[var(--text-secondary)]">
               {connected
-                ? preview?.error ? 'Preview couldn’t be captured — see the message above.' : previewPollError ? 'Preview unavailable — retry above.' : 'Capturing preview…'
+                ? frameBroken ? 'Preview frame couldn’t be displayed — retry above.' : preview?.error ? 'Preview couldn’t be captured — see the message above.' : previewPollError ? 'Preview unavailable — retry above.' : 'Capturing preview…'
                 : isMarkBrowser
                   ? 'Launch Mark Browser to see and control it here — the agent uses this same dedicated Gecko browser, separate from your personal browser.'
                   : 'Launch the agent Chromium to see and control it here — it runs in an isolated agent profile, separate from your personal Chrome.'}
@@ -759,7 +812,7 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
       </div>
       {connected && (
         <div className="hidden sm:block text-[11px] text-[var(--text-secondary)]">
-          {verificationRequired ? 'Only you can interact with this tab right now.' : previewPollError ? 'Input is paused until the preview reconnects.' : 'Click, scroll or type in the preview to control this tab.'}
+          {verificationRequired ? 'Only you can interact with this tab right now.' : previewStale ? 'Input is paused until the preview reconnects.' : !hasLiveFrame ? 'Input is paused until the first preview frame arrives.' : 'Click, scroll or type in the preview to control this tab.'}
         </div>
       )}
     </div>

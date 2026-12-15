@@ -91,6 +91,9 @@ function sanitizeItems(raw: unknown): BriefingItem[] {
     if (rec && Array.isArray(rec.items)) list = rec.items as unknown[];
   }
   const out: BriefingItem[] = [];
+  const seenIds = new Set<string>();
+  const seenPendingKeys = new Set<string>();
+  let pendingKept = 0;
   for (const entry of list) {
     const rec = asRecord(entry);
     if (!rec) continue;
@@ -113,6 +116,15 @@ function sanitizeItems(raw: unknown): BriefingItem[] {
     }
     if (typeof rec.deliveredAt === 'string' && rec.deliveredAt.trim()) {
       item.deliveredAt = rec.deliveredAt;
+    }
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    if (!item.deliveredAt) {
+      const key = briefingDedupeKey(item.title);
+      if (seenPendingKeys.has(key)) continue;
+      if (pendingKept >= MAX_PENDING_BRIEFING_ITEMS) continue;
+      seenPendingKeys.add(key);
+      pendingKept += 1;
     }
     out.push(item);
   }

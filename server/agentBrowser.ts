@@ -7,7 +7,7 @@ import type {
   BrowserTabInfo,
 } from '../shared/types.ts';
 import { getPreferences } from './db.ts';
-import { detectCaptchaText, getBrowserStatus, launchConnectedBrowser, useMarkBrowser } from './computerUse.ts';
+import { detectCaptchaText, getBrowserStatus, isComputerUseAborted, launchConnectedBrowser, useMarkBrowser } from './computerUse.ts';
 import {
   getLastZenSyncedCookieCount,
   getMarkContext,
@@ -431,6 +431,9 @@ export class CdpConnection {
         clearTimeout(timer);
         current.pending.delete(id);
         reject(error);
+        // A synchronous send failure means the socket is broken: tear the
+        // session down so the next send reconnects instead of reusing it.
+        current.stop(error instanceof Error ? error : new Error(String(error)));
       }
     });
   }
@@ -768,12 +771,32 @@ async function typeHuman(text: string): Promise<void> {
   }
 }
 
+/**
+ * Emergency Stop for agent-source browser input on BOTH engines. The legacy
+ * CDP path previously checked only the challenge gate, so an engaged stop
+ * did not halt agentCursorClick/Type, dispatchAgentBrowserInput, or
+ * agentBrowserGoto agent navigations here (runBrowserAction in
+ * computerUse.ts already checked at its entry). User-source input is never
+ * stop-blocked (the user may need to verify manually or reset the stop).
+ * An unreadable stop flag fails closed.
+ */
+function agentEmergencyStopError(source: 'agent' | 'user'): string | null {
+  if (source !== 'agent') return null;
+  try {
+    return isComputerUseAborted() ? 'Computer Use is paused by Emergency Stop' : null;
+  } catch {
+    return 'Computer Use is paused by Emergency Stop';
+  }
+}
+
 function clamp01(v: number): number {
   return Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0.5));
 }
 
 /** Agent cursor click at viewport fractions (0..1) — real mouse path + press. */
 export async function agentCursorClick(fx: number, fy: number, source: 'agent' | 'user' = 'agent', opts: AgentBrowserRouteOptions = {}): Promise<{ ok: boolean; url?: string; title?: string; summary?: string; error?: string }> {
+  const stopped = agentEmergencyStopError(source);
+  if (stopped) return { ok: false, error: stopped };
   if (shouldUseMarkBrowser(opts)) {
     try {
       const page = await getMarkPage(typeof opts.tabId === 'string' ? opts.tabId : undefined);
@@ -824,6 +847,8 @@ export async function agentCursorClick(fx: number, fy: number, source: 'agent' |
 
 /** Agent human typing (real key events) into the focused element. */
 export async function agentCursorType(text: string, source: 'agent' | 'user' = 'agent', opts: AgentBrowserRouteOptions = {}): Promise<{ ok: boolean; url?: string; title?: string; summary?: string; error?: string }> {
+  const stopped = agentEmergencyStopError(source);
+  if (stopped) return { ok: false, error: stopped };
   if (shouldUseMarkBrowser(opts)) {
     if (!text) return { ok: false, error: 'text is required' };
     try {
@@ -1004,6 +1029,8 @@ export async function agentBrowserGoto(
 ): Promise<{ ok: boolean; url?: string; error?: string }> {
   const url = normalizeBrowserUrl(rawUrl);
   if (!url) return { ok: false, error: 'url is required' };
+  const stopped = agentEmergencyStopError(source);
+  if (stopped) return { ok: false, error: stopped };
   if (shouldUseMarkBrowser(opts)) {
     try {
       const page = await getMarkPage(typeof opts.tabId === 'string' ? opts.tabId : undefined);
@@ -1265,6 +1292,8 @@ export async function dispatchAgentBrowserInput(
   source: 'agent' | 'user' = 'user',
   opts: AgentBrowserRouteOptions = {},
 ): Promise<{ ok: boolean; error?: string }> {
+  const stopped = agentEmergencyStopError(source);
+  if (stopped) return { ok: false, error: stopped };
   // Runtime tabId/engine on the input object (e.g. forwarded from a request
   // body) take precedence over the route options; no new required input.
   const routeOpts: AgentBrowserRouteOptions = {

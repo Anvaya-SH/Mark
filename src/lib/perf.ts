@@ -88,11 +88,12 @@ export const LOW_BATTERY_LEVEL = 0.2;
 /**
  * Pure tier decision — conservative, biased toward a smooth app, not max
  * fidelity. Missing/non-finite probe values fall back to the historical
- * defaults (4 cores → low, 8GB → balanced ceiling).
+ * defaults (4 cores → low, 8GB → balanced ceiling); a known 0/negative
+ * probe value is a real (bad) reading, not missing data, and probes low.
  */
 export function decideTier(input: PerfProbeInput = {}): PerfTier {
-  const cores = Number.isFinite(input.cores) && (input.cores as number) > 0 ? (input.cores as number) : 4;
-  const mem = Number.isFinite(input.memoryGB) && (input.memoryGB as number) > 0 ? (input.memoryGB as number) : 8;
+  const cores = Number.isFinite(input.cores) ? (input.cores as number) : 4;
+  const mem = Number.isFinite(input.memoryGB) ? (input.memoryGB as number) : 8;
   const lowBattery =
     input.batteryLevel != null &&
     Number.isFinite(input.batteryLevel) &&
@@ -147,7 +148,42 @@ export function applyPerf(profile: PerfProfile = getPerf()): void {
   root.classList.toggle('perf-reduce-motion', profile.reduceMotion);
 }
 
+let systemMotionWatchInstalled = false;
+
+/**
+ * Live OS reduced-motion for the 'auto' preference: detectTier reads the
+ * media query at probe time only, so mid-session flips must re-probe here
+ * or the tier (sky fps/DPR, glass, grain) stays stale. Explicit tiers are
+ * deliberately untouched — useReducedMotionPreference() ORs the live OS
+ * state on top of them. Registration is idempotent and legacy
+ * addListener-based MediaQueryLists are supported.
+ */
+function ensureSystemMotionWatch(): void {
+  if (systemMotionWatchInstalled || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  try {
+    const query = window.matchMedia(REDUCED_MOTION_QUERY);
+    const onChange = () => {
+      if (getPreference() !== 'auto') return;
+      const next = computePerfProfile();
+      if (current && current.tier === next.tier) return;
+      current = next;
+      applyPerf(current);
+      for (const cb of listeners) cb(current);
+    };
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', onChange);
+      systemMotionWatchInstalled = true;
+    } else if (typeof query.addListener === 'function') {
+      query.addListener(onChange);
+      systemMotionWatchInstalled = true;
+    }
+  } catch {
+    // no usable matchMedia (tests/SSR): live re-probe unavailable
+  }
+}
+
 export function setPerfTier(preference: PerfTierPreference): PerfProfile {
+  ensureSystemMotionWatch();
   activePreference = preference;
   try {
     // Store 'auto' explicitly: removing the key would fall back to the
@@ -164,6 +200,7 @@ export function setPerfTier(preference: PerfTierPreference): PerfProfile {
 
 /** Call once, before first paint, to avoid a flash of high-fidelity chrome. */
 export function initPerf(): PerfProfile {
+  ensureSystemMotionWatch();
   const profile = computePerfProfile();
   current = profile;
   applyPerf(profile);
@@ -181,8 +218,12 @@ export function usePerf(): PerfProfile {
 
 function subscribeSystemMotion(listener: () => void): () => void {
   const query = window.matchMedia(REDUCED_MOTION_QUERY);
-  query.addEventListener('change', listener);
-  return () => query.removeEventListener('change', listener);
+  if (typeof query.addEventListener === 'function') {
+    query.addEventListener('change', listener);
+    return () => query.removeEventListener('change', listener);
+  }
+  query.addListener(listener);
+  return () => query.removeListener(listener);
 }
 
 /** Includes OS changes while a view is already open. */

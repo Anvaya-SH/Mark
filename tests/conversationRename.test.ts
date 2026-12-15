@@ -52,6 +52,13 @@ describe('conversation rename', () => {
   });
 
   it.skipIf(!existsSync(python))('exposes the registered tool and routes its result to the targeted chat', async () => {
+    // Self-sufficient under -t filtering: the creating test may be skipped.
+    if (!listConversations(true).find((c) => c.id === 'conv-rename-target')) {
+      createConversation({ id: 'conv-rename-target', title: 'Before' });
+    }
+    if (!listConversations(true).find((c) => c.id === 'conv-rename-other')) {
+      createConversation({ id: 'conv-rename-other', title: 'Keep' });
+    }
     expect(MARK_TOOL_NAMES).toContain('mark_rename_conversation');
     const code = [
       "import sys, json",
@@ -65,7 +72,8 @@ describe('conversation rename', () => {
     });
     expect(JSON.parse(stdout).conversation.title).toBe('From agent');
     expect(listConversations(true).find((c) => c.id === 'conv-rename-other')?.title).toBe('Keep');
-  });
+    // Python registry import + HTTP dispatch measured >5s cold; siblings use 45-60s.
+  }, 60000);
 });
 
 describe('first-message titles', () => {

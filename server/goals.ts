@@ -97,11 +97,13 @@ function resolveNowIso(nowIso?: string): string {
   return typeof nowIso === 'string' && nowIso.trim() ? nowIso.trim() : new Date().toISOString();
 }
 
-/** Lowercase, collapse whitespace, trim, strip trailing punctuation. */
+/** NFKC, lowercase, hyphen/underscore runs to spaces, collapse whitespace, trim, strip trailing punctuation. */
 export function normalizeGoalTitle(title: string): string {
   if (typeof title !== 'string') return '';
   return title
+    .normalize('NFKC')
     .toLowerCase()
+    .replace(/[-_]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[.!?,;:]+$/u, '')

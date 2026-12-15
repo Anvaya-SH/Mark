@@ -273,7 +273,7 @@ def _research_one_topic(topic: str) -> Dict[str, Any]:
     return {
         "topic": clean,
         "title": clean,
-        "summary": f"Parallel research synthesis prepared for '{clean}'.",
+        "summary": f"Research for '{clean}' could not be completed (no sources returned); no synthesis available.",
         "status": "fallback",
     }
 
@@ -298,8 +298,10 @@ def run_wide_research(
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(6, len(clean_topics)))) as pool:
         results = list(pool.map(_research_one_topic, clean_topics))
 
+    any_ok = any(isinstance(r, dict) and r.get("status") == "ok" for r in results)
     return {
-        "ok": True,
+        "ok": any_ok,
+        "reason": None if any_ok else "all_topics_fallback",
         "query": query,
         "topics": clean_topics,
         "durationMs": int((time.time() - t0) * 1000),

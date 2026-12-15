@@ -83,8 +83,8 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
   onConnectConnector,
   onOpenScheduledTask,
 }) => {
-  const p = message.presentation;
-  if (!p) return null;
+  const p = message?.presentation;
+  if (!p || typeof p !== 'object') return null;
 
   const scheduledOrnament = p.ornament?.scheduledTaskName && (
     <div className="mb-2 min-w-0 max-w-full">
@@ -228,6 +228,7 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
       if (p.choices) {
         cardNode = (
           <ChoicesCard
+            key={message.id}
             data={p.choices}
             onSubmit={(answers, summaryText) => onSubmitChoices(message.id, answers, summaryText)}
           />
@@ -235,7 +236,7 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
       }
       break;
     case 'quiz':
-      if (p.quiz) cardNode = <QuizCard title={p.title} questions={p.quiz.questions} />;
+      if (p.quiz) cardNode = <QuizCard key={message.id} title={p.title || p.quiz.title} questions={p.quiz.questions} />;
       break;
     case 'itinerary':
       if (p.itinerary) cardNode = <ItineraryCard title={p.title} destination={p.itinerary.destination} days={p.itinerary.days} />;
@@ -244,25 +245,25 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
       if (p.prosCons) cardNode = <ProsConsCard title={p.title} pros={p.prosCons.pros} cons={p.prosCons.cons} verdict={p.prosCons.verdict} />;
       break;
     case 'faq':
-      if (p.faq) cardNode = <FaqCard title={p.title} items={p.faq.items} />;
+      if (p.faq) cardNode = <FaqCard key={message.id} title={p.title} items={p.faq.items} />;
       break;
     case 'kanban':
       if (p.kanban) cardNode = <KanbanCard title={p.title} columns={p.kanban.columns} />;
       break;
     case 'steps':
-      if (p.steps) cardNode = <StepsCard title={p.title} steps={p.steps.steps} />;
+      if (p.steps) cardNode = <StepsCard key={message.id} title={p.title} steps={p.steps.steps} />;
       break;
     case 'countdown':
       if (p.countdown) cardNode = <CountdownCard title={p.title} targetAt={p.countdown.targetAt} note={p.countdown.note} />;
       break;
     case 'poll':
-      if (p.poll) cardNode = <PollCard question={p.poll.question} options={p.poll.options} />;
+      if (p.poll) cardNode = <PollCard key={message.id} title={p.title} question={p.poll.question} options={p.poll.options} />;
       break;
     case 'rating':
-      if (p.rating) cardNode = <RatingCard question={p.rating.question} max={p.rating.max} />;
+      if (p.rating) cardNode = <RatingCard key={message.id} title={p.title} question={p.rating.question} max={p.rating.max} />;
       break;
     case 'form':
-      if (p.form) cardNode = <FormCard title={p.title} fields={p.form.fields} submitLabel={p.form.submitLabel} onSend={onSendMessage} />;
+      if (p.form) cardNode = <FormCard key={message.id} title={p.title || p.form.title} fields={p.form.fields} submitLabel={p.form.submitLabel} onSend={onSendMessage} />;
       break;
     case 'places':
       if (p.places) cardNode = <PlacesCard title={p.title} places={p.places.places} />;
@@ -277,7 +278,7 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
       if (p.diff) cardNode = <DiffCard title={p.title} lines={p.diff.lines} />;
       break;
     case 'quote':
-      if (p.quote) cardNode = <QuoteCard text={p.quote.text} author={p.quote.author} source={p.quote.source} />;
+      if (p.quote) cardNode = <QuoteCard title={p.title} text={p.quote.text} author={p.quote.author} source={p.quote.source} />;
       break;
     case 'outline':
       if (p.outline) cardNode = <OutlineCard title={p.title} nodes={p.outline.nodes} />;
@@ -295,6 +296,12 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
   }
 
   if (!cardNode && !scheduledOrnament) return null;
+
+  // No ornament: render the card bare so a card that resolves to null
+  // (malformed payload) leaves no empty wrapper behind.
+  if (!scheduledOrnament) {
+    return <CardErrorBoundary key={message.id}>{cardNode}</CardErrorBoundary>;
+  }
 
   return (
     <div className="flex flex-col items-start">

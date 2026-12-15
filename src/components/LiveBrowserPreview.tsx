@@ -134,6 +134,11 @@ export const LiveBrowserPreview: React.FC<{ className?: string }> = ({ className
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const [hasShownFrame, setHasShownFrame] = useState(false);
   const [lastFrame, setLastFrame] = useState<AgentBrowserPreview | null>(null);
+  // Wall-clock tick: stale derivation must flip even when polls stop
+  // producing new state (a hung fetch keeps pending true forever and
+  // repeated failures bail out of setState) — otherwise the last frame
+  // sits claiming to be live indefinitely.
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     let alive = true;
@@ -144,6 +149,7 @@ export const LiveBrowserPreview: React.FC<{ className?: string }> = ({ className
       try {
         const p = await api.getAgentBrowserPreview();
         if (!alive) return;
+        setNowMs(Date.now());
         setFetchFailed(false);
         setPreview(p);
         if (p.connected && p.screenshotBase64) {
@@ -154,13 +160,19 @@ export const LiveBrowserPreview: React.FC<{ className?: string }> = ({ className
         // Keep the last poll: deriveLivePreviewState turns a failed fetch
         // after a shown frame into an interrupted placeholder (below),
         // instead of leaving a stale frame claiming to be live forever.
-        if (alive) setFetchFailed(true);
+        if (alive) {
+          setNowMs(Date.now());
+          setFetchFailed(true);
+        }
       } finally {
         pending = false;
       }
     };
     void load();
-    const id = setInterval(() => void load(), 700);
+    const id = setInterval(() => {
+      setNowMs(Date.now());
+      void load();
+    }, 700);
     document.addEventListener('visibilitychange', load);
     return () => {
       alive = false;
@@ -175,7 +187,7 @@ export const LiveBrowserPreview: React.FC<{ className?: string }> = ({ className
     fetchFailed,
     frameBroken: Boolean(src && brokenSrc === src),
     hasShownFrame,
-    nowMs: Date.now(),
+    nowMs,
   });
 
   if (state.kind === 'hidden') return null;

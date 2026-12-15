@@ -838,7 +838,15 @@ def _keyless_entry(url: str, origin_status: Optional[int] = None, reason: str = 
         if not keyless_enabled():
             return None
         from plugins.web._common import keyless_extract
-        results = keyless_extract("Mark Web Search", "mark", [url], logger)
+        # The vendor fetch takes no timeout: bound it by the remaining extract
+        # deadline in a worker thread so a hung vendor cannot hold the caller
+        # (or search enrichment) past the budget.
+        try:
+            results = _run_blocking_with_deadline(
+                lambda: keyless_extract("Mark Web Search", "mark", [url], logger), deadline)
+        except _DeadlineExceeded:
+            logger.debug("mark_search keyless extract deadline exceeded for %s", _redact_url(url))
+            return None
         if not results:
             return None
         entry = dict(results[0])
@@ -853,19 +861,28 @@ def _keyless_entry(url: str, origin_status: Optional[int] = None, reason: str = 
 # --------------------------------------------------------------------------
 # PDF via firecrawl-anydoc (import name: anydoc)
 # --------------------------------------------------------------------------
-def _pdf_bytes_to_markdown(data: bytes) -> str:
+def _pdf_bytes_to_markdown(data: bytes, deadline=None) -> str:
     try:
         import anydoc
     except Exception as exc:
         raise RuntimeError(f"firecrawl-anydoc unavailable: {exc}") from exc
-    text = anydoc.to_markdown_bytes(data)
+    text = _run_blocking_with_deadline(lambda: anydoc.to_markdown_bytes(data), deadline)
     if not isinstance(text, str) or not text.strip():
         raise RuntimeError("firecrawl-anydoc returned no text for PDF")
     return text
 
 
-def _extract_pdf_bytes(data: bytes, url: str):
-    markdown = _pdf_bytes_to_markdown(data)
+def _extract_pdf_bytes(data: bytes, url: str, deadline=None):
+    import inspect as _inspect
+    _fn = _pdf_bytes_to_markdown
+    try:
+        _params = _inspect.signature(_fn).parameters
+        _accepts_deadline = "deadline" in _params or any(
+            pp.kind == _inspect.Parameter.VAR_KEYWORD for pp in _params.values()
+        )
+    except (TypeError, ValueError):
+        _accepts_deadline = True
+    markdown = _fn(data, deadline=deadline) if _accepts_deadline else _fn(data)
     stem = urlparse(url).path.rsplit("/", 1)[-1]
     stem = re.sub(r"\.pdf$", "", stem, flags=re.IGNORECASE) or "document"
     heading = re.search(r"^#\s+(.+)$", markdown, re.MULTILINE)
@@ -1093,7 +1110,7 @@ def _extract_arxiv(url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS, deadline=
     if kind == "pdf" and arxiv_id:
         try:
             data, _final, _hdrs = _fetch_bytes(url, timeout=timeout, deadline=deadline, max_bytes=MAX_PDF_BYTES)
-            title, markdown = _extract_pdf_bytes(data, url)
+            title, markdown = _extract_pdf_bytes(data, url, deadline=deadline)
             if markdown.strip():
                 return title, markdown
         except Exception as exc:
@@ -1416,8 +1433,10 @@ def extract_url(url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS,
 
     if "application/pdf" in content_type or final_url.lower().split("?")[0].endswith(".pdf"):
         try:
-            title, markdown = _extract_pdf_bytes(data, final_url or url)
+            title, markdown = _extract_pdf_bytes(data, final_url or url, deadline=deadline)
             return document(final_url or url, title, markdown, source_url=url)
+        except _DeadlineExceeded:
+            return _error_entry(url, "Timed out extracting this URL (overall deadline exceeded)")
         except Exception as exc:
             logger.debug("mark_search PDF extraction failed for %s: %s",
                          _redact_url(url), _redact_text(str(exc), 200))

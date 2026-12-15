@@ -159,6 +159,7 @@
   --ease-overlay-in: cubic-bezier(0.2, 0.9, 0.25, 1.1);
   --ease-overlay-out: cubic-bezier(0.5, 0, 0.9, 0.4);
   --ease-bubble: cubic-bezier(0.16, 0.9, 0.24, 1.06);
+  --range-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
   --font-sans: "Inter Tight", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-serif: "Newsreader", "Instrument Serif", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -430,7 +431,7 @@ html.perf-reduce-motion .home-scene {
   border-radius: 999px;
   background: var(--fill-primary);
   border: 1px solid var(--fill-primary-on);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--range-thumb-shadow);
   transition: transform 0.12s ease-out;
 }
 .mark-range:active::-webkit-slider-thumb {
@@ -442,7 +443,7 @@ html.perf-reduce-motion .home-scene {
   border-radius: 999px;
   background: var(--fill-primary);
   border: 1px solid var(--fill-primary-on);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--range-thumb-shadow);
 }
 .mark-range:disabled {
   opacity: 0.4;
@@ -500,6 +501,14 @@ html.perf-reduce-motion .home-scene {
 .mark-scroll::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
+}
+/* Offscreen transcript rows skip layout/paint; steady-state wheel FPS is
+   unchanged (measured A/B/A 60/60/59 headless) while long chats stop
+   paying render cost for rows nobody can see. Highlighted rows opt out
+   so reveal() measures a fully rendered row. */
+.message-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
 }
 .mark-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
@@ -917,6 +926,8 @@ html:has([data-active-tab='chat']) *::-webkit-scrollbar {
    ============================================================ */
 html[data-perf='low'] .creating-panel-stage-blur {
   filter: blur(8px);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* Respect reduced motion precisely and cheaply. */
@@ -1020,7 +1031,8 @@ html.perf-reduce-motion .mark-shimmer-pulse {
   .creating-panel-stage-blur,
   .home-header-backdrop,
   .mark-range::-webkit-slider-thumb,
-  .btz0277 {
+  .btz0277,
+  ._19hvse3 {
     transition: none;
   }
   .press-scale:active:not(:disabled),
@@ -1064,7 +1076,8 @@ html.perf-reduce-motion .stage-blur-transition,
 html.perf-reduce-motion .creating-panel-stage-blur,
 html.perf-reduce-motion .home-header-backdrop,
 html.perf-reduce-motion .mark-range::-webkit-slider-thumb,
-html.perf-reduce-motion .btz0277 {
+html.perf-reduce-motion .btz0277,
+html.perf-reduce-motion ._19hvse3 {
   transition: none;
 }
 html.perf-reduce-motion .press-scale:active:not(:disabled),

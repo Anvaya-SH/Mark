@@ -87,6 +87,19 @@ export function isWorkspaceEscapeKey(key: string): boolean {
   return key === 'Escape' || key === 'Esc';
 }
 
+/**
+ * True when `active` should be remembered as the opener to restore focus to:
+ * a real element outside the panel — not body (nothing to return to) and not
+ * already inside the panel. Covers openers that never took focus (mouse
+ * clicks on non-focusable triggers, programmatic opens), which the focusin
+ * recorder alone would miss.
+ */
+export function isRestorableOutsideFocus(active: HTMLElement | null, panel: ParentNode | null): boolean {
+  if (!active) return false;
+  if (active === active.ownerDocument?.body) return false;
+  return !panel?.contains(active);
+}
+
 interface SovereignWorkspaceModalProps {
   open: boolean;
   onClose: () => void;
@@ -185,6 +198,9 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
       closingRef.current = false;
       // Land on the selected workspace tab; fall back to the first focusable.
       const panel = panelRef.current;
+      // Capture the opener even if it never took focus (mouse/programmatic open).
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (isRestorableOutsideFocus(activeEl, panel)) outsideFocusRef.current = activeEl;
       if (panel && (!document.activeElement || !panel.contains(document.activeElement))) {
         const selectedTab = panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
         (selectedTab ?? getWorkspaceFocusableElements(panel)[0])?.focus({ preventScroll: true });
@@ -295,7 +311,13 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
     if (!wrap) return;
     wrap.querySelectorAll<HTMLElement>('[role="tab"]').forEach((el, i) => {
       const value = SANDBOX_TAB_VALUES[i];
-      if (value) el.tabIndex = value === sandboxMode ? 0 : -1;
+      if (!value) return;
+      el.tabIndex = value === sandboxMode ? 0 : -1;
+      // Single-option mode toggle, not a tablist: no tabpanel exists for it, so
+      // drop the primitive's dangling tab semantics and expose a pressed toggle.
+      el.removeAttribute('role');
+      el.removeAttribute('aria-selected');
+      el.setAttribute('aria-pressed', String(value === sandboxMode));
     });
   }, [open, tab, hostOnly, sandboxMode]);
 
@@ -439,7 +461,9 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
   const isMarkBrowser = browserEngine === 'mark';
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => {
+      if (!next) handleClose();
+    }}>
       <DialogContent
         style={{ maxWidth: 980 }}
         aria-labelledby={titleId}
@@ -472,7 +496,7 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
           <div
             ref={workspaceTabsRef}
             data-testid="workspace-tabs"
-            className="order-3 flex w-full min-w-0 max-w-full justify-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:order-2 sm:w-auto sm:flex-none"
+            className="order-3 flex w-full min-w-0 max-w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:order-2 sm:w-auto sm:flex-none sm:justify-center"
           >
           <Tabs<WorkspacePaneTab>
             aria-label="Workspace panes"
@@ -577,10 +601,24 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
             </div>
 
             {modeSessions.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="flex flex-wrap items-center gap-2"
+                role="group"
+                aria-label="Terminal sessions"
+                onKeyDown={(e) => {
+                  const selected = (e.target as HTMLElement).closest?.('[data-session-select]');
+                  if (!selected) return;
+                  const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[data-session-select]'));
+                  const next = nextTabListIndex(items.length, items.indexOf(selected as HTMLElement), e.key);
+                  if (next >= 0) {
+                    e.preventDefault();
+                    items[next]?.focus({ preventScroll: true });
+                  }
+                }}
+              >
                 {modeSessions.map((s) => (
                   <ButtonGroup key={s.id} size="sm" className="max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11" material={s.id === activeSession?.id ? 'tinted' : 'clear'} aria-label={`Terminal ${s.title}`}>
-                    <ButtonGroupItem onClick={() => setActiveSessionId(s.id)}>
+                    <ButtonGroupItem data-session-select={s.id} aria-pressed={s.id === activeSession?.id} onClick={() => setActiveSessionId(s.id)}>
                       <span className="font-mono">
                         {s.title} · {s.sandbox} {s.running ? '●' : '○'}
                       </span>
@@ -697,7 +735,7 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                 />
               </div>
 
-              <ButtonGroup size="sm" material="clear" className="max-sm:[&_button]:min-h-11" aria-label="Host computer diagnostics">
+              <ButtonGroup size="sm" material="clear" className="max-w-full flex-wrap justify-start max-sm:[&_button]:min-h-11" aria-label="Host computer diagnostics">
                 <ButtonGroupItem
                   disabled={hostBusy}
                   onClick={async () => {
@@ -769,12 +807,12 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                   Pending Vault / Action Approvals ({approvals.length})
                 </div>
                 {approvals.map((apr) => (
-                  <div key={apr.id} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--cell-bg)] px-3 py-2">
+                  <div key={apr.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--cell-bg)] px-3 py-2">
                     <div className="min-w-0">
                       <div className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">{apr.title}</div>
                       <div className="truncate text-[11.5px] text-[var(--text-secondary)]">{apr.description}</div>
                     </div>
-                    <ButtonGroup size="sm" material="clear" className="max-sm:[&_button]:min-h-11" aria-label={`Approval for ${apr.title}`}>
+                    <ButtonGroup size="sm" material="clear" className="max-w-full flex-wrap justify-start max-sm:[&_button]:min-h-11" aria-label={`Approval for ${apr.title}`}>
                       <ButtonGroupItem
                         onClick={async () => {
                           await api.resolveApproval(apr.id, true);
@@ -838,21 +876,22 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                   vaultSecrets.map((sec) => (
                     <div key={sec.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-0 truncate font-mono text-[12px] font-semibold text-[var(--text-primary)]">
                             {sec.handle || sec.label}
                           </span>
                           {sec.hasTotp && <Badge dotColor="#10b981">TOTP</Badge>}
                         </div>
-                        <div className="text-[11px] font-mono text-[var(--text-secondary)]">
+                        <div className="truncate text-[11px] font-mono text-[var(--text-secondary)]">
                           {sec.domain || 'unbound'} · {sec.maskedLoginId ? `${sec.maskedLoginId} · ` : ''}{sec.maskedValue}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <ButtonGroup size="sm" material="clear" className="max-sm:[&_button]:min-h-11" aria-label={`Blind-fill ${sec.label}`}>
+                      <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
+                        <ButtonGroup size="sm" material="clear" className="max-w-full flex-wrap justify-start max-sm:[&_button]:min-h-11" aria-label={`Blind-fill ${sec.label}`}>
                           {(['browser', 'zen', 'desktop'] as const).map((tgt) => (
                             <ButtonGroupItem
                               key={tgt}
+                              aria-label={`Blind-fill into ${tgt}`}
                               onClick={async () => {
                                 try {
                                   const r = await api.blindFillVault({ secretId: sec.id, target: tgt });
@@ -863,7 +902,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                                 }
                               }}
                             >
-                              Fill {tgt}
+                              <span className="sm:hidden">{tgt}</span>
+                              <span className="hidden sm:inline">Fill {tgt}</span>
                             </ButtonGroupItem>
                           ))}
                         </ButtonGroup>

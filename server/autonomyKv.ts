@@ -6,6 +6,7 @@
  */
 import { db } from './db.ts';
 import { createKvNotificationStore, type NotificationStore } from './notifications.ts';
+import { loadSystemNotifyPrefs, notifyInputFromRecord, sendSystemNotification } from './systemNotify.ts';
 
 export const kvPort = {
   get(key: string): unknown {
@@ -25,7 +26,15 @@ export const kvPort = {
   },
 };
 
-export const notificationStore: NotificationStore = createKvNotificationStore(kvPort);
+export const notificationStore: NotificationStore = createKvNotificationStore(kvPort, undefined, {
+  // Rune-style system path: every newly created notification plays its
+  // bundled sound on this machine and posts a desktop notification,
+  // honouring the shared sound/system prefs. Fire-and-forget: a slow or
+  // missing player/daemon must never delay or break the producer.
+  onNewRecord: (record) => {
+    void sendSystemNotification(notifyInputFromRecord(record), loadSystemNotifyPrefs(kvPort)).catch(() => {});
+  },
+});
 
 export const LAST_FOREGROUND_KEY = 'autonomy.lastForegroundAt';
 
@@ -40,7 +49,7 @@ export function touchForegroundActivity(): void {
 export function readLastForegroundAt(): string | null {
   try {
     const v = kvPort.get(LAST_FOREGROUND_KEY);
-    return typeof v === 'string' && v ? v : null;
+    return typeof v === 'string' && v && Number.isFinite(Date.parse(v)) ? v : null;
   } catch {
     return null;
   }

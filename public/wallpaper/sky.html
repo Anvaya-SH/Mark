@@ -43,9 +43,11 @@ const hexToRgb = s => { s = s.replace('#', ''); return [0, 2, 4].map(i => parseI
 const rgbCss = c => 'rgb(' + Math.round(c[0] * 255) + ',' + Math.round(c[1] * 255) + ',' + Math.round(c[2] * 255) + ')';
 /* ---------- native bridge ---------- */
 const nativeBridge = (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mark) || null;
-/* same-origin parent gets a targeted origin; only a null (file://) origin falls back to "*" */
-const parentOrigin = (location.origin && location.origin !== "null") ? location.origin : "*";
-const post = m => { if (nativeBridge) nativeBridge.postMessage(m); if (window.parent && window.parent !== window) { try { window.parent.postMessage({ source: "mark-sky", ...m }, parentOrigin); } catch {} } };
+/* same-origin parent gets a targeted origin — never "*": an opaque
+   (file://) origin gets no parent postMessage at all (the nativeBridge
+   still receives), rather than broadcasting telemetry to any embedder */
+const parentOrigin = (location.origin && location.origin !== "null") ? location.origin : null;
+const post = m => { if (nativeBridge) nativeBridge.postMessage(m); if (parentOrigin && window.parent && window.parent !== window) { try { window.parent.postMessage({ source: "mark-sky", ...m }, parentOrigin); } catch {} } };
 window.onerror = (msg, src, line) => { post({ type: 'jserror', msg: String(msg) + ' @ ' + line }); };
 
 /* ---------- state ---------- */
@@ -2859,7 +2861,7 @@ window.mark = window.mark = {
   },
   /* host-driven cost controls (see src/lib/perf.ts) */
   setPaused(v){ setSkyPaused(v); },
-  setFps(f){ const v = Number(f); if (Number.isFinite(v) && v > 0) FRAME_MIN_MS = Math.max(8, Math.round(1000 / Math.min(v, 60))); },
+  setFps(f){ const v = Number(f); if (Number.isFinite(v) && v > 0) FRAME_MIN_MS = Math.max(8, Math.min(1000, Math.round(1000 / Math.min(v, 60)))); },
   setScale(s){
     const v = Number(s);
     if (v > 0){
@@ -2986,7 +2988,8 @@ function tick(){
   const c3 = col(3);
   /* bottom-weighted sky luminance: native flips the glass UI light/dark on it */
   const L = c => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-  const lum = nightBackdrop ? 0.13 : 0.1 * L(col(0)) + 0.2 * L(col(1)) + 0.3 * L(col(2)) + 0.4 * L(c3);
+  const lumRaw = nightBackdrop ? 0.13 : 0.1 * L(col(0)) + 0.2 * L(col(1)) + 0.3 * L(col(2)) + 0.4 * L(c3);
+  const lum = Number.isFinite(lumRaw) ? clamp(lumRaw, 0, 1) : 0.25;   // telemetry must stay finite/in-range
   /* true day/night at the displayed hour, from real solar geometry */
   const geo = solarGeom(h);
   const sunR = ((geo.rise % 24) + 24) % 24;
@@ -3059,6 +3062,8 @@ try {
   const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
   if (motionQuery.matches) state.speed = 0.08;
   if (motionQuery.addEventListener) motionQuery.addEventListener('change', e => { state.speed = e.matches ? 0.08 : 2.5; });
+  else if (motionQuery.addListener) motionQuery.addListener(e => { state.speed = e.matches ? 0.08 : 2.5; });
+  setDocumentHiddenPause(document.hidden);   // seed the hidden reason before the loop starts
   drawScene(0);
   post({
     type: 'config',
@@ -3087,7 +3092,8 @@ window.addEventListener("message", (ev) => {
   /* only the direct parent may drive the sky, and only from this origin
      (file:// embeds report origin "null" on both sides) */
   if (ev.source !== window.parent) return;
-  if (ev.origin && location.origin !== "null" && ev.origin !== location.origin) return;
+  if (location.origin !== "null" && ev.origin !== location.origin) return;   // strict: empty origin never passes
+  if (location.origin === "null" && ev.origin !== "null" && ev.origin !== "") return;   // file:// embeds: opaque origin only
   try {
     if (d.appearanceChange) window.mark.markAppearanceChange();
     if (d.cmd === "setPaused") window.mark.setPaused(d.value);

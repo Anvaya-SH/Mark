@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import selectors
@@ -19,8 +20,27 @@ MAX_RPC_BYTES = 262_144
 TURN_TIMEOUT_SECONDS = 70
 
 
+def _bounded_timeout(timeout: float) -> float:
+    """Finite, non-negative, capped deadline (seconds).
+
+    Non-finite/unparseable values fall back to the turn default instead
+    of handing an infinite/NaN timeout to the selector, which would
+    hang forever; oversized values are capped at the turn limit.
+    """
+    try:
+        value = float(timeout)
+    except (TypeError, ValueError):
+        return float(TURN_TIMEOUT_SECONDS)
+    if math.isnan(value) or math.isinf(value):
+        return float(TURN_TIMEOUT_SECONDS)
+    if value <= 0:
+        return 0.0
+    return min(value, float(TURN_TIMEOUT_SECONDS))
+
+
 def run_prime_agent(prompt: str, *, workspace: str = "", binary: Path = PRIME_AGENT_BIN, timeout: float = TURN_TIMEOUT_SECONDS) -> dict[str, Any]:
     """Run an isolated *conversation*, not a security sandbox or persistent session."""
+    timeout = _bounded_timeout(timeout)
     if not prompt.strip():
         return {"ok": False, "error": "A task is required."}
     if len(prompt) > MAX_PROMPT_CHARS:
@@ -50,6 +70,36 @@ def run_prime_agent(prompt: str, *, workspace: str = "", binary: Path = PRIME_AG
             received = 0
             pending = b""
             requested_text = False
+            stdin_registered = True
+
+            def handle_line(line: bytes) -> dict[str, Any] | None:
+                nonlocal outgoing, requested_text, stdin_registered
+                try:
+                    event = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    return {"ok": False, "error": "Prime Agent returned invalid RPC output."}
+                if not isinstance(event, dict):
+                    return {"ok": False, "error": "Prime Agent returned invalid RPC output."}
+                if event.get("type") == "response" and event.get("id") in ("task", "result"):
+                    if event.get("success") is not True:
+                        # RPC errors can include sensitive provider details; do not return them to the model.
+                        return {"ok": False, "error": "Prime Agent rejected the RPC request."}
+                    if event.get("id") == "result":
+                        data = event.get("data")
+                        text = data.get("text") if isinstance(data, dict) else None
+                        if not isinstance(text, str) or not text.strip():
+                            return {"ok": False, "error": "Prime Agent completed without a final answer."}
+                        return {"ok": True, "text": text[:MAX_RESULT_CHARS], "truncated": len(text) > MAX_RESULT_CHARS}
+                if event.get("type") == "agent_end" and not requested_text:
+                    requested_text = True
+                    # Append, never overwrite: an unsent prompt tail must
+                    # not be discarded, and stdin may still be registered.
+                    outgoing += b'{"id":"result","type":"get_last_assistant_text"}\n'
+                    if not stdin_registered:
+                        selector.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+                        stdin_registered = True
+                return None
+
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
                 selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
@@ -66,41 +116,34 @@ def run_prime_agent(prompt: str, *, workspace: str = "", binary: Path = PRIME_AG
                             outgoing = outgoing[os.write(key.fileobj.fileno(), outgoing):]
                             if not outgoing:
                                 selector.unregister(key.fileobj)
+                                stdin_registered = False
                             continue
                         chunk = os.read(key.fileobj.fileno(), 65536)
                         if not chunk:
                             selector.unregister(key.fileobj)
                             if key.data == "stdout":
+                                # EOF terminates the final record too: a
+                                # complete line flushed without a trailing
+                                # newline must not be discarded with the
+                                # carry buffer.
+                                if pending.strip():
+                                    result = handle_line(pending)
+                                    pending = b""
+                                    if result is not None:
+                                        return result
                                 return {"ok": False, "error": "Prime Agent exited before completing the task."}
+                            continue
+                        if key.data == "stderr":
                             continue
                         received += len(chunk)
                         if received > MAX_RPC_BYTES:
                             return {"ok": False, "error": "Prime Agent output exceeded the RPC limit."}
-                        if key.data == "stderr":
-                            continue
                         pending += chunk
                         while b"\n" in pending:
                             line, pending = pending.split(b"\n", 1)
-                            try:
-                                event = json.loads(line)
-                            except (ValueError, UnicodeDecodeError):
-                                return {"ok": False, "error": "Prime Agent returned invalid RPC output."}
-                            if not isinstance(event, dict):
-                                return {"ok": False, "error": "Prime Agent returned invalid RPC output."}
-                            if event.get("type") == "response" and event.get("id") in ("task", "result"):
-                                if event.get("success") is not True:
-                                    # RPC errors can include sensitive provider details; do not return them to the model.
-                                    return {"ok": False, "error": "Prime Agent rejected the RPC request."}
-                                if event.get("id") == "result":
-                                    data = event.get("data")
-                                    text = data.get("text") if isinstance(data, dict) else None
-                                    if not isinstance(text, str) or not text.strip():
-                                        return {"ok": False, "error": "Prime Agent completed without a final answer."}
-                                    return {"ok": True, "text": text[:MAX_RESULT_CHARS], "truncated": len(text) > MAX_RESULT_CHARS}
-                            if event.get("type") == "agent_end" and not requested_text:
-                                requested_text = True
-                                outgoing = b'{"id":"result","type":"get_last_assistant_text"}\n'
-                                selector.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+                            result = handle_line(line)
+                            if result is not None:
+                                return result
         except (BrokenPipeError, OSError):
             return {"ok": False, "error": "Prime Agent connection closed unexpectedly."}
         finally:
@@ -108,16 +151,22 @@ def run_prime_agent(prompt: str, *, workspace: str = "", binary: Path = PRIME_AG
             if proc.poll() is None:
                 try:
                     os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                except OSError:
                     pass
                 try:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except OSError:
                         pass
-                    proc.wait()
+                    try:
+                        proc.wait()
+                    except OSError:
+                        pass
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream:
-                    stream.close()
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass

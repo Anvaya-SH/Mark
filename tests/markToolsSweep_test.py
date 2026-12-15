@@ -193,7 +193,7 @@ class SkillLedgerBackupCapTests(unittest.TestCase):
                     tf.addfile(info, io.BytesIO(data))
             with patch.object(skill_ledger, "_skills_dir", lambda: root), \
                     patch.object(skill_ledger, "_MAX_BACKUP_MEMBER_BYTES", 1024):
-                out = skill_ledger._read_package_files_from_latest_backup(["pkg"])
+                out = dict(skill_ledger._iter_package_files_from_latest_backup(["pkg"]))
             self.assertEqual(out, {"pkg/small.txt": b"ok"})
 
 

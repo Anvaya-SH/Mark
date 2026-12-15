@@ -39,6 +39,8 @@ antigravity_harness.install_openai_shim_if_missing()
 
 _ACTIVE_PORT = int(os.environ.get("MARK_CORE_PORT", "3101"))
 
+MAX_JSON_BODY_BYTES = 5 * 1024 * 1024
+
 # Upstream Hermes reads HERMES_HOME; Mark keeps its home at ~/.mark (MARK_HOME).
 # An explicitly supplied MARK_HOME always wins over an inherited HERMES_HOME,
 # so credentials/settings persist in the Mark home and never redirect to a
@@ -1757,6 +1759,19 @@ def handle_handoff_batch(payload: dict[str, Any]) -> dict[str, Any]:
             mode=str(payload.get("mode") or "browser-cdp"),
             specialty_id=payload.get("specialtyId"),
         )
+        confirmed_plan = (
+            isinstance(plan, dict)
+            and plan.get("ok") is not False
+            and bool(str(plan.get("batchId") or "").strip() or isinstance(plan.get("actions"), list))
+        )
+        if not confirmed_plan:
+            base = plan if isinstance(plan, dict) else {}
+            return {
+                **base,
+                "ok": False,
+                "error": str(base.get("error") or "handoff_engine did not return a confirmed plan."),
+                "reason": "unconfirmed_plan",
+            }
         return {"ok": True, **plan}
     except Exception as exc:
         return {"ok": False, "error": f"handoff_engine unavailable: {exc}"}
@@ -1768,6 +1783,12 @@ def handle_specialties(method: str, payload: dict[str, Any] | None = None) -> di
 
         if method == "GET":
             items = handoff_engine.list_specialties()
+            if not isinstance(items, list):
+                return {
+                    "ok": False,
+                    "error": "Specialties list returned an unreadable result",
+                    "reason": "unconfirmed_specialties",
+                }
             return {"ok": True, "specialties": items, "count": len(items)}
         data = payload or {}
         # specialty_id becomes a file name inside the specialties dir
@@ -1786,6 +1807,12 @@ def handle_specialties(method: str, payload: dict[str, Any] | None = None) -> di
             trigger_pattern=data.get("triggerPattern"),
             specialty_id=specialty_id,
         )
+        if not isinstance(saved, dict) or not str(saved.get("id") or "").strip():
+            return {
+                "ok": False,
+                "error": "handoff_engine did not confirm the specialty was saved.",
+                "reason": "unconfirmed_specialty",
+            }
         return {"ok": True, "specialty": saved}
     except Exception as exc:
         return {"ok": False, "error": f"handoff_engine unavailable: {exc}"}
@@ -1805,6 +1832,12 @@ def handle_vault(method: str, payload: dict[str, Any] | None = None) -> dict[str
         kind = str(data.get("kind") or "api_key")
         value = str(data.get("value") or "")
         masked = handoff_engine.mask_vault_secret(value, kind=kind)
+        if not isinstance(masked, str) or not masked:
+            return {
+                "ok": False,
+                "error": "Vault masking did not return a masked value.",
+                "reason": "unconfirmed_mask",
+            }
         return {
             "ok": True,
             "kind": kind,
@@ -1814,6 +1847,23 @@ def handle_vault(method: str, payload: dict[str, Any] | None = None) -> dict[str
         }
     except Exception as exc:
         return {"ok": False, "error": f"handoff_engine unavailable: {exc}"}
+
+
+def _oauth_result_payload(status_out: Any) -> tuple[bool, dict[str, Any]]:
+    """Map an OAuth status dict to (ok, payload).
+
+    exchange/import succeed by raising on failure upstream, but their
+    status dict can still report connected=False; only an explicit
+    connected=True may be wrapped as ok=True."""
+    if isinstance(status_out, dict) and status_out.get("connected") is True:
+        return True, {"ok": True, **status_out}
+    detail = status_out if isinstance(status_out, dict) else {}
+    return False, {
+        **detail,
+        "ok": False,
+        "error": "OAuth did not confirm a connected account.",
+        "reason": "oauth_not_connected",
+    }
 
 
 class MarkCoreHandler(BaseHTTPRequestHandler):
@@ -1831,10 +1881,18 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _read_json(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or "0")
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid Content-Length header: {exc}") from exc
         if length <= 0:
             return {}
-        raw = self.rfile.read(min(length, 5 * 1024 * 1024))
+        if length > MAX_JSON_BODY_BYTES:
+            # Refuse outright instead of parsing a truncated body and
+            # mistaking a prefix for the client's payload. do_POST maps
+            # this to its honest 400 ok=False JSON error.
+            raise ValueError(f"JSON payload exceeds the {MAX_JSON_BODY_BYTES}-byte limit")
+        raw = self.rfile.read(length)
         if not raw:
             return {}
         parsed = json.loads(raw.decode("utf-8"))
@@ -2110,13 +2168,31 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
         if path == "/v1/research/wide":
             import handoff_engine  # type: ignore
 
-            self._send_json(
-                HTTPStatus.OK,
-                handoff_engine.run_wide_research(
-                    str(payload.get("query") or ""),
-                    topics=payload.get("topics"),
-                ),
+            research = handoff_engine.run_wide_research(
+                str(payload.get("query") or ""),
+                topics=payload.get("topics"),
             )
+            if isinstance(research, dict) and research.get("ok") is not False:
+                # The local engine reports ok=True even when every topic
+                # fell back to a synthesized summary; with no live-source
+                # topic the findings are not confirmed.
+                research_results = research.get("results")
+                if not isinstance(research_results, list) or not any(
+                    isinstance(r, dict) and r.get("status") == "ok" for r in research_results
+                ):
+                    research = {
+                        **research,
+                        "ok": False,
+                        "reason": "wide_research_incomplete",
+                        "error": "Wide Research completed with no live-source results; findings are NOT confirmed.",
+                    }
+            elif not isinstance(research, dict):
+                research = {
+                    "ok": False,
+                    "error": "Wide Research returned an unreadable result",
+                    "reason": "unconfirmed_research",
+                }
+            self._send_json(HTTPStatus.OK, research)
             return
         if path == "/v1/memory/dream":
             import handoff_engine  # type: ignore
@@ -2134,7 +2210,10 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
                     redirect_uri=payload.get("redirectUri"),
                     state=payload.get("state"),
                 )
-                self._send_json(HTTPStatus.OK, {"ok": True, **status_out})
+                oauth_ok, oauth_payload = _oauth_result_payload(status_out)
+                self._send_json(
+                    HTTPStatus.OK if oauth_ok else HTTPStatus.BAD_GATEWAY, oauth_payload
+                )
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
@@ -2144,7 +2223,10 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
                     str(payload.get("input") or payload.get("refreshToken") or ""),
                     default_redirect_uri=payload.get("redirectUri"),
                 )
-                self._send_json(HTTPStatus.OK, {"ok": True, **status_out})
+                oauth_ok, oauth_payload = _oauth_result_payload(status_out)
+                self._send_json(
+                    HTTPStatus.OK if oauth_ok else HTTPStatus.BAD_GATEWAY, oauth_payload
+                )
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return

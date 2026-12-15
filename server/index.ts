@@ -44,6 +44,8 @@ import {
   listPhoneCalls,
   listSpecialties,
   listVaultSecrets,
+  deleteConversation,
+  deleteMessage,
   recallSessionMessages,
   renameConversation,
   refreshConversationPrecisSync,
@@ -57,6 +59,7 @@ import {
   toggleConnector,
   updateBilling,
   updateHomeCardWidgetState,
+  updateMessageContent,
   updatePreferences,
   updateWallet,
   withTransaction,
@@ -126,7 +129,7 @@ import { createKvPacedStore, registerPacedFollowUps, runDuePacedFollowUps, type 
 import { registerDreamRuns } from './dreamStore.ts';
 import { registerNotifications } from './notifications.ts';
 import { dreamRunStore, notificationStore, registerAutonomyRoutes, runAutonomyTick, runDreamNow } from './autonomyStores.ts';
-import { registerVibeHook } from './vibeHook.ts';
+import { buildVibePromptFragment, getVibeProfileSnapshot, registerVibeHook } from './vibeHook.ts';
 import { stalenessDecision, nextRunFor, describeSkip, type ScheduleTaskKind } from './schedulePolicy.ts';
 import { registerTextChannel } from './textChannel.ts';
 import { registerSpendingWatch } from './spendingWatch.ts';
@@ -212,12 +215,24 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
   filename: (_req, file, cb) => {
-    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}-${safe}`);
+    // Cap the on-disk name (preserve a short extension): an over-long
+    // client filename would otherwise fail with ENAMETOOLONG (500).
+    let safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (safe.length > 120) {
+      const ext = safe.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0] ?? '';
+      safe = safe.slice(0, 120 - ext.length) + ext;
+    }
+    cb(null, `${Date.now()}-${safe || 'file'}`);
   },
 });
-const upload = multer({ storage, limits: { fileSize: 15 * 1024 * 1024 } });
-const audioUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
+const upload = multer({
+  storage,
+  limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 4, fieldSize: 64 * 1024, parts: 8 },
+});
+const audioUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 4, fieldSize: 64 * 1024, parts: 8 },
+});
 
 export const app = express();
 app.use(cors());
@@ -287,7 +302,7 @@ const kvSet = (key: string, value: unknown): void => {
 const pacedStore: PacedStore = createKvPacedStore({ get: kvGet, set: kvSet });
 registerPacedFollowUps(app, { store: pacedStore });
 registerDreamRuns(app, { store: dreamRunStore });
-registerNotifications(app, { store: notificationStore });
+registerNotifications(app, { store: notificationStore, prefsKv: { get: kvGet, set: kvSet } });
 registerAutonomyRoutes(app, { sensitiveWriteAllowed });
 registerVibeHook();
 registerProactiveActions(app, { decide: (prompt) => decideToolFree(prompt) });
@@ -324,8 +339,14 @@ const lifecycleStore: LifecycleStore = {
       conversationId: id, archived: s.archived.includes(id), unread: s.unread.includes(id),
     }));
   },
+  forget(id) {
+    const s = kvGet('lifecycleState') ?? { archived: [] as string[], unread: [] as string[] };
+    s.archived = s.archived.filter((x: string) => x !== id);
+    s.unread = s.unread.filter((x: string) => x !== id);
+    kvSet('lifecycleState', s);
+  },
 };
-registerConversationLifecycle(app, createLifecycleService({
+const lifecycleService = createLifecycleService({
   lifecycleStore,
   persistFlag: (name, on) => kvSet(`lifecycle_flag:${name}`, on),
   initialFlags: {
@@ -334,7 +355,8 @@ registerConversationLifecycle(app, createLifecycleService({
     ai_disclaimer_everywhere: kvGet('lifecycle_flag:ai_disclaimer_everywhere') ?? undefined,
     rooms: kvGet('lifecycle_flag:rooms') ?? undefined,
   },
-}));
+});
+registerConversationLifecycle(app, lifecycleService);
 app.use('/uploads', express.static(UPLOAD_DIR));
 
 const CREATE_EXAMPLES = {
@@ -422,12 +444,33 @@ app.get('/api/antigravity/status', async (_req, res) => {
 
 // Custom provider (OpenAI-compatible, e.g. TokenHarbor via Mark agent config)
 app.get('/api/custom-provider/status', (_req, res) => {
-  res.json(customProviderStatus(getPreferences()));
+  try {
+    res.json(customProviderStatus(getPreferences()));
+  } catch {
+    // Corrupt/legacy stored config (non-string fields) must not 500 here:
+    // report a plain unconfigured status (never echoes the bad value).
+    res.json({
+      ok: false,
+      activeProvider: null,
+      name: 'Custom',
+      slug: 'custom',
+      baseUrl: '',
+      model: '',
+      keyEnv: '',
+      keyConfigured: false,
+      keySource: 'missing',
+    });
+  }
 });
 
 app.post('/api/custom-provider/test', async (req, res) => {
+  const rawMessage = (req.body as { message?: unknown } | undefined)?.message;
+  if (rawMessage !== undefined && typeof rawMessage !== 'string') {
+    res.status(400).json({ ok: false, error: 'message must be a string.', code: 'invalid_request' });
+    return;
+  }
   try {
-    const message = String((req.body as { message?: string } | undefined)?.message || 'Reply with exactly: Mark custom provider OK').slice(0, 500);
+    const message = (rawMessage || 'Reply with exactly: Mark custom provider OK').slice(0, 500);
     const resolved = resolveCustomProvider(getPreferences());
     const reply = await callCustomProviderChat({
       resolved,
@@ -458,7 +501,10 @@ app.post('/api/custom-provider/test', async (req, res) => {
       });
       return;
     }
-    res.status(502).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    // Untyped failures (e.g. corrupt stored config throwing in resolve)
+    // get a generic 502 — the typed CustomProviderError path above keeps
+    // its redacted detail, but raw TypeError text must never echo.
+    res.status(502).json({ ok: false, error: 'Custom provider test failed. Check the provider configuration and try again.' });
   }
 });
 
@@ -490,8 +536,8 @@ app.post('/api/auth/antigravity/start', async (req, res) => {
       `${proto}://${host}/api/auth/antigravity/callback`;
     const result = await startMarkCoreOAuth(redirectUri);
     res.json(result);
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  } catch {
+    res.status(502).json({ ok: false, error: 'Could not start Antigravity sign-in. Mark Core is unavailable.' });
   }
 });
 
@@ -524,8 +570,8 @@ app.get('/api/auth/antigravity/callback', async (req, res) => {
       <p>You can close this tab and return to Mark.</p>
       <script>setTimeout(() => window.close(), 1200);</script>
     </body></html>`);
-  } catch (err) {
-    res.status(500).send(`<h2>OAuth exchange failed</h2><pre>${escapeHtml(err instanceof Error ? err.message : String(err))}</pre>`);
+  } catch {
+    res.status(500).send('<h2>OAuth exchange failed</h2><p>Return to Mark and try connecting again.</p>');
   }
 });
 
@@ -544,8 +590,8 @@ app.post('/api/auth/antigravity/import', async (req, res) => {
     agyCache = null;
     sseBroker.broadcastUserEvent('antigravity_oauth_updated', { connected: Boolean(result.connected) });
     res.json(result);
-  } catch (err) {
-    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  } catch {
+    res.status(400).json({ ok: false, error: 'Import failed. Check the callback URL or refresh token and try again.' });
   }
 });
 
@@ -555,8 +601,8 @@ app.post('/api/auth/antigravity/logout', async (_req, res) => {
     agyCache = null;
     sseBroker.broadcastUserEvent('antigravity_oauth_updated', { connected: false });
     res.json(result);
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  } catch {
+    res.status(502).json({ ok: false, error: 'Could not sign out of Antigravity. Mark Core is unavailable.' });
   }
 });
 
@@ -657,7 +703,13 @@ app.get('/api/user/events/poll', (_req, res) => {
 // Conversations, Précis Index & Individual Session Recall
 app.get('/api/conversations', (req, res) => {
   const includeProjects = req.query.includeProjects === '1' || req.query.includeProjects === 'true';
-  res.json({ conversations: listConversations(includeProjects) });
+  const archivedIds = new Set(lifecycleService.listArchived());
+  res.json({
+    conversations: listConversations(includeProjects).map((c) => ({
+      ...c,
+      archived: archivedIds.has(c.id),
+    })),
+  });
 });
 
 app.post('/api/conversations', (req, res) => {
@@ -689,6 +741,50 @@ app.patch('/api/conversations/:id', (req, res) => {
   }
   sseBroker.broadcastUserEvent('conversations_updated', { conversation });
   res.json({ ok: true, conversation });
+});
+
+app.delete('/api/conversations/:id', (req, res) => {
+  const id = req.params.id;
+  if (!deleteConversation(id)) {
+    res.status(404).json({ ok: false, error: 'Conversation not found' });
+    return;
+  }
+  try { lifecycleService.forgetConversation(id); } catch { /* lifecycle is best-effort on delete */ }
+  sseBroker.emit(`conv:${id}`, 'conversation_deleted', { conversationId: id });
+  sseBroker.broadcastUserEvent('conversations_updated', { conversationId: id, deleted: true });
+  res.json({ ok: true, deleted: id });
+});
+
+app.patch('/api/conversations/:id/messages/:msgId', (req, res) => {
+  const content = req.body?.content;
+  if (typeof content !== 'string' || !content.trim()) {
+    res.status(400).json({ ok: false, error: 'A non-empty message is required' });
+    return;
+  }
+  if (content.length > 20000) {
+    res.status(400).json({ ok: false, error: 'Message is too long' });
+    return;
+  }
+  const message = updateMessageContent(req.params.id, req.params.msgId, content.trim());
+  if (!message) {
+    res.status(404).json({ ok: false, error: 'Editable message not found' });
+    return;
+  }
+  sseBroker.emit(`conv:${req.params.id}`, 'message_updated', message);
+  sseBroker.broadcastUserEvent('conversations_updated', { conversation: listConversations().find((c) => c.id === req.params.id) });
+  res.json({ ok: true, message });
+});
+
+app.delete('/api/conversations/:id/messages/:msgId', (req, res) => {
+  const existing = getMessageById(req.params.msgId);
+  if (!existing || existing.conversationId !== req.params.id) {
+    res.status(404).json({ ok: false, error: 'Message not found' });
+    return;
+  }
+  deleteMessage(req.params.msgId);
+  sseBroker.emit(`conv:${req.params.id}`, 'message_deleted', { id: req.params.msgId, conversationId: req.params.id });
+  sseBroker.broadcastUserEvent('conversations_updated', { conversation: listConversations().find((c) => c.id === req.params.id) });
+  res.json({ ok: true, deleted: req.params.msgId });
 });
 
 app.post('/api/conversations/recall', (req, res) => {
@@ -814,6 +910,36 @@ app.get('/api/workflows', (req, res) => {
 function workflowBody(req: Request): Record<string, unknown> {
   const body = (req.body ?? {}) as Record<string, unknown>;
   return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+}
+
+function isPlainRecord(value: unknown): boolean {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isFiniteNumberArray(value: unknown): boolean {
+  return Array.isArray(value) && value.every((n) => typeof n === 'number' && Number.isFinite(n));
+}
+
+function isPlainRecordArray(value: unknown): boolean {
+  return Array.isArray(value) && value.every((item) => isPlainRecord(item));
+}
+
+function stringFieldsValid(body: Record<string, unknown>, fields: string[]): boolean {
+  return fields.every((field) => body[field] === undefined || typeof body[field] === 'string');
+}
+
+/** Handoff actions must be plain objects (optionally one composite wrapper);
+ * a null/primitive action crashes the executor's expansion with a 500. */
+function validHandoffActions(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  return value.every((action) => {
+    if (!isPlainRecord(action)) return false;
+    if ('composite' in action) {
+      const composite = (action as { composite?: unknown }).composite;
+      return isPlainRecord(composite) && isPlainRecordArray((composite as { steps?: unknown }).steps);
+    }
+    return true;
+  });
 }
 
 app.post('/api/workflows', (req, res) => {
@@ -951,8 +1077,15 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
       (bodyWorkflowId != null && typeof bodyWorkflowId !== 'string') ||
       (bodyArgs != null && typeof bodyArgs !== 'string' && (typeof bodyArgs !== 'object' || Array.isArray(bodyArgs))) ||
       (bodyWorkflowArgs != null && typeof bodyWorkflowArgs !== 'string' && (typeof bodyWorkflowArgs !== 'object' || Array.isArray(bodyWorkflowArgs))) ||
+      (bodyArgs != null && typeof bodyArgs === 'object' && !Array.isArray(bodyArgs) &&
+        Object.values(bodyArgs).some((v) => typeof v !== 'string')) ||
+      (bodyWorkflowArgs != null && typeof bodyWorkflowArgs === 'object' && !Array.isArray(bodyWorkflowArgs) &&
+        Object.values(bodyWorkflowArgs).some((v) => typeof v !== 'string')) ||
       (attachments != null && (!Array.isArray(attachments) || attachments.some((a) =>
-        !a || typeof a.id !== 'string' || typeof a.name !== 'string' || typeof a.url !== 'string'))) ||
+        !a || typeof a.id !== 'string' || typeof a.name !== 'string' || typeof a.url !== 'string' ||
+        (a.mimeType !== undefined && typeof a.mimeType !== 'string') ||
+        (a.kind !== undefined && typeof a.kind !== 'string') ||
+        (a.size !== undefined && (typeof a.size !== 'number' || !Number.isFinite(a.size)))))) ||
       (mode != null && mode !== 'chat' && mode !== 'task')) {
     res.status(400).json({ error: 'Invalid message, attachment or send mode.' });
     return;
@@ -1203,6 +1336,10 @@ app.post('/api/conversations/:id/task-runs/:runId/resume', async (req, res) => {
   }
 
   const body = (req.body || {}) as { content?: string };
+  if (body.content !== undefined && typeof body.content !== 'string') {
+    res.status(400).json({ ok: false, error: 'Resume content must be a string.', code: 'invalid_request' });
+    return;
+  }
   const resumeContent = String(body.content || '').trim();
   const userMessageId = resumeContent ? uid('msg') : source.userMessageId;
   const resumePrompt = buildTaskResumePrompt(source);
@@ -1312,7 +1449,7 @@ app.post('/api/conversations/:convId/choices/:msgId', async (req, res) => {
     res.status(409).json({ error: 'These choices have already been resolved.' });
     return;
   }
-  if (typeof summaryText !== 'string' || !summaryText.trim() || !answers || typeof answers !== 'object' ||
+  if (typeof summaryText !== 'string' || !summaryText.trim() || !answers || typeof answers !== 'object' || Array.isArray(answers) ||
       !Object.values(answers).every((values) => Array.isArray(values) && values.every((v) => typeof v === 'string'))) {
     res.status(400).json({ error: 'Select an answer first.' });
     return;
@@ -1356,6 +1493,10 @@ app.post('/api/conversations/:convId/choices/:msgId', async (req, res) => {
 app.post('/api/conversations/:convId/action-items/:msgId/toggle', (req, res) => {
   const { convId, msgId } = req.params;
   const { itemId } = (req.body ?? {}) as { itemId: string };
+  if (typeof itemId !== 'string') {
+    res.status(400).json({ ok: false, error: 'itemId must be a string.', code: 'invalid_request' });
+    return;
+  }
   const msg = getMessageById(msgId);
   if (!msg || msg.conversationId !== convId || !msg.presentation?.actionItems?.some((item) => item.id === itemId)) {
     res.status(404).json({ error: 'Not found' });
@@ -1645,6 +1786,11 @@ app.post('/api/home/panels/create', async (req, res) => {
     res.status(400).json({ ok: false, error: 'prompt and title must be strings' });
     return;
   }
+  if ((body.quickButtons !== undefined && !isFiniteNumberArray(body.quickButtons)) ||
+      (body.items !== undefined && !isPlainRecordArray(body.items))) {
+    res.status(400).json({ ok: false, error: 'quickButtons must be numbers and items must be objects' });
+    return;
+  }
   const prompt = String(body.prompt || body.title || '').trim();
   if (!prompt) {
     res.status(400).json({ ok: false, error: 'prompt or title is required' });
@@ -1680,6 +1826,12 @@ app.post('/api/home/panels/create', async (req, res) => {
 
 app.patch('/api/home/panels/:id', (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
+  if ((body.quickButtons !== undefined && !isFiniteNumberArray(body.quickButtons)) ||
+      (body.addButtons !== undefined && !isFiniteNumberArray(body.addButtons)) ||
+      (body.addItems !== undefined && !isPlainRecordArray(body.addItems))) {
+    res.status(400).json({ ok: false, error: 'quickButtons/addButtons must be numbers and addItems must be objects' });
+    return;
+  }
   const result = updateHomePanelLive({
     panelId: req.params.id,
     targetTitle: typeof body.targetTitle === 'string' ? body.targetTitle : undefined,
@@ -1705,6 +1857,12 @@ app.patch('/api/home/panels/:id', (req, res) => {
 
 app.post('/api/home/panels/update', (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
+  if ((body.quickButtons !== undefined && !isFiniteNumberArray(body.quickButtons)) ||
+      (body.addButtons !== undefined && !isFiniteNumberArray(body.addButtons)) ||
+      (body.addItems !== undefined && !isPlainRecordArray(body.addItems))) {
+    res.status(400).json({ ok: false, error: 'quickButtons/addButtons must be numbers and addItems must be objects' });
+    return;
+  }
   const result = updateHomePanelLive({
     panelId: typeof body.panelId === 'string' ? body.panelId : undefined,
     targetTitle: typeof body.targetTitle === 'string' ? body.targetTitle : typeof body.title === 'string' ? body.title : undefined,
@@ -1768,15 +1926,24 @@ app.post('/api/home/cards/:id/widget-action', (req, res) => {
     widgetState?: Record<string, unknown>;
     payload?: { state?: Record<string, unknown>; widgetState?: Record<string, unknown> } & Record<string, unknown>;
   };
+  if ((action !== undefined && typeof action !== 'string') ||
+      (type !== undefined && typeof type !== 'string') ||
+      (payload !== undefined && !isPlainRecord(payload)) ||
+      (payload?.state !== undefined && !isPlainRecord(payload.state)) ||
+      (payload?.widgetState !== undefined && !isPlainRecord(payload.widgetState)) ||
+      (widgetState !== undefined && !isPlainRecord(widgetState))) {
+    res.status(400).json({ ok: false, error: 'Invalid widget action.' });
+    return;
+  }
   const act = action || type;
   const nextState =
-    widgetState && typeof widgetState === 'object'
+    widgetState && isPlainRecord(widgetState)
       ? widgetState
-      : payload?.state && typeof payload.state === 'object'
+      : payload?.state && isPlainRecord(payload.state)
       ? payload.state
-      : payload?.widgetState && typeof payload.widgetState === 'object'
+      : payload?.widgetState && isPlainRecord(payload.widgetState)
       ? payload.widgetState
-      : payload && typeof payload === 'object' && act === 'widget_state'
+      : payload && isPlainRecord(payload) && act === 'widget_state'
       ? payload
       : null;
 
@@ -1836,9 +2003,10 @@ app.get('/api/search', (req, res) => {
     res.json({ topHit: null, links: [], messages: [], projects: [] });
     return;
   }
-  const like = `%${q}%`;
+  const escapedQ = q.replace(/[\\%_]/g, (c) => '\\' + c);
+  const like = `%${escapedQ}%`;
   const rows = db
-    .prepare('SELECT * FROM messages WHERE content LIKE ? OR presentationJson LIKE ? ORDER BY createdAt DESC LIMIT 30')
+    .prepare("SELECT * FROM messages WHERE content LIKE ? ESCAPE '\\' OR presentationJson LIKE ? ESCAPE '\\' ORDER BY createdAt DESC LIMIT 30")
     .all(like, like) as Record<string, unknown>[];
   const msgs = rows.map(rowToMessage);
   const matchingProjects = getProjects().filter(
@@ -1971,7 +2139,7 @@ app.patch('/api/projects/:id', (req, res) => {
       (patch.rootPath !== undefined && typeof patch.rootPath !== 'string') ||
       (patch.locked !== undefined && typeof patch.locked !== 'boolean') ||
       (patch.shared !== undefined && typeof patch.shared !== 'boolean') ||
-      (patch.comments !== undefined && !Array.isArray(patch.comments))) {
+      (patch.comments !== undefined && (!Array.isArray(patch.comments) || patch.comments.some((c) => !isPlainRecord(c))))) {
     res.status(400).json({ error: 'Invalid project fields.' });
     return;
   }
@@ -2073,9 +2241,38 @@ app.post('/api/files/upload', upload.single('file'), (req, res) => {
 app.get('/api/preferences', (_req, res) => res.json(getPreferences()));
 app.patch('/api/preferences', (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
-  const isRecord = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
-  if ((body.apiKeys !== undefined && !isRecord(body.apiKeys)) ||
-      (body.customProvider !== undefined && !isRecord(body.customProvider))) {
+  // Typed-field validation: a wrong-typed value stored here later crashes
+  // readers that call .trim()/.toLowerCase() on it (500s in live/config,
+  // transcribe, custom-provider). null clears string fields downstream
+  // via ||'' reads, so it stays allowed for those; unknown fields pass.
+  const stringFields = ['name', 'preferredHonorific', 'email', 'phone', 'avatarText', 'location',
+    'soulPrompt', 'activeModel', 'liveModel', 'projectLockPin', 'selectedProjectRootDefault',
+    'connectedBrowserCdpUrl'];
+  const numberFields = ['lat', 'lon', 'lastDailyMemoryAt'];
+  const nullableNumberFields = ['skySimHour', 'skySimWmoCode', 'skySimCloud'];
+  const booleanFields = ['grainOverlay', 'hostControlAllowed', 'fullAccess', 'dailyMemoryAutoExtract'];
+  const customProviderTextBad = body.customProvider !== undefined && (
+    !isPlainRecord(body.customProvider) ||
+    ['name', 'slug', 'baseUrl', 'keyEnv', 'model'].some((key) => {
+      const value = (body.customProvider as Record<string, unknown>)[key];
+      return value !== undefined && value !== null && typeof value !== 'string';
+    }));
+  const invalidPreferences =
+    stringFields.some((f) => body[f] !== undefined && body[f] !== null && typeof body[f] !== 'string') ||
+    numberFields.some((f) => body[f] !== undefined && (typeof body[f] !== 'number' || !Number.isFinite(body[f]))) ||
+    nullableNumberFields.some((f) => body[f] !== undefined && body[f] !== null && (typeof body[f] !== 'number' || !Number.isFinite(body[f]))) ||
+    booleanFields.some((f) => body[f] !== undefined && typeof body[f] !== 'boolean') ||
+    (body.theme !== undefined && !['auto', 'system', 'dark', 'light'].includes(body.theme as string)) ||
+    (body.wallpaperMode !== undefined && !['mountain', 'twilight', 'sky', 'sky-night'].includes(body.wallpaperMode as string)) ||
+    (body.activeProvider !== undefined && !['antigravity', 'mark-core', 'built-in', 'openai', 'anthropic', 'gemini', 'custom'].includes(body.activeProvider as string)) ||
+    (body.computerUseMode !== undefined && !['microvm', 'browser-cdp', 'host'].includes(body.computerUseMode as string)) ||
+    (body.browserEngine !== undefined && !['mark', 'chromium-cdp'].includes(body.browserEngine as string)) ||
+    (body.apiKeys !== undefined && (!isPlainRecord(body.apiKeys) ||
+      Object.values(body.apiKeys as Record<string, unknown>).some((v) => v !== undefined && v !== null && typeof v !== 'string'))) ||
+    customProviderTextBad ||
+    (body.markFlags !== undefined && (!isPlainRecord(body.markFlags) ||
+      Object.values(body.markFlags as Record<string, unknown>).some((v) => typeof v !== 'boolean')));
+  if (invalidPreferences) {
     res.status(400).json({ error: 'Invalid preferences.' });
     return;
   }
@@ -2094,6 +2291,18 @@ app.patch('/api/preferences', (req, res) => {
 
 app.get('/api/billing', (_req, res) => res.json(getBilling()));
 app.patch('/api/billing', (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const numericFields = ['usagePercent', 'usedCredits', 'totalCredits', 'resetsInDays', 'priceMonthly'];
+  const invalidBilling =
+    numericFields.some((f) => body[f] !== undefined && (typeof body[f] !== 'number' || !Number.isFinite(body[f]) || (body[f] as number) < 0)) ||
+    (body.plan !== undefined && !['free', 'pro', 'pro2', 'pro3', 'pro4'].includes(body.plan as string)) ||
+    (body.planLabel !== undefined && typeof body.planLabel !== 'string') ||
+    (body.multiplier !== undefined && !['1x', '2x', '10x', '20x'].includes(body.multiplier as string)) ||
+    (body.autoTopup !== undefined && typeof body.autoTopup !== 'boolean');
+  if (invalidBilling) {
+    res.status(400).json({ error: 'Invalid billing settings.' });
+    return;
+  }
   const updated = updateBilling(req.body);
   sseBroker.broadcastUserEvent('billing_updated');
   res.json(updated);
@@ -2277,6 +2486,12 @@ app.get('/api/memory/profile', (_req, res) => {
   res.json({ ok: true, lines: profileLines() });
 });
 
+// Safe vibe snapshot only (counts/trait bands — never raw samples or memory text).
+app.get('/api/vibe-profile', (_req, res) => {
+  const snapshot = getVibeProfileSnapshot();
+  res.json({ ok: true, profile: snapshot, ...snapshot });
+});
+
 // Run cross-corpus consolidation (merge near-duplicates + decay stale facts).
 app.post('/api/memory/consolidate', (_req, res) => {
   const result = consolidateMemories();
@@ -2356,7 +2571,11 @@ app.patch('/api/memory/:id', (req, res) => {
   }
   const patchBody = req.body as Record<string, unknown>;
   if ((patchBody.scope !== undefined && !(['personal', 'preferences', 'projects', 'organization'] as unknown[]).includes(patchBody.scope)) ||
-      (patchBody.status !== undefined && !(['accepted', 'pending', 'rejected'] as unknown[]).includes(patchBody.status))) {
+      (patchBody.status !== undefined && !(['accepted', 'pending', 'rejected'] as unknown[]).includes(patchBody.status)) ||
+      (patchBody.tags !== undefined && (!Array.isArray(patchBody.tags) || patchBody.tags.some((t) => typeof t !== 'string'))) ||
+      (patchBody.confidence !== undefined && (typeof patchBody.confidence !== 'number' || !Number.isFinite(patchBody.confidence) || patchBody.confidence < 0 || patchBody.confidence > 1)) ||
+      (patchBody.pinned !== undefined && typeof patchBody.pinned !== 'boolean') ||
+      (patchBody.accessCount !== undefined && (typeof patchBody.accessCount !== 'number' || !Number.isFinite(patchBody.accessCount) || patchBody.accessCount < 0))) {
     res.status(400).json({ ok: false, error: 'Invalid memory fields.' });
     return;
   }
@@ -2488,7 +2707,24 @@ function handleFsList(req: Request, res: Response) {
     res.status(403).json({ error: 'Path outside allowed user workspace' });
     return;
   }
-  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+  let isDir = false;
+  let dirs: FsDirEntry[] = [];
+  try {
+    isDir = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory();
+    if (isDir) dirs = listSubdirectories(resolved);
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code === 'EACCES' || code === 'EPERM') {
+      res.status(403).json({ error: 'Directory is not readable' });
+      return;
+    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      res.status(404).json({ error: 'Directory not found' });
+      return;
+    }
+    throw err;
+  }
+  if (!isDir) {
     res.status(404).json({ error: 'Directory not found' });
     return;
   }
@@ -2498,7 +2734,7 @@ function handleFsList(req: Request, res: Response) {
   res.json({
     path: resolved,
     parentPath,
-    dirs: listSubdirectories(resolved),
+    dirs,
   });
 }
 
@@ -2533,14 +2769,37 @@ function handleFsMkdir(req: Request, res: Response) {
     res.status(403).json({ error: 'Target path outside allowed user workspace' });
     return;
   }
-  fs.mkdirSync(target, { recursive: true });
+  try {
+    let targetIsDir = false;
+    if (fs.existsSync(target)) {
+      try { targetIsDir = fs.statSync(target).isDirectory(); } catch { targetIsDir = false; }
+      if (!targetIsDir) {
+        res.status(409).json({ error: 'A file or folder already exists there.' });
+        return;
+      }
+    }
+    fs.mkdirSync(target, { recursive: true });
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code === 'EEXIST') {
+      res.status(409).json({ error: 'A file or folder already exists there.' });
+      return;
+    }
+    if (code === 'EACCES' || code === 'EPERM') {
+      res.status(403).json({ error: 'Folder could not be created.' });
+      return;
+    }
+    throw err;
+  }
+  let dirs: FsDirEntry[] = [];
+  try { dirs = listSubdirectories(resolvedParent); } catch { dirs = []; }
   const parent = path.dirname(resolvedParent);
   res.status(201).json({
     ok: true,
     dir: { name: rawName, path: target, hasChildren: false },
     path: resolvedParent,
     parentPath: parent !== resolvedParent && isAllowedFsPath(parent) ? parent : null,
-    dirs: listSubdirectories(resolvedParent),
+    dirs,
   });
 }
 
@@ -2578,6 +2837,12 @@ app.get('/api/microvm/status', async (_req, res) => {
 });
 
 app.post('/api/microvm/start', async (req, res) => {
+  const startOpts = (req.body || {}) as { workspacePath?: unknown; browserProfilePath?: unknown };
+  if ((startOpts.workspacePath !== undefined && typeof startOpts.workspacePath !== 'string') ||
+      (startOpts.browserProfilePath !== undefined && typeof startOpts.browserProfilePath !== 'string')) {
+    res.status(400).json({ ok: false, error: 'Micro-VM path options must be strings.' });
+    return;
+  }
   try {
     const status = await startMicroVm(req.body || {});
     res.json(status);
@@ -2622,6 +2887,14 @@ app.get('/api/browser/status', async (req, res) => {
 });
 
 app.post('/api/browser/launch', async (req, res) => {
+  const launchOpts = (req.body || {}) as { cdpPort?: unknown; startUrl?: unknown; userDataDir?: unknown; headed?: unknown };
+  if ((launchOpts.cdpPort !== undefined && (typeof launchOpts.cdpPort !== 'number' || !Number.isFinite(launchOpts.cdpPort))) ||
+      (launchOpts.startUrl !== undefined && typeof launchOpts.startUrl !== 'string') ||
+      (launchOpts.userDataDir !== undefined && typeof launchOpts.userDataDir !== 'string') ||
+      (launchOpts.headed !== undefined && typeof launchOpts.headed !== 'boolean')) {
+    res.status(400).json({ ok: false, error: 'Invalid browser launch options.' });
+    return;
+  }
   const launched = await launchConnectedBrowser(req.body || {});
   if (launched.connected) markAgentBrowserActivity('user', 'launch');
   res.json(launched);
@@ -2635,6 +2908,11 @@ app.get('/api/browser/preview', async (req, res) => {
 
 app.post('/api/browser/goto', async (req, res) => {
   const body = (req.body || {}) as { url?: string; source?: string };
+  if ((body.url !== undefined && typeof body.url !== 'string') ||
+      (body.source !== undefined && typeof body.source !== 'string')) {
+    res.status(400).json({ ok: false, error: 'url and source must be strings.' });
+    return;
+  }
   const source = body.source === 'agent' ? 'agent' : 'user';
   if (source === 'agent' && isComputerUseAborted()) {
     res.status(409).json({ ok: false, error: 'Computer Use is paused by Emergency Stop' });
@@ -2649,6 +2927,16 @@ app.post('/api/browser/input', async (req, res) => {
   const kinds = ['click', 'dblclick', 'mouse_move', 'wheel', 'key', 'text', 'insert_text', 'history', 'reload', 'cursor_click', 'cursor_type'];
   if (!body.kind || !kinds.includes(body.kind)) {
     res.status(400).json({ ok: false, error: 'Invalid input kind' });
+    return;
+  }
+  const inputRecord = body as Record<string, unknown>;
+  if ((inputRecord.text !== undefined && typeof inputRecord.text !== 'string') ||
+      (inputRecord.key !== undefined && typeof inputRecord.key !== 'string') ||
+      (inputRecord.tabId !== undefined && typeof inputRecord.tabId !== 'string') ||
+      (inputRecord.url !== undefined && typeof inputRecord.url !== 'string') ||
+      (inputRecord.selector !== undefined && typeof inputRecord.selector !== 'string') ||
+      ['x', 'y', 'deltaY'].some((k) => inputRecord[k] !== undefined && (typeof inputRecord[k] !== 'number' || !Number.isFinite(inputRecord[k])))) {
+    res.status(400).json({ ok: false, error: 'Invalid browser input fields.' });
     return;
   }
   const source = body.source === 'agent' ? 'agent' : 'user';
@@ -2667,6 +2955,10 @@ app.post('/api/browser/input', async (req, res) => {
 
 app.post('/api/browser/attach', async (req, res) => {
   const { cdpUrl } = (req.body || {}) as { cdpUrl?: string };
+  if (cdpUrl !== undefined && typeof cdpUrl !== 'string') {
+    res.status(400).json({ ok: false, error: 'cdpUrl must be a string.' });
+    return;
+  }
   res.json(await attachBrowserCdp(cdpUrl));
 });
 
@@ -2716,6 +3008,10 @@ app.post('/api/browser/action', async (req, res) => {
     res.status(400).json({ ok: false, error: 'Unknown browser engine.' });
     return;
   }
+  if (req.body?.action !== undefined && typeof req.body.action !== 'string') {
+    res.status(400).json({ ok: false, error: 'Action must be a string.' });
+    return;
+  }
   if (!req.body?.action || isComputerUseAborted()) {
     res.status(400).json({ ok: false, error: isComputerUseAborted() ? 'Computer Use is paused by Emergency Stop' : 'Action required' });
     return;
@@ -2727,6 +3023,11 @@ app.post('/api/browser/action', async (req, res) => {
       return;
     }
     const body = (req.body || {}) as { x?: number; y?: number; text?: string };
+    if ((act === 'cursor_click' && (typeof body.x !== 'number' || !Number.isFinite(body.x) || typeof body.y !== 'number' || !Number.isFinite(body.y))) ||
+        (act === 'cursor_type' && body.text !== undefined && typeof body.text !== 'string')) {
+      res.status(400).json({ ok: false, error: 'Invalid cursor input.' });
+      return;
+    }
     const cursorResult = act === 'cursor_click'
       ? await agentCursorClick(Number(body.x), Number(body.y), 'agent')
       : await agentCursorType(String(body.text || ''), 'agent');
@@ -2822,16 +3123,33 @@ app.post('/api/terminal/sessions', (req, res) => {
       (title !== undefined && typeof title !== 'string') ||
       (cwd !== undefined && typeof cwd !== 'string') ||
       (sandbox !== undefined && !(['host', 'bwrap', 'microvm'] as string[]).includes(sandbox)) ||
-      (cols !== undefined && !Number.isFinite(Number(cols))) ||
-      (rows !== undefined && !Number.isFinite(Number(rows)))) {
+      (cols !== undefined && (typeof cols !== 'number' || !Number.isFinite(cols))) ||
+      (rows !== undefined && (typeof rows !== 'number' || !Number.isFinite(rows)))) {
     res.status(400).json({ ok: false, error: 'Invalid terminal session request.' });
     return;
   }
-  if (sandbox === 'host' && !getPreferences().hostControlAllowed) {
+  // createTerminalSession always runs a host shell (legacy bwrap/microvm
+  // requests are mapped to host inside), so every creation needs Host
+  // Control — not only an explicit sandbox:'host'.
+  if (!getPreferences().hostControlAllowed) {
     res.status(403).json({ ok: false, error: 'Host terminal requires Host Control permission' });
     return;
   }
-  const session = createTerminalSession({ id, title, cwd, sandbox, cols, rows });
+  let session: ReturnType<typeof createTerminalSession>;
+  try {
+    session = createTerminalSession({ id, title, cwd, sandbox, cols, rows });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (message.includes('session limit')) {
+      res.status(409).json({ ok: false, error: message });
+      return;
+    }
+    if (message.includes('Host')) {
+      res.status(403).json({ ok: false, error: 'Host terminal requires Host Control permission' });
+      return;
+    }
+    throw err;
+  }
   res.status(201).json({ session });
 });
 
@@ -2894,8 +3212,8 @@ app.post('/api/terminal/sessions/:id/input', (req, res) => {
 
 app.post('/api/terminal/sessions/:id/resize', (req, res) => {
   const { cols, rows } = (req.body || {}) as { cols?: number; rows?: number };
-  if ((cols !== undefined && !Number.isFinite(Number(cols))) ||
-      (rows !== undefined && !Number.isFinite(Number(rows)))) {
+  if ((cols !== undefined && (typeof cols !== 'number' || !Number.isFinite(cols))) ||
+      (rows !== undefined && (typeof rows !== 'number' || !Number.isFinite(rows)))) {
     res.status(400).json({ ok: false, error: 'cols and rows must be numbers.' });
     return;
   }
@@ -2996,7 +3314,7 @@ app.post('/api/transcribe', audioUpload.single('audio'), async (req, res) => {
     return;
   }
   const prefs = getPreferences();
-  const groqKey = (prefs.apiKeys?.groq || process.env.GROQ_API_KEY || '').trim();
+  const groqKey = ((typeof prefs.apiKeys?.groq === 'string' ? prefs.apiKeys.groq : '') || process.env.GROQ_API_KEY || '').trim();
   if (!groqKey) {
     res.status(400).json({
       ok: false,
@@ -3048,16 +3366,17 @@ app.post('/api/transcribe', audioUpload.single('audio'), async (req, res) => {
 // Gemini Live Audio Session Config & Push-to-Talk Voice Turn
 app.get('/api/live/config', (_req, res) => {
   const prefs = getPreferences();
-  const geminiApiKey = (prefs.apiKeys?.gemini || process.env.GEMINI_API_KEY || '').trim();
+  const geminiApiKey = ((typeof prefs.apiKeys?.gemini === 'string' ? prefs.apiKeys.gemini : '') || process.env.GEMINI_API_KEY || '').trim();
   const hasGeminiKey = Boolean(geminiApiKey);
-  const hasGroqKey = Boolean((prefs.apiKeys?.groq || process.env.GROQ_API_KEY || '').trim());
-  const liveModel = prefs.liveModel || 'gemini-3.8-live';
+  const hasGroqKey = Boolean(((typeof prefs.apiKeys?.groq === 'string' ? prefs.apiKeys.groq : '') || process.env.GROQ_API_KEY || '').trim());
+  const liveModel = typeof prefs.liveModel === 'string' && prefs.liveModel ? prefs.liveModel : 'gemini-3.8-live';
   const baseWs =
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
   res.json({
     hasGeminiKey,
     ...(hasGeminiKey ? { geminiApiKey } : {}),
     liveModel,
+    vibeFragment: buildVibePromptFragment(),
     wsEndpoint: hasGeminiKey ? `${baseWs}?key=${encodeURIComponent(geminiApiKey)}` : baseWs,
     antigravitySupportsLiveAudio: false,
     hasGroqKey,
@@ -3125,6 +3444,12 @@ app.post('/api/live/turn', async (req, res) => {
 
 // Handoff² Batch & Parallel Execution, Vault, Approvals, Specialties, Wide Research, Dream, Calls & Mail
 app.post('/api/handoff/batch', async (req, res) => {
+  const batchBody = (req.body || {}) as Record<string, unknown>;
+  if (!stringFieldsValid(batchBody, ['target', 'cdpUrl', 'goal', 'specialtyId', 'approvalId', 'saveAsSpecialtyName', 'saveAsSpecialtyDescription']) ||
+      (batchBody.actions !== undefined && !validHandoffActions(batchBody.actions))) {
+    res.status(400).json({ ok: false, error: 'Invalid handoff batch request.' });
+    return;
+  }
   try {
     const result = await executeHandoffBatch(req.body || {});
     sseBroker.broadcastUserEvent('handoff_updated', { runId: result.id, ok: result.ok });
@@ -3144,6 +3469,16 @@ app.post('/api/handoff/batch', async (req, res) => {
 });
 
 app.post('/api/handoff/parallel', async (req, res) => {
+  const parallelBody = (req.body || {}) as Record<string, unknown>;
+  const targetsValid = parallelBody.targets === undefined || (
+    Array.isArray(parallelBody.targets) && parallelBody.targets.every((t) =>
+      isPlainRecord(t) &&
+      stringFieldsValid(t as Record<string, unknown>, ['name', 'target', 'cdpUrl', 'goal', 'specialtyId', 'approvalId']) &&
+      ((t as Record<string, unknown>).actions === undefined || validHandoffActions((t as Record<string, unknown>).actions))));
+  if (!targetsValid) {
+    res.status(400).json({ ok: false, error: 'Invalid parallel handoff request.' });
+    return;
+  }
   try {
     const result = await executeParallelHandoff(req.body || { targets: [] });
     sseBroker.broadcastUserEvent('handoff_updated', { batchId: result.id, ok: result.ok });
@@ -3372,6 +3707,11 @@ app.post('/api/specialties/:id/run', async (req, res) => {
   if ((req.body as { goal?: unknown } | undefined)?.goal !== undefined &&
       typeof (req.body as { goal?: unknown }).goal !== 'string') {
     res.status(400).json({ error: 'goal must be a string.' });
+    return;
+  }
+  if ((req.body as { actions?: unknown } | undefined)?.actions !== undefined &&
+      !validHandoffActions((req.body as { actions?: unknown }).actions)) {
+    res.status(400).json({ error: 'actions must be an array of action objects.' });
     return;
   }
   const result = await executeHandoffBatch({
@@ -3623,6 +3963,12 @@ let schedulerTickInFlight: Promise<void> | null = null;
  */
 export async function runSchedulerTickOnce(steps: SchedulerTickSteps = {}): Promise<'ran' | 'skipped'> {
   if (schedulerTickInFlight) return 'skipped';
+  // Claim the guard before the tick IIFE runs any step synchronously, so a
+  // step that re-enters runSchedulerTickOnce in its synchronous prefix is
+  // also skipped instead of starting an overlapping pass.
+  let finishTick!: () => void;
+  const inFlight = new Promise<void>((resolve) => { finishTick = resolve; });
+  schedulerTickInFlight = inFlight;
   const tick = (async () => {
     try {
       await (steps.scheduled ?? runScheduledTasksTick)();
@@ -3640,11 +3986,11 @@ export async function runSchedulerTickOnce(steps: SchedulerTickSteps = {}): Prom
       console.error('Autonomy tick failed:', err);
     }
   })();
-  schedulerTickInFlight = tick;
   try {
     await tick;
     return 'ran';
   } finally {
-    if (schedulerTickInFlight === tick) schedulerTickInFlight = null;
+    if (schedulerTickInFlight === inFlight) schedulerTickInFlight = null;
+    finishTick();
   }
 }

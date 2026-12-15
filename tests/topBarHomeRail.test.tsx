@@ -148,7 +148,8 @@ describe('TopBar tab pill + phone positioning', () => {
 
   it('centers tabs on a second row at phone widths for every tab (no first-row overlap)', () => {
     const src = topbarSrc();
-    expect(src).toContain('absolute top-14 sm:top-0 -translate-x-1/2');
+    expect(src).toContain('top-14 sm:top-0 left-1/2');
+    expect(src).toContain('top-14 md:top-0');
     expect(src).not.toContain('sm:absolute sm:top-0 sm:-translate-x-1/2');
     // Rail content clears the two-row phone header (tabs bottom ~118px).
     expect(homeSrc()).toContain('pt-[136px]');

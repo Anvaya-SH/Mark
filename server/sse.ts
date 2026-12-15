@@ -12,6 +12,7 @@ interface InternalClient extends SseClient {
   waitingDrain: boolean;
   closed: boolean;
   cleanup: () => void;
+  onDrain: () => void;
 }
 
 interface ReplayFrame {
@@ -30,6 +31,11 @@ export const SSE_MAX_QUEUED_BYTES_PER_CLIENT = 1024 * 1024;
 export const SSE_REPLAY_FRAMES_PER_CHANNEL = 100;
 export const SSE_REPLAY_BYTES_PER_CHANNEL = 2 * 1024 * 1024;
 
+/** UTF-8 byte length (string .length undercounts multi-byte payloads). */
+function frameBytes(frame: string): number {
+  return Buffer.byteLength(frame, 'utf8');
+}
+
 export class SseBroker {
   private clients = new Map<string, Set<InternalClient>>();
   private replay = new Map<string, ReplayFrame[]>();
@@ -43,6 +49,12 @@ export class SseBroker {
   ): string {
     const existing = this.clients.get(channel);
     if (existing && existing.size >= SSE_MAX_CLIENTS_PER_CHANNEL) {
+      try {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+      } catch { /* client already gone */ }
       try {
         res.write('event: error\ndata: {"error":"Too many connections for this stream."}\n\n');
       } catch { /* client already gone */ }
@@ -66,6 +78,7 @@ export class SseBroker {
       waitingDrain: false,
       closed: false,
       cleanup: () => undefined,
+      onDrain: () => undefined,
     };
 
     if (!this.clients.has(channel)) this.clients.set(channel, new Set());
@@ -81,6 +94,9 @@ export class SseBroker {
       if (client.closed) return;
       client.closed = true;
       clearInterval(heartbeat);
+      try {
+        (res as unknown as { off?: (event: string, fn: () => void) => void }).off?.('drain', client.onDrain);
+      } catch { /* client already gone */ }
       client.queue = [];
       client.queuedBytes = 0;
       client.waitingDrain = false;
@@ -89,6 +105,7 @@ export class SseBroker {
       if (clients && !clients.size) this.clients.delete(channel);
     };
     client.cleanup = cleanup;
+    client.onDrain = () => this.flushQueue(client);
     res.once('close', cleanup);
     res.once('error', cleanup);
 
@@ -110,7 +127,7 @@ export class SseBroker {
     const seq = ++this.seq;
     const frame = this.frame(seq, event, data);
     if (!frame) return;
-    this.rememberFrame(channel, { seq, frame, bytes: frame.length });
+    this.rememberFrame(channel, { seq, frame, bytes: frameBytes(frame) });
     if (!set || set.size === 0) return;
     // Snapshot the client list: a slow client dropped mid-loop mutates the set.
     for (const client of [...set]) this.enqueueFrame(client, frame);
@@ -184,7 +201,7 @@ export class SseBroker {
       const accepted = client.res.write(frame);
       if (accepted === false) {
         client.waitingDrain = true;
-        client.res.once('drain', () => this.flushQueue(client));
+        client.res.once('drain', client.onDrain);
         return false;
       }
       return true;
@@ -199,13 +216,13 @@ export class SseBroker {
     if (client.queue.length > 0 || client.waitingDrain) {
       if (
         client.queue.length >= SSE_MAX_QUEUED_EVENTS_PER_CLIENT ||
-        client.queuedBytes + frame.length > SSE_MAX_QUEUED_BYTES_PER_CLIENT
+        client.queuedBytes + frameBytes(frame) > SSE_MAX_QUEUED_BYTES_PER_CLIENT
       ) {
         this.dropClient(client);
         return;
       }
       client.queue.push(frame);
-      client.queuedBytes += frame.length;
+      client.queuedBytes += frameBytes(frame);
       return;
     }
     this.writeRaw(client, frame);
@@ -215,7 +232,7 @@ export class SseBroker {
     client.waitingDrain = false;
     while (!client.closed && client.queue.length > 0) {
       const frame = client.queue.shift()!;
-      client.queuedBytes -= frame.length;
+      client.queuedBytes -= frameBytes(frame);
       if (!this.writeRaw(client, frame)) return; // drain re-armed inside writeRaw
     }
   }

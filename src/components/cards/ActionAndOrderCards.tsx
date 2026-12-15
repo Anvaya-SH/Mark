@@ -23,9 +23,10 @@ export const OrderSummaryCard: React.FC<{
   order: OrderSummaryData;
   onPayOrder: () => Promise<void>;
 }> = ({ order, onPayOrder }) => {
+  if (!order || typeof order !== 'object' || (!order.merchant && !order.total?.figure)) return null;
   const isPaid = order.status === 'paid';
   const canPay = !isPaid && !order.cancelled && order.status !== 'cancelled' && orderAmountCents(order) !== null;
-  const last4 = order.payment?.markCard?.last4 || '4829';
+  const last4 = order.payment?.markCard?.last4;
 
   return (
     <div
@@ -43,7 +44,7 @@ export const OrderSummaryCard: React.FC<{
       </div>
 
       <div className="my-3 space-y-2.5">
-        {(order.items ?? []).map((item, idx) => (
+        {(Array.isArray(order.items) ? order.items : []).filter((item) => item && typeof item === 'object' && item.name).map((item, idx) => (
           <div key={idx} className="flex items-center gap-3">
             {item.imageUrl && (
               <img
@@ -66,7 +67,7 @@ export const OrderSummaryCard: React.FC<{
       </div>
 
       <div className="space-y-1 border-t border-[var(--stroke-secondary)] pt-2.5 text-[12.5px]" data-testid="table-ledger">
-        {(order.lines ?? []).map((line, i) => (
+        {(Array.isArray(order.lines) ? order.lines : []).filter((line) => line && typeof line === 'object').map((line, i) => (
           <div key={i} className="flex justify-between gap-2 text-[var(--text-secondary)]">
             <span className="min-w-0 truncate" title={line.label}>{line.label}</span>
             <span className="shrink-0 tabular-nums">{line.amount}</span>
@@ -89,7 +90,7 @@ export const OrderSummaryCard: React.FC<{
             onConfirm={onPayOrder}
             onConfirmError={(err) => toast.error(err instanceof Error ? err.message : 'Payment failed.')}
           >
-            {`Slide to pay •••• ${last4}`}
+            {last4 ? `Slide to pay •••• ${last4}` : 'Slide to pay'}
           </SlideToConfirm>
         </div>
       )}
@@ -103,7 +104,7 @@ export const CallPlanCard: React.FC<{
 }> = ({ plan, onEndCall }) => {
   const [playing, setPlaying] = useState(false);
   const [posMs, setPosMs] = useState(0);
-  const durationMs = plan.durationMs || 9500;
+  const durationMs = plan?.durationMs || 9500;
   const audioCtxRef = useRef<AudioContext | null>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -113,6 +114,8 @@ export const CallPlanCard: React.FC<{
       audioCtxRef.current?.close().catch(() => {});
     };
   }, []);
+  if (!plan || typeof plan !== 'object') return null;
+  const transcript = Array.isArray(plan.transcript) ? plan.transcript : [];
 
   const togglePlay = () => {
     if (playing) {
@@ -202,15 +205,15 @@ export const CallPlanCard: React.FC<{
         )}
       </div>
 
-      {plan.transcript.length > 0 && (
+      {transcript.length > 0 && (
         <ol
           data-testid="call-transcript"
           className="mark-scroll mt-3 max-h-[180px] space-y-2 overflow-y-auto rounded-[14px] bg-[var(--cell-bg)] p-3 text-[12.5px]"
         >
-          {plan.transcript.map((line) => (
+          {transcript.map((line) => (
             <li key={line.id} className="flex gap-2">
               <span className="shrink-0 font-semibold text-[var(--text-secondary)]">
-                {line.speaker === 'mark' ? 'Mark:' : `${plan.callee.split(' ')[0]}:`}
+                {line.speaker === 'mark' ? 'Mark:' : `${(plan.callee || 'Caller').split(' ')[0]}:`}
               </span>
               <span className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-primary)]">{line.text}</span>
             </li>
@@ -263,14 +266,17 @@ export const ActionItemsCard: React.FC<{
   title?: string;
   items: ActionItemEntry[];
   onToggle: (itemId: string) => void;
-}> = ({ title, items, onToggle }) => (
+}> = ({ title, items, onToggle }) => {
+  const list = (Array.isArray(items) ? items : []).filter((it) => it && typeof it === 'object' && it.id && it.title);
+  if (list.length === 0) return null;
+  return (
   <div
     className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
     data-testid="action-items-card"
   >
     <div className="mb-2.5 truncate text-[13px] font-medium text-[var(--text-secondary)]" title={title || 'Action Items'}>{title || 'Action Items'}</div>
     <div className="space-y-2.5">
-      {items.map((it) => (
+      {list.map((it) => (
         <div key={it.id} className="flex min-h-11 items-center rounded-[12px] p-1.5 transition-colors hover:bg-[var(--hover-wash)]">
           <Checkbox
             checked={Boolean(it.done)}
@@ -283,15 +289,25 @@ export const ActionItemsCard: React.FC<{
       ))}
     </div>
   </div>
-);
+  );
+};
 
 export const ChoicesCard: React.FC<{
   data: ChoicesData;
   onSubmit: (answers: Record<number, string[]>, summaryText: string) => void;
 }> = ({ data, onSubmit }) => {
-  const [selected, setSelected] = useState<Record<number, string[]>>(data.answers || {});
+  const [selected, setSelected] = useState<Record<number, string[]>>(data?.answers || {});
   const [otherTexts, setOtherTexts] = useState<Record<number, string>>({});
-  const isAnswered = data.state !== 'open';
+  const sig = JSON.stringify({ q: data?.questions ?? null, a: data?.answers ?? null });
+  useEffect(() => {
+    setSelected(data?.answers || {});
+    setOtherTexts({});
+  }, [sig]); // eslint-disable-line react-hooks/exhaustive-deps
+  const questions = (Array.isArray(data?.questions) ? data.questions : []).filter(
+    (q) => q && typeof q === 'object' && typeof q.question === 'string' && q.question.trim(),
+  );
+  const isAnswered = data?.state !== 'open';
+  if (!data || questions.length === 0) return null;
 
   const toggle = (qIdx: number, label: string, multi?: boolean) => {
     if (isAnswered) return;
@@ -326,11 +342,11 @@ export const ChoicesCard: React.FC<{
       className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
       data-testid="choices-card"
     >
-      {data.questions.map((q, qIdx) => (
-        <div key={qIdx} className="space-y-2.5">
+      {questions.map((q, qIdx) => (
+        <div key={qIdx} className="space-y-2.5 [&:not(:first-child)]:mt-4">
           <div className="text-[13.5px] font-medium text-[var(--text-primary)]">{q.question}</div>
           <div className="space-y-2">
-            {q.choices.map((c) => {
+            {(Array.isArray(q.choices) ? q.choices : []).filter((c) => c && typeof c === 'object' && c.label).map((c) => {
               const active = (selected[qIdx] || []).includes(c.label);
               return (
                 <div
@@ -387,7 +403,9 @@ export const ChoicesCard: React.FC<{
 export const ConnectConnectorCard: React.FC<{
   connector: { id: string; name: string; reason: string; connected?: boolean };
   onConnect: (id: string) => void;
-}> = ({ connector, onConnect }) => (
+}> = ({ connector, onConnect }) => {
+  if (!connector || typeof connector !== 'object' || !connector.id || !connector.name) return null;
+  return (
   <div className="mt-1.5 w-full max-w-[420px] rounded-[20px] border border-[var(--stroke-primary)] surface-panel p-4" data-testid="connect-connector-card">
     <div className="flex items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-2.5">
@@ -410,16 +428,20 @@ export const ConnectConnectorCard: React.FC<{
       </Button>
     </div>
   </div>
-);
+  );
+};
 
-export const DeclinedCard: React.FC<{ reason?: string }> = ({ reason }) => (
+export const DeclinedCard: React.FC<{ reason?: string }> = ({ reason }) => {
+  if (typeof reason !== 'string' || !reason.trim()) return null;
+  return (
   <div
     className="mt-1.5 w-full max-w-[420px] rounded-[18px] border border-[var(--stroke-primary)] surface-panel p-3.5"
     data-testid="declined-card"
   >
     <div className="flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
       <HugeiconsIcon icon={AlertCircleIcon} className="size-4 shrink-0 text-[var(--system-red)]" />
-      <span className="min-w-0 [overflow-wrap:anywhere]">{reason || 'This request could not be completed.'}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{reason}</span>
     </div>
   </div>
-);
+  );
+};

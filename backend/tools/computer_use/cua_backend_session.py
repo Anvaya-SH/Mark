@@ -157,8 +157,15 @@ def _cli_result(parsed: Any, shot_file: Optional[str]) -> dict[str, Any]:
                 logger.warning("cua-driver CLI fallback: screenshot %s is %d bytes, over the %d-byte cap; omitting it", fpath, shot_size, _MAX_SCREENSHOT_FILE_BYTES)
                 shot_note = f"[screenshot omitted: {shot_size:,} bytes exceeds {_MAX_SCREENSHOT_FILE_BYTES:,} byte cap]"
             else:
+                # Read at most cap+1: the stat above can be raced by a growing
+                # file, and fh.read() would buffer the whole growth unbounded.
                 with open(fpath, "rb") as fh:
-                    shot = base64.b64encode(fh.read()).decode("ascii")
+                    raw_shot = fh.read(_MAX_SCREENSHOT_FILE_BYTES + 1)
+                if len(raw_shot) > _MAX_SCREENSHOT_FILE_BYTES:
+                    logger.warning("cua-driver CLI fallback: screenshot %s grew past the %d-byte cap while reading; omitting it", fpath, _MAX_SCREENSHOT_FILE_BYTES)
+                    shot_note = f"[screenshot omitted: exceeds {_MAX_SCREENSHOT_FILE_BYTES:,} byte cap]"
+                else:
+                    shot = base64.b64encode(raw_shot).decode("ascii")
         except Exception as e:
             logger.debug("cua-driver CLI fallback: failed reading %s: %s", fpath, e)
     data: Any = parsed.get("tree_markdown")
