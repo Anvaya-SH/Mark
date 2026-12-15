@@ -114,7 +114,7 @@ class TaskModeCase(unittest.TestCase):
         self._patches = [
             patch.object(
                 mark_api, "_detect_provider_credentials",
-                return_value={"hasLlmKey": True, "antigravityOAuthConnected": False, "agyBin": None},
+                return_value={"hasLlmKey": True},
             ),
             patch.object(mark_api, "_ensure_wayland_env"),
             patch.object(mark_api, "_ensure_mark_core_toolset"),

@@ -187,6 +187,15 @@ async function launchFresh(gen: number): Promise<any> {
   const launchOptions: Record<string, unknown> = {
     headless: true,
     viewport: { width: 1366, height: 860 },
+    firefoxUserPrefs: {
+      // Brave is the only search engine inside this browser (set when the
+      // bundled Firefox knows it; the app-level omnibox rewrite in
+      // agentBrowser.ts is the guaranteed path regardless).
+      'browser.search.defaultenginename': 'Brave',
+      'browser.search.selectedEngine': 'Brave',
+      'keyword.enabled': true,
+      'browser.startup.homepage': 'about:blank',
+    },
   };
   let ctx: any;
   try {

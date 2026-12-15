@@ -173,6 +173,9 @@ interface ChatViewProps {
     opts?: { replyToMessageId?: string; attachments?: AttachmentItem[]; mode?: 'task'; workflowId?: string }
   ) => Promise<boolean | void>;
   onOpenBrowserForLearn?: () => void;
+  /** Expand opens the actual live browser workspace (not the screenshot
+   *  lightbox) when wired by the host; lightbox is the fallback. */
+  onOpenBrowserWorkspace?: () => void;
   learnReview?: { steps: LearnedWorkflowStep[]; suggestedInstructions?: string; nonce: number } | null;
   onSubmitChoices: (msgId: string, answers: Record<number, string[]>, summaryText: string) => void;
   onToggleActionItem: (msgId: string, itemId: string) => void;
@@ -211,7 +214,7 @@ function formatDateDivider(iso: string): string {
 type MessageActions = Pick<ChatViewProps,
   | 'onSendMessage' | 'onSubmitChoices' | 'onToggleActionItem' | 'onPayOrder' | 'onEndCall'
   | 'onOpenSite' | 'onConnectConnector' | 'onOpenScheduledTask' | 'onOpenConnectors'
-  | 'onEditMessage' | 'onDeleteMessage'
+  | 'onEditMessage' | 'onDeleteMessage' | 'onOpenBrowserWorkspace'
 >;
 
 interface MessageRowProps {
@@ -231,17 +234,20 @@ interface MessageRowProps {
   setInspectedRuns: (runs: ToolRunStep[] | null) => void;
   setScreenshotLightbox: (url: string | null) => void;
   setDismissedCompShots: React.Dispatch<React.SetStateAction<Set<string>>>;
+  /** Newest browser receipt in the transcript: shown as a live preview
+   *  (poster fallback) instead of a static screenshot. */
+  isLatestBrowserShot?: boolean;
 }
 
 const MessageRow = React.memo(function MessageRow({
   msg, quoted, divider, highlighted, copied, screenshotDismissed, isNewArrival, reduceMotion,
   lastUser, waitingForReply, actions, setReplyTo, setCopiedId, setInspectedRuns,
-  setScreenshotLightbox, setDismissedCompShots,
+  setScreenshotLightbox, setDismissedCompShots, isLatestBrowserShot,
 }: MessageRowProps) {
   const {
     onSendMessage, onSubmitChoices, onToggleActionItem, onPayOrder, onEndCall,
     onOpenSite, onConnectConnector, onOpenScheduledTask, onOpenConnectors,
-    onEditMessage, onDeleteMessage,
+    onEditMessage, onDeleteMessage, onOpenBrowserWorkspace,
   } = actions;
   const [receiptUndone, setReceiptUndone] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
@@ -564,6 +570,10 @@ const MessageRow = React.memo(function MessageRow({
         {/* Computer-Use, Handoff² Batch & Vault Approval Receipts */}
         {!isUser && (() => {
           const meta = getMessageMetadata(msg);
+          const openExpandedPreview = () => {
+            if (onOpenBrowserWorkspace) onOpenBrowserWorkspace();
+            else setScreenshotLightbox(meta?.computerUseScreenshot || null);
+          };
           const hasReceipts =
             meta?.computerUseScreenshot ||
             (meta?.toolEvents && meta.toolEvents.length > 0) ||
@@ -648,7 +658,30 @@ const MessageRow = React.memo(function MessageRow({
                   </span>
                 </div>
               )}
-              {meta.computerUseScreenshot && !screenshotDismissed && (
+              {meta.computerUseScreenshot && !screenshotDismissed && isLatestBrowserShot && (
+                <div className={`relative w-full ${onOpenBrowserWorkspace ? 'cursor-pointer' : ''}`} data-testid="computer-preview-card-live" onClick={onOpenBrowserWorkspace ? () => onOpenBrowserWorkspace() : undefined}>
+                  <LiveBrowserPreview posterSrc={meta.computerUseScreenshot} />
+                  <div className="absolute right-3 bottom-3 z-10 flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Expand computer preview"
+                      className="flex size-9 items-center justify-center rounded-full bg-white/90 text-neutral-900 shadow-sm transition-transform active:scale-95"
+                      onClick={(e) => { e.stopPropagation(); openExpandedPreview(); }}
+                    >
+                      <MarkExtendIcon size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Dismiss computer preview"
+                      className="flex size-9 items-center justify-center rounded-full bg-white/90 text-neutral-900 shadow-sm transition-transform active:scale-95"
+                      onClick={(e) => { e.stopPropagation(); setDismissedCompShots((prev) => new Set(prev).add(msg.id)); }}
+                    >
+                      <MarkCloseIcon size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {meta.computerUseScreenshot && !screenshotDismissed && !isLatestBrowserShot && (
                 <motion.div
                   initial={isNewArrival ? { opacity: 0, y: 10, scale: 0.99, filter: 'blur(4px)' } : false}
                   animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
@@ -659,11 +692,11 @@ const MessageRow = React.memo(function MessageRow({
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => setScreenshotLightbox(meta.computerUseScreenshot || null)}
+                    onClick={() => openExpandedPreview()}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setScreenshotLightbox(meta.computerUseScreenshot || null);
+                        openExpandedPreview();
                       }
                     }}
                     aria-label="Preview Computer Use capture"
@@ -690,7 +723,7 @@ const MessageRow = React.memo(function MessageRow({
                       className="flex size-9 items-center justify-center rounded-full bg-white/90 text-neutral-900 shadow-sm transition-transform active:scale-95"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setScreenshotLightbox(meta.computerUseScreenshot || null);
+                        openExpandedPreview();
                       }}
                     >
                       <MarkExtendIcon size={16} />
@@ -861,6 +894,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenComputerUseSettings,
   onEditMessage,
   onDeleteMessage,
+  onOpenBrowserWorkspace,
   onOpenBrowserForLearn,
   learnReview,
   blurredForCreatePanel = false,
@@ -1582,7 +1616,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handlers = {
     onSendMessage, onSubmitChoices, onToggleActionItem, onPayOrder, onEndCall,
     onOpenSite, onConnectConnector, onOpenScheduledTask, onOpenConnectors,
-    onEditMessage, onDeleteMessage,
+    onEditMessage, onDeleteMessage, onOpenBrowserWorkspace,
   };
   const latest = useRef(handlers);
   React.useLayoutEffect(() => { latest.current = handlers; });
@@ -1598,6 +1632,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onOpenConnectors: (...args) => latest.current.onOpenConnectors(...args),
     onEditMessage: (...args) => latest.current.onEditMessage?.(...args),
     onDeleteMessage: (...args) => latest.current.onDeleteMessage?.(...args),
+    onOpenBrowserWorkspace: (...args) => latest.current.onOpenBrowserWorkspace?.(...args),
   }), []);
 
   const lastMessageId = messages.at(-1)?.id;
@@ -1622,6 +1657,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? latestTaskRun.status === 'failed' || latestTaskRun.status === 'interrupted' || latestTaskRun.status === 'cancelled'
     : false;
   const today = new Date().toDateString();
+  const lastBrowserShotId = [...messages].reverse().find((m) => m.metadata?.computerUseScreenshot)?.id;
   const messageRows = useMemo(() => {
     let previousDay: string | undefined;
     return messages.map((msg, idx) => {
@@ -1648,10 +1684,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           setInspectedRuns={setInspectedRuns}
           setScreenshotLightbox={setScreenshotLightbox}
           setDismissedCompShots={setDismissedCompShots}
+          isLatestBrowserShot={msg.id === lastBrowserShotId}
         />
       );
     });
-  }, [messages, messageMap, historyLength, reduceMotion, highlightMessageId, copiedId, dismissedCompShots, lastUserMsgId, waitingForReply, actions, today]);
+  }, [messages, messageMap, historyLength, reduceMotion, highlightMessageId, copiedId, dismissedCompShots, lastUserMsgId, waitingForReply, actions, today, lastBrowserShotId]);
   return (
     <div
       className={`home-scene relative flex h-full flex-col transition-[padding] duration-200 [transition-timing-function:var(--ease-scene)] ${

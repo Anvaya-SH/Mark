@@ -1,7 +1,7 @@
 """Mark Launch Capabilities Toolset for Mark Core (Anvaya.sh headless Mark fork).
 
 Registers Mark's launch tools into the central Mark tool registry under the
-``mark`` toolset so any model session running via Mark Core + Google Antigravity
+``mark`` toolset so any model session running via Mark Core
 can invoke Handoff², Wide Research, Specialties, Secured Vault Approvals,
 Memory Dream, Outbound Calls, and Interactive Pages.
 """

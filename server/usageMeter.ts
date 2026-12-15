@@ -124,6 +124,12 @@ export interface UsageState {
    * against the 4-field shape keep working (treated as 0).
    */
   bonusCredits?: number;
+  /**
+   * Own-API usage is not plan-metered: effective total is infinite, the
+   * quota gate always allows, and percent stays 0. Optional (treated as
+   * false) so older stored states keep their finite behaviour.
+   */
+  unlimited?: boolean;
 }
 
 export interface UsageStore {
@@ -172,6 +178,7 @@ function normalizeState(partial?: Partial<UsageState>): UsageState {
     counters: filledCounters(partial?.counters),
     autoTopup: mergedAutoTopup(partial?.autoTopup),
     bonusCredits: nonNegativeFinite(partial?.bonusCredits),
+    unlimited: partial?.unlimited === true,
   };
 }
 
@@ -182,6 +189,7 @@ function cloneState(state: UsageState): UsageState {
     counters: { ...state.counters },
     autoTopup: { ...state.autoTopup },
     bonusCredits: state.bonusCredits ?? 0,
+    unlimited: state.unlimited === true,
   };
 }
 
@@ -197,9 +205,10 @@ export function createInMemoryUsageStore(initial?: Partial<UsageState>): UsageSt
 }
 
 /** Default port instance used when registerUsageMeter deps omit a store. Not persistent — integration should inject a db-backed store. */
-export const defaultUsageStore: UsageStore = createInMemoryUsageStore();
+export const defaultUsageStore: UsageStore = createInMemoryUsageStore({ unlimited: true });
 
 export function effectiveCreditTotal(state: UsageState): number {
+  if (state.unlimited === true) return Infinity;
   return planCredits(state.planId) + nonNegativeFinite(state.bonusCredits);
 }
 
@@ -474,11 +483,13 @@ async function considerAutoTopupLocked(
 export interface UsageSnapshot {
   planId: MarkPlanId;
   plan: MarkPlanDefinition;
-  totalCredits: number;
+  /** Null when unlimited (own-API usage has no cap); JSON-safe counterpart of the infinite effective total. */
+  totalCredits: number | null;
   baseCredits: number;
   bonusCredits: number;
   usedCredits: number;
-  remainingCredits: number;
+  remainingCredits: number | null;
+  unlimited: boolean;
   percent: number;
   /** Rounded percent, matching BillingSummary.usagePercent convention. */
   usagePercent: number;
@@ -501,16 +512,18 @@ export function usageSnapshot(state: UsageState): UsageSnapshot {
   const used = nonNegativeFinite(state.usedCredits);
   const counterCreditsTotal = METER_SUBSYSTEMS.reduce((sum, s) => sum + creditsBySubsystem[s], 0);
   const bonus = nonNegativeFinite(state.bonusCredits);
-  const total = plan.baseCredits + bonus;
+  const unlimited = state.unlimited === true;
+  const total = unlimited ? Infinity : plan.baseCredits + bonus;
   const percent = total > 0 ? (used / total) * 100 : 100;
   return {
     planId,
     plan: { ...plan },
-    totalCredits: total,
+    totalCredits: unlimited ? null : total,
     baseCredits: plan.baseCredits,
     bonusCredits: bonus,
     usedCredits: used,
-    remainingCredits: Math.max(0, total - used),
+    remainingCredits: unlimited ? null : Math.max(0, total - used),
+    unlimited,
     percent,
     usagePercent: Math.round(percent),
     counters,
@@ -560,7 +573,7 @@ export function registerUsageMeter(app: Express, deps: UsageMeterDeps = {}): { s
         const snapshot = usageSnapshot(store.getState());
         res.json({
           ...result,
-          quotaExceeded: snapshot.usedCredits > snapshot.totalCredits,
+          quotaExceeded: snapshot.totalCredits === null ? false : snapshot.usedCredits > snapshot.totalCredits,
           snapshot,
         });
       }

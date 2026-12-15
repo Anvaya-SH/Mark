@@ -41,8 +41,17 @@ describe('Mark agent browser (CDP supervisor)', () => {
     expect(normalizeBrowserUrl('')).toBe('');
     expect(normalizeBrowserUrl('localhost:3000/path')).toBe('http://localhost:3000/path');
     expect(normalizeBrowserUrl('127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
-    expect(normalizeBrowserUrl('weather in Paris')).toBe('https://duckduckgo.com/?q=weather%20in%20Paris');
-    expect(normalizeBrowserUrl('hello')).toBe('https://duckduckgo.com/?q=hello');
+    expect(normalizeBrowserUrl('weather in Paris')).toBe('https://search.brave.com/search?q=weather%20in%20Paris');
+    expect(normalizeBrowserUrl('hello')).toBe('https://search.brave.com/search?q=hello');
+  });
+
+  it('rewrites Google/Bing/DDG search URLs to Brave and preserves plain sites', () => {
+    expect(normalizeBrowserUrl('https://www.google.com/search?q=cheap+flights+to+goa')).toBe('https://search.brave.com/search?q=cheap%20flights%20to%20goa');
+    expect(normalizeBrowserUrl('https://www.google.co.uk/search?q=news+today')).toBe('https://search.brave.com/search?q=news%20today');
+    expect(normalizeBrowserUrl('https://www.bing.com/search?q=weather')).toBe('https://search.brave.com/search?q=weather');
+    expect(normalizeBrowserUrl('https://duckduckgo.com/?q=mark+tv')).toBe('https://search.brave.com/search?q=mark%20tv');
+    expect(normalizeBrowserUrl('https://www.google.com/maps/place/Paris')).toBe('https://www.google.com/maps/place/Paris');
+    expect(normalizeBrowserUrl('https://example.com/search?q=onsite')).toBe('https://example.com/search?q=onsite');
   });
 
   it('reports active only while connected with a page and recent activity', () => {
@@ -157,7 +166,10 @@ describe('Mark agent browser (CDP supervisor)', () => {
     expect(sup).toContain("sendZenCommand({ action: 'sync_from_zen' }");
     const modal = fs.readFileSync(path.join(process.cwd(), 'src/components/SovereignWorkspaceModal.tsx'), 'utf8');
     expect(modal).not.toContain('Open Firefox');
-    expect(modal).toContain('its own Chromium, synced with Zen');
+    // The old workspace header (incl. the Chromium subtitle) was replaced
+    // by the in-view browser chrome; the workspace wires tool-tab shortcuts.
+    expect(modal).toContain('onOpenToolTab');
+    expect(modal).not.toContain('its own Chromium, synced with Zen');
   });
 
   it('strips leaked DSML tool syntax from replies', () => {
@@ -170,7 +182,7 @@ describe('Mark agent browser (CDP supervisor)', () => {
     expect(stripToolSyntaxLeaks('plain reply, no leaks')).toBe('plain reply, no leaks');
   });
 
-  it('wires the live in-app browser into the workspace pane and Home mini-preview', () => {
+  it('wires the live in-app browser into the workspace pane (no Home panel)', () => {
     const view = fs.readFileSync(path.join(process.cwd(), 'src/components/AgentBrowserView.tsx'), 'utf8');
     expect(view).toContain('agent-browser-viewport');
     expect(view).toContain('home-agent-browser-preview');
@@ -186,8 +198,13 @@ describe('Mark agent browser (CDP supervisor)', () => {
     expect(modal).not.toContain('setBrowserScreenshot');
 
     const rail = fs.readFileSync(path.join(process.cwd(), 'src/components/HomeRail.tsx'), 'utf8');
-    expect(rail).toContain('agentBrowserActive');
-    expect(rail).toContain('<AgentBrowserView compact');
+    // The browser panel was removed from Home entirely (no mini preview,
+    // no status poll): the browser lives in the workspace pane and chat.
+    expect(rail).not.toContain('agentBrowserActive');
+    expect(rail).not.toContain('<AgentBrowserView compact');
+    expect(view).toContain('browser-chrome');
+    expect(view).toContain('browser-home');
+    expect(view).toContain('Search with Brave or enter a URL');
 
     const supervisor = fs.readFileSync(path.join(process.cwd(), 'server/agentBrowser.ts'), 'utf8');
     expect(supervisor).toContain('Page.captureScreenshot');

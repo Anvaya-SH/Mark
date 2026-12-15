@@ -812,7 +812,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
                 Gemini API Key needed for real-time audio stream
               </div>
               <p>
-                Google Antigravity OAuth powers Mark&apos;s agent harness and does not expose bidirectional live audio WebSockets. Add a Gemini API Key for direct{' '}
+                Live audio needs a direct Gemini connection. Add a Gemini API Key for{' '}
                 <span className="font-medium text-[var(--text-primary)]">{config.liveModel}</span> streaming, or use Push-to-Talk below.
               </p>
               {onOpenApiKeys && (

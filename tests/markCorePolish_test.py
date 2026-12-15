@@ -349,31 +349,12 @@ class SpecialtyIdSanitizeTests(unittest.TestCase):
         self.assertEqual(captured["specialty_id"], "good-spec_1")
 
 
-class FastStreamCapTests(unittest.TestCase):
-    def _run_stream(self, events):
-        with patch.object(mark_api, "_detect_provider_credentials", return_value={"antigravityOAuthConnected": True}), patch.object(mark_api, "_resolve_fast_model", return_value="m"), patch.object(mark_api.antigravity_harness, "iter_agy_completion", return_value=iter(events)):
-            return mark_api._try_run_fast_direct_stream(
-                prompt="hi", history=[], system_prompt=None, model=None,
-                on_delta=lambda d: None,
-            )
-
-    def test_under_cap_returns_text(self):
-        res = self._run_stream([
-            {"type": "delta", "text": "hello "},
-            {"type": "delta", "text": "world"},
-            {"type": "done", "completion": {"model": "m"}},
-        ])
-        self.assertIsNotNone(res)
-        self.assertEqual(res["text"], "hello world")
-
-    def test_over_cap_fails_over_instead_of_returning_bloat(self):
-        chunk = "x" * 600000
-        res = self._run_stream([
-            {"type": "delta", "text": chunk},
-            {"type": "delta", "text": chunk},
-            {"type": "done", "completion": {"model": "m"}},
-        ])
-        self.assertIsNone(res)
+class FastStreamRemovedTests(unittest.TestCase):
+    def test_antigravity_fast_stream_path_is_gone(self):
+        # The agy fast-direct-stream path was removed with the Antigravity
+        # provider; TokenHarbor turns go through _try_run_mark_agent only.
+        self.assertFalse(hasattr(mark_api, "_try_run_fast_direct_stream"))
+        self.assertFalse(hasattr(mark_api, "antigravity_harness"))
 
 
 if __name__ == "__main__":

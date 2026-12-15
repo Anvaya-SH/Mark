@@ -1018,38 +1018,6 @@ export const api = {
     return jsonFetch<{ runs: HandoffRunEntry[] }>(`/api/handoff/runs${qs}`);
   },
 
-  getAntigravityOAuthStatus: () =>
-    jsonFetch<{
-      connected: boolean;
-      email?: string | null;
-      projectId?: string | null;
-      method?: string;
-    }>('/api/auth/antigravity/status'),
-
-  startAntigravityOAuth: () =>
-    jsonFetch<{ ok: boolean; authUrl: string; state: string; redirectUri: string }>(
-      '/api/auth/antigravity/start',
-      { method: 'POST', body: JSON.stringify({}) }
-    ),
-
-  importAntigravityOAuth: (input: string) =>
-    jsonFetch<{
-      ok: boolean;
-      connected: boolean;
-      email?: string | null;
-      projectId?: string | null;
-      error?: string;
-    }>('/api/auth/antigravity/import', {
-      method: 'POST',
-      body: JSON.stringify({ input }),
-    }),
-
-  logoutAntigravityOAuth: () =>
-    jsonFetch<{ ok: boolean; connected: boolean }>('/api/auth/antigravity/logout', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
-
   getCustomProviderStatus: () =>
     jsonFetch<{
       ok: boolean;

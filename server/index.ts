@@ -1,8 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import express, { type Request, type Response } from 'express';
 import cors from 'cors';
 import multer from 'multer';
@@ -174,14 +172,9 @@ import {
 } from './terminalPty.ts';
 import { fetchLiveWeather, unfurlUrl, validateWidgetTsx } from './tools.ts';
 import {
-  completeMarkCoreOAuth,
   ensureMarkCoreRunning,
-  getMarkCoreOAuthStatus,
   getMarkCoreBaseUrl,
   getMarkCoreStatus,
-  importMarkCoreOAuth,
-  logoutMarkCoreOAuth,
-  startMarkCoreOAuth,
   syncMarkSpecialty,
 } from './markCoreClient.ts';
 import { consolidateMemories, containsSensitiveMemory, extractDailyMemories } from './memoryEngine.ts';
@@ -381,67 +374,6 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'mark-api', timestamp: new Date().toISOString(), autonomy: { lastDreamAt: dreamRunStore.latest()?.ranAt ?? null, notificationsUnread: notificationStore.unreadCount() } });
 });
 
-const execFileAsync = promisify(execFile);
-let agyCache: { ts: number; authenticated: boolean; models: { id: string; label: string }[] } | null = null;
-
-app.get('/api/antigravity/status', async (_req, res) => {
-  let oauthStatus: Record<string, unknown> = { connected: false, method: 'omniroute-antigravity-oauth' };
-  if (process.env.MARK_DB_PATH !== ':memory:' && !process.env.VITEST) {
-    try {
-      oauthStatus = await getMarkCoreOAuthStatus();
-    } catch {
-      // keep default disconnected
-    }
-  }
-  if (agyCache && Date.now() - agyCache.ts < 60_000) {
-    res.json({
-      ...agyCache,
-      authenticated: Boolean(agyCache.authenticated || oauthStatus.connected),
-      oauth: oauthStatus,
-    });
-    return;
-  }
-  try {
-    const { stdout } = await execFileAsync('agy', ['models'], { timeout: 12000 });
-    const rankOf = (id: string) => {
-      if (id.endsWith('-low')) return 0;
-      if (id.endsWith('-medium')) return 1;
-      if (id.endsWith('-high')) return 2;
-      if (id.endsWith('-xhigh')) return 3;
-      return 4;
-    };
-    const labelHint = (id: string, base: string) => {
-      if (id.endsWith('-low') && !/fast/i.test(base)) return base.replace('(Low)', '(Low · Fast)');
-      if (id.endsWith('-medium') && !/balanced/i.test(base)) return base.replace('(Medium)', '(Medium · Balanced)');
-      if (id.endsWith('-high') && !/deep/i.test(base)) return base.replace('(High)', '(High · Deep)');
-      return base;
-    };
-    const models = stdout
-      .split('\n')
-      .map((line) => line.replace(/\r/g, '').trim())
-      .filter((line) => /^gemini-|^claude-|^gpt-|^o\d/.test(line))
-      .map((line) => {
-        const [id, ...rest] = line.split(/\t+|\s{2,}/);
-        const cleanId = id.trim();
-        return { id: cleanId, label: labelHint(cleanId, (rest.join(' ') || cleanId).trim()) };
-      })
-      .sort((a, b) => rankOf(a.id) - rankOf(b.id));
-    agyCache = { ts: Date.now(), authenticated: models.length > 0, models };
-    res.json({
-      ...agyCache,
-      authenticated: Boolean(agyCache.authenticated || oauthStatus.connected),
-      oauth: oauthStatus,
-    });
-  } catch {
-    res.json({
-      ts: Date.now(),
-      authenticated: Boolean(oauthStatus.connected),
-      models: [],
-      oauth: oauthStatus,
-    });
-  }
-});
-
 // Custom provider (OpenAI-compatible, e.g. TokenHarbor via Mark agent config)
 app.get('/api/custom-provider/status', (_req, res) => {
   try {
@@ -505,104 +437,6 @@ app.post('/api/custom-provider/test', async (req, res) => {
     // get a generic 502 — the typed CustomProviderError path above keeps
     // its redacted detail, but raw TypeError text must never echo.
     res.status(502).json({ ok: false, error: 'Custom provider test failed. Check the provider configuration and try again.' });
-  }
-});
-
-// OmniRoute-method Google Antigravity OAuth routes (proxied to Mark Core)
-app.get('/api/auth/antigravity/status', async (_req, res) => {
-  try {
-    const status = await getMarkCoreOAuthStatus();
-    res.json(status);
-  } catch (err) {
-    res.json({
-      connected: false,
-      method: 'omniroute-antigravity-oauth',
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-});
-
-app.post('/api/auth/antigravity/start', async (req, res) => {
-  try {
-    const host = req.get('host') || `127.0.0.1:${PORT}`;
-    const proto = req.protocol || 'http';
-    const bodyRedirectUri = (req.body as { redirectUri?: unknown })?.redirectUri;
-    if (bodyRedirectUri !== undefined && typeof bodyRedirectUri !== 'string') {
-      res.status(400).json({ ok: false, error: 'redirectUri must be a string.' });
-      return;
-    }
-    const redirectUri =
-      bodyRedirectUri ||
-      `${proto}://${host}/api/auth/antigravity/callback`;
-    const result = await startMarkCoreOAuth(redirectUri);
-    res.json(result);
-  } catch {
-    res.status(502).json({ ok: false, error: 'Could not start Antigravity sign-in. Mark Core is unavailable.' });
-  }
-});
-
-app.get('/api/auth/antigravity/callback', async (req, res) => {
-  const code = typeof req.query.code === 'string' ? req.query.code : '';
-  const state = typeof req.query.state === 'string' ? req.query.state : undefined;
-  const errParam = typeof req.query.error === 'string' ? req.query.error : '';
-  if (errParam) {
-    res.status(400).send(`<h2>Google Antigravity OAuth denied</h2><p>${escapeHtml(errParam)}</p>`);
-    return;
-  }
-  if (!code) {
-    res.status(400).send('<h2>Missing OAuth authorization code</h2>');
-    return;
-  }
-  try {
-    const host = req.get('host') || `127.0.0.1:${PORT}`;
-    const proto = req.protocol || 'http';
-    const result = await completeMarkCoreOAuth({
-      code,
-      state,
-      redirectUri: `${proto}://${host}/api/auth/antigravity/callback`,
-    });
-    agyCache = null;
-    sseBroker.broadcastUserEvent('antigravity_oauth_updated', { connected: true });
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(`<!DOCTYPE html><html><body style="font-family:Inter,sans-serif;background:#111;color:#f5f5f7;padding:40px;text-align:center">
-      <h2>Google Antigravity OAuth Connected</h2>
-      <p>${escapeHtml(String((result as any).email || 'Authenticated'))} · Project: ${escapeHtml(String((result as any).projectId || 'auto-discovered'))}</p>
-      <p>You can close this tab and return to Mark.</p>
-      <script>setTimeout(() => window.close(), 1200);</script>
-    </body></html>`);
-  } catch {
-    res.status(500).send('<h2>OAuth exchange failed</h2><p>Return to Mark and try connecting again.</p>');
-  }
-});
-
-app.post('/api/auth/antigravity/import', async (req, res) => {
-  const { input, redirectUri } = (req.body || {}) as { input?: string; redirectUri?: string };
-  if (typeof input !== 'string' || !input.trim()) {
-    res.status(400).json({ ok: false, error: 'Callback URL or refresh token is required' });
-    return;
-  }
-  if (redirectUri !== undefined && typeof redirectUri !== 'string') {
-    res.status(400).json({ ok: false, error: 'redirectUri must be a string.' });
-    return;
-  }
-  try {
-    const result = await importMarkCoreOAuth(input.trim(), redirectUri);
-    agyCache = null;
-    sseBroker.broadcastUserEvent('antigravity_oauth_updated', { connected: Boolean(result.connected) });
-    res.json(result);
-  } catch {
-    res.status(400).json({ ok: false, error: 'Import failed. Check the callback URL or refresh token and try again.' });
-  }
-});
-
-app.post('/api/auth/antigravity/logout', async (_req, res) => {
-  try {
-    const result = await logoutMarkCoreOAuth();
-    agyCache = null;
-    sseBroker.broadcastUserEvent('antigravity_oauth_updated', { connected: false });
-    res.json(result);
-  } catch {
-    res.status(502).json({ ok: false, error: 'Could not sign out of Antigravity. Mark Core is unavailable.' });
   }
 });
 
@@ -2264,7 +2098,7 @@ app.patch('/api/preferences', (req, res) => {
     booleanFields.some((f) => body[f] !== undefined && typeof body[f] !== 'boolean') ||
     (body.theme !== undefined && !['auto', 'system', 'dark', 'light'].includes(body.theme as string)) ||
     (body.wallpaperMode !== undefined && !['mountain', 'twilight', 'sky', 'sky-night'].includes(body.wallpaperMode as string)) ||
-    (body.activeProvider !== undefined && !['antigravity', 'mark-core', 'built-in', 'openai', 'anthropic', 'gemini', 'custom'].includes(body.activeProvider as string)) ||
+    (body.activeProvider !== undefined && !['mark-core', 'built-in', 'openai', 'anthropic', 'gemini', 'custom'].includes(body.activeProvider as string)) ||
     (body.computerUseMode !== undefined && !['microvm', 'browser-cdp', 'host'].includes(body.computerUseMode as string)) ||
     (body.browserEngine !== undefined && !['mark', 'chromium-cdp'].includes(body.browserEngine as string)) ||
     (body.apiKeys !== undefined && (!isPlainRecord(body.apiKeys) ||
@@ -2298,7 +2132,8 @@ app.patch('/api/billing', (req, res) => {
     (body.plan !== undefined && !['free', 'pro', 'pro2', 'pro3', 'pro4'].includes(body.plan as string)) ||
     (body.planLabel !== undefined && typeof body.planLabel !== 'string') ||
     (body.multiplier !== undefined && !['1x', '2x', '10x', '20x'].includes(body.multiplier as string)) ||
-    (body.autoTopup !== undefined && typeof body.autoTopup !== 'boolean');
+    (body.autoTopup !== undefined && typeof body.autoTopup !== 'boolean') ||
+    (body.unlimited !== undefined && typeof body.unlimited !== 'boolean');
   if (invalidBilling) {
     res.status(400).json({ error: 'Invalid billing settings.' });
     return;
@@ -2315,16 +2150,16 @@ app.post('/api/billing/plan', (req, res) => {
     return;
   }
   const map = {
-    pro: { planLabel: 'mark pro', totalCredits: 1000, priceMonthly: 20, multiplier: '1x' as const },
-    pro2: { planLabel: 'mark pro²', totalCredits: 5000, priceMonthly: 100, multiplier: '10x' as const },
-    pro3: { planLabel: 'mark pro³', totalCredits: 12000, priceMonthly: 200, multiplier: (multiplier === '20x' ? '20x' : '10x') as '10x' | '20x' },
+    pro: { planLabel: 'mark pro', totalCredits: 1000, priceMonthly: 20, multiplier: '1x' as const, unlimited: true },
+    pro2: { planLabel: 'mark pro²', totalCredits: 5000, priceMonthly: 100, multiplier: '10x' as const, unlimited: false },
+    pro3: { planLabel: 'mark pro³', totalCredits: 12000, priceMonthly: 200, multiplier: (multiplier === '20x' ? '20x' : '10x') as '10x' | '20x', unlimited: false },
   };
   const cfg = map[plan] || map.pro;
   const cur = getBilling();
   const updated = updateBilling({
     plan,
     ...cfg,
-    usagePercent: Math.min(100, Math.round((cur.usedCredits / cfg.totalCredits) * 100)),
+    usagePercent: cfg.unlimited ? 0 : Math.min(100, Math.round((cur.usedCredits / cfg.totalCredits) * 100)),
   });
   sseBroker.broadcastUserEvent('billing_updated');
   res.json(updated);
@@ -3378,7 +3213,6 @@ app.get('/api/live/config', (_req, res) => {
     liveModel,
     vibeFragment: buildVibePromptFragment(),
     wsEndpoint: hasGeminiKey ? `${baseWs}?key=${encodeURIComponent(geminiApiKey)}` : baseWs,
-    antigravitySupportsLiveAudio: false,
     hasGroqKey,
   });
 });

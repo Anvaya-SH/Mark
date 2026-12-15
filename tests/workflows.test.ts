@@ -412,7 +412,7 @@ describe('execution engine', () => {
     expect(String(params.prompt)).toContain('Acme');
     expect(params.hostControlAllowed).toBe(false);
     // model/provider opts are accepted but never forwarded as overrides.
-    expect(params.model).toBe('gemini-4-hydrogen-low');
+    expect(params.model).toBe('deepseek-v4-flash:free');
     expect(params.provider).toBe('antigravity');
     expect(String(params.systemPrompt)).not.toContain('Learned workflow instructions provided because');
     expect(params.cua).toBeUndefined();

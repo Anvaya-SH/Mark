@@ -3,7 +3,7 @@ import { useReducedMotionPreference } from '../lib/perf';
 import { EASE_SCENE } from '../lib/motion';
 
 /**
- * The agent's visible cursor in browser previews (Antigravity-style):
+ * The agent's visible cursor in browser previews:
  * a refined macOS-style pointer that glides between reported positions
  * (600ms so 700ms polls read as one continuous move), pops on physical
  * press, and pulses a ring. The tip sits exactly on the reported point.

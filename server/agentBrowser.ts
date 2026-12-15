@@ -69,10 +69,25 @@ function persistActivity(): void {
   }
 }
 
+/** Brave Search is the only search engine the agent browser may use:
+ * Google/Bing/DDG/Yahoo search URLs are rewritten to Brave (query
+ * preserved) so navigations never land on human-verification walls. */
+export function rewriteSearchEngineUrl(raw: string): string | null {
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+  const isSearchEngine = /^google\./.test(host) || host === 'duckduckgo.com' || host === 'bing.com' || host === 'search.yahoo.com' || host === 'ecosia.org' || host === 'startpage.com';
+  if (!isSearchEngine) return null;
+  const q = u.searchParams.get('q') || u.searchParams.get('query') || u.searchParams.get('text') || u.searchParams.get('p');
+  const isSearchPath = /^\/search\b/.test(u.pathname) || /^\/$/.test(u.pathname) && host === 'duckduckgo.com';
+  if (!q && !isSearchPath) return null;
+  return q ? `https://search.brave.com/search?q=${encodeURIComponent(q)}` : 'https://search.brave.com/';
+}
+
 export function normalizeBrowserUrl(input: string): string {
   const trimmed = String(input || '').trim();
   if (!trimmed) return '';
-  if (/^(https?:|about:|data:|file:)/i.test(trimmed)) return trimmed;
+  if (/^(https?:|about:|data:|file:)/i.test(trimmed)) return rewriteSearchEngineUrl(trimmed) ?? trimmed;
   // Treat a hostname (including local development servers) as navigation;
   // everything else is a search rather than a malformed URL.
   if (!/\s/.test(trimmed) && /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])(?::\d+)?(?:[/?#]|$)/i.test(trimmed)) {
@@ -81,7 +96,7 @@ export function normalizeBrowserUrl(input: string): string {
   if (!/\s/.test(trimmed) && /^[^/:?#]+\.[^/:?#]+(?::\d+)?(?:[/?#]|$)/.test(trimmed)) {
     return `https://${trimmed}`;
   }
-  return `https://duckduckgo.com/?q=${encodeURIComponent(trimmed)}`;
+  return `https://search.brave.com/search?q=${encodeURIComponent(trimmed)}`;
 }
 
 export function computeAgentBrowserActive(args: {

@@ -614,6 +614,8 @@ export interface BillingSummary {
   resetsInHours: number;
   autoTopup: boolean;
   priceMonthly: number;
+  /** Own-API usage is not plan-metered: no credit cap, no reset (∞). */
+  unlimited?: boolean;
 }
 
 export type ComputerUseMode = 'microvm' | 'browser-cdp' | 'host';
@@ -632,7 +634,7 @@ export const TOKENHARBOR_PROVIDER_PRESET: Required<CustomProviderConfig> = {
   slug: 'tokenharbor',
   baseUrl: 'https://tokenharbor.ai/v1',
   keyEnv: 'MARK_CUSTOM_TOKENHARBOR_AI_A6EC2F6B_API_KEY',
-  model: 'deepseek-v4.1-flash:free',
+  model: 'deepseek-v4-flash:free',
 };
 
 export interface UserPreferences {
@@ -651,7 +653,7 @@ export interface UserPreferences {
   skySimWmoCode: number | null; // null = live weather
   skySimCloud: number | null;
   soulPrompt: string;
-  activeProvider: 'antigravity' | 'mark-core' | 'built-in' | 'openai' | 'anthropic' | 'gemini' | 'custom';
+  activeProvider: 'mark-core' | 'built-in' | 'openai' | 'anthropic' | 'gemini' | 'custom';
   activeModel: string;
   customProvider?: CustomProviderConfig;
   liveModel?: string;
@@ -941,7 +943,6 @@ export interface LiveSessionConfig {
   geminiApiKey?: string;
   liveModel: string;
   wsEndpoint: string;
-  antigravitySupportsLiveAudio: boolean;
   hasGroqKey: boolean;
 }
 

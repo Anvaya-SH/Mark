@@ -239,7 +239,7 @@ def plan_action_batch(
     return {
         "batchId": f"handoff-{uuid.uuid4().hex[:10]}",
         "mode": mode,
-        "oauthProvider": "google-antigravity",
+        "oauthProvider": "tokenharbor",
         "actions": actions,
         "estimatedSteps": len(actions),
         "batchesSaved": max(0, len(actions) - 1),

@@ -9,10 +9,14 @@ import {
   considerAutoTopup,
   createInMemoryUsageStore,
   defaultUsageStore,
+  effectiveCreditTotal,
   planCredits,
   recordUsage,
   registerUsageMeter,
+  remainingCredits,
   resolvePlanId,
+  usagePercentOf,
+  usageSnapshot,
 } from '../server/usageMeter.ts';
 
 const FIXED_NOW = '2026-12-12T00:00:00.000Z';
@@ -338,5 +342,51 @@ describe('registerUsageMeter routes', () => {
     expect(invalid.statusCode).toBe(400);
     expect(invalid.body.error).toBe('invalid_auto_topup_config');
     expect(store.getState().autoTopup).toMatchObject({ enabled: true, amountCents: 500, ceilingCents: 1000 });
+  });
+});
+describe('unlimited (own-API) usage', () => {
+  it('effective total is infinite and the gate always allows, even far past any plan cap', () => {
+    const store = createInMemoryUsageStore({ unlimited: true, planId: 'pro2', usedCredits: 999_999 });
+    expect(effectiveCreditTotal(store.getState())).toBe(Infinity);
+    expect(remainingCredits(store.getState())).toBe(Infinity);
+    expect(checkUsage('research', store, 10_000).allowed).toBe(true);
+    expect(usagePercentOf(store.getState())).toBe(0);
+  });
+
+  it('snapshot is JSON-safe: null totals, unlimited flag, zero percent', () => {
+    const store = createInMemoryUsageStore({ unlimited: true, planId: 'pro2', usedCredits: 1234 });
+    const snap = usageSnapshot(store.getState());
+    expect(snap.unlimited).toBe(true);
+    expect(snap.totalCredits).toBeNull();
+    expect(snap.remainingCredits).toBeNull();
+    expect(snap.percent).toBe(0);
+    expect(snap.usagePercent).toBe(0);
+    expect(() => JSON.stringify(snap)).not.toThrow();
+    expect(JSON.stringify(snap)).not.toContain('nullx'); // sanity: serializes
+  });
+
+  it('recordUsage keeps counting used credits with percent 0 and never quota-blocks', () => {
+    const store = createInMemoryUsageStore({ unlimited: true, planId: 'free' });
+    const r1 = recordUsage('message', store);
+    expect(r1.usedCredits).toBe(4);
+    expect(r1.percent).toBe(0);
+    expect(r1.remainingCredits).toBe(Infinity);
+    const snap = usageSnapshot(store.getState());
+    expect(snap.usedCredits).toBe(4);
+    expect(snap.unlimited).toBe(true);
+  });
+
+  it('finite stores are unaffected (unlimited defaults false)', () => {
+    const store = createInMemoryUsageStore({ planId: 'free', usedCredits: 999_999 });
+    expect(store.getState().unlimited).toBe(false);
+    expect(effectiveCreditTotal(store.getState())).toBe(1000);
+    expect(checkUsage('message', store).allowed).toBe(false);
+    const snap = usageSnapshot(store.getState());
+    expect(snap.unlimited).toBe(false);
+    expect(snap.totalCredits).toBe(1000);
+  });
+
+  it('the module default store (agent path) starts unlimited', () => {
+    expect(defaultUsageStore.getState().unlimited).toBe(true);
   });
 });

@@ -283,7 +283,10 @@ describe('ChatView messages — reduced motion and computer-use receipt', () => 
         } as unknown as ChatMessage['metadata'],
       }),
     ]);
-    expect(html).toContain('data-testid="computer-preview-card"');
+    // The newest receipt renders as a live preview (poster fallback while
+    // no browser is connected); older receipts keep the static card.
+    expect(html).toContain('data-testid="computer-preview-card-live"');
+    expect(html).toContain('data-preview-state="poster"');
     expect(html).toContain('aria-label="Dismiss computer preview"');
     expect(html).toContain('aria-label="Expand computer preview"');
     expect(html).toContain('Opened example.com');

@@ -128,7 +128,7 @@ function validViewport(preview: AgentBrowserPreview | null | undefined) {
  * failure (no frame, broken frame, disconnect, stale frame) is shown as an
  * honest placeholder instead of a blank box or a stale "live" pill.
  */
-export const LiveBrowserPreview: React.FC<{ className?: string }> = ({ className = '' }) => {
+export const LiveBrowserPreview: React.FC<{ className?: string; posterSrc?: string }> = ({ className = '', posterSrc }) => {
   const [preview, setPreview] = useState<AgentBrowserPreview | null>(null);
   const [fetchFailed, setFetchFailed] = useState(false);
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
@@ -190,8 +190,6 @@ export const LiveBrowserPreview: React.FC<{ className?: string }> = ({ className
     nowMs,
   });
 
-  if (state.kind === 'hidden') return null;
-
   const verificationRequired = Boolean(preview?.verificationRequired);
   const cursor = preview?.cursor;
   const hasCursor = Boolean(cursor && cursor.width > 0 && cursor.height > 0);
@@ -199,6 +197,33 @@ export const LiveBrowserPreview: React.FC<{ className?: string }> = ({ className
   const vp = validViewport(aspectPreview);
   const aspectRatio = vp ? `${vp.width} / ${vp.height}` : '16 / 10';
   const isLive = state.kind === 'live';
+
+  // Poster mode (completed-run receipt): until a live frame actually
+  // arrives, show the run's final screenshot instead of a blank box —
+  // and once the browser disconnects, fall back to it honestly.
+  if (!isLive && posterSrc && !hasShownFrame) {
+    return (
+      <div
+        className={`relative w-full overflow-hidden rounded-[24px] border border-[var(--stroke-primary)] bg-[var(--cell-bg)] ${className}`}
+        data-testid="live-browser-preview"
+        data-preview-state="poster"
+      >
+        <div className="relative block w-full" style={{ aspectRatio }}>
+          <img
+            src={posterSrc}
+            alt="Last browser capture"
+            className="absolute inset-0 h-full w-full object-cover object-top"
+            draggable={false}
+            loading="lazy"
+          />
+        </div>
+        <div className="absolute bottom-3 left-3 inline-flex max-w-[75%] items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-[12px] font-medium text-neutral-900 shadow-sm">
+          <span className="truncate">{state.kind === 'hidden' ? 'Last browser capture' : state.label}</span>
+        </div>
+      </div>
+    );
+  }
+  if (state.kind === 'hidden') return null;
 
   return (
     <motion.div

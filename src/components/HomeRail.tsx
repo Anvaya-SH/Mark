@@ -27,8 +27,6 @@ import {
 import { Button } from './ui/Button';
 import { Input } from './ui/fields';
 import { WidgetCard } from './WidgetRuntime';
-import { AgentBrowserView } from './AgentBrowserView';
-import { api } from '../lib/api';
 
 interface HomeRailProps {
   open: boolean;
@@ -42,7 +40,6 @@ interface HomeRailProps {
   onExpandHome: () => void;
   onCollapseHome: () => void;
   onStartConversation?: () => void;
-  onOpenBrowser?: () => void;
   creatingPanel?: boolean;
   onCreatingChange?: (creating: boolean) => void;
   pendingPanelSkeletons?: Array<{ id: string; title?: string }>;
@@ -126,7 +123,6 @@ export const HomeRail: React.FC<HomeRailProps> = ({
   onExpandHome,
   onCollapseHome,
   onStartConversation,
-  onOpenBrowser,
   creatingPanel: controlledCreating,
   onCreatingChange,
   pendingPanelSkeletons = [],
@@ -155,36 +151,6 @@ export const HomeRail: React.FC<HomeRailProps> = ({
   const [exampleIdx, setExampleIdx] = useState(0);
   const [weatherRefreshing, setWeatherRefreshing] = useState(false);
   const [optimisticWorking, setOptimisticWorking] = useState<Record<string, boolean>>({});
-  const [agentBrowserActive, setAgentBrowserActive] = useState(false);
-  const [agentBrowserMode, setAgentBrowserMode] = useState<string | null>(null);
-
-  // While the agent (or user) is driving the agent browser, show its mini preview here in Home.
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    let pending = false;
-    const load = () => {
-      if (document.hidden || pending) return;
-      pending = true;
-      api.getAgentBrowserStatus()
-        .then((s) => {
-          if (!alive) return;
-          setAgentBrowserActive(Boolean(s.active));
-          setAgentBrowserMode(s.mode ?? null);
-        })
-        .catch(() => {})
-        .finally(() => { pending = false; });
-    };
-    load();
-    const id = setInterval(load, 3000);
-    document.addEventListener('visibilitychange', load);
-    return () => {
-      alive = false;
-      clearInterval(id);
-      document.removeEventListener('visibilitychange', load);
-    };
-  }, [open]);
-
   const proactivityCards = (data?.cards || []).filter((c) => c.kind === 'proactivity_card');
   const widgetCards = (data?.cards || []).filter((c) => c.kind === 'widget' && c.presentation);
   const weather = data?.weather;
@@ -440,14 +406,6 @@ export const HomeRail: React.FC<HomeRailProps> = ({
                 />
                 </div>
               ) : null
-            )}
-
-            {/* Live agent-browser mini preview (only while the browser is in use) */}
-            {agentBrowserActive && (
-              <AgentBrowserView compact
-                onOpenFull={onOpenBrowser}
-                browserEngine={agentBrowserMode ? (agentBrowserMode === 'mark-firefox' ? 'mark' : 'chromium-cdp') : undefined}
-              />
             )}
 
             {/* Start a Conversation (Gemini 4 Live) Card */}

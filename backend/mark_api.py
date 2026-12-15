@@ -31,11 +31,7 @@ os.environ.setdefault("HERMES_INTERACTIVE", os.environ.get("MARK_INTERACTIVE", "
 
 import mark_identity  # noqa: E402
 import mark_constants  # noqa: E402
-import antigravity_oauth  # noqa: E402
-import antigravity_harness  # noqa: E402
 import mark_contract  # noqa: E402
-
-antigravity_harness.install_openai_shim_if_missing()
 
 _ACTIVE_PORT = int(os.environ.get("MARK_CORE_PORT", "3101"))
 
@@ -618,28 +614,16 @@ def _detect_provider_credentials() -> dict[str, Any]:
         TOKENHARBOR_DEFAULT_KEY_ENV,
     )
     present = [k for k in env_keys if os.environ.get(k)]
-    oauth_status = antigravity_oauth.get_oauth_status()
-    agy_bin = shutil.which("agy") or (
-        str(Path.home() / ".local" / "bin" / "agy")
-        if (Path.home() / ".local" / "bin" / "agy").exists()
-        else None
-    )
     return {
         "configuredEnvKeys": present,
         "hasLlmKey": len(present) > 0,
-        "antigravityOAuthConnected": bool(oauth_status.get("connected")),
-        "antigravityEmail": oauth_status.get("email"),
-        "antigravityProjectId": oauth_status.get("projectId"),
-        "oauthMethod": oauth_status.get("method"),
-        "agyAvailable": bool(agy_bin),
-        "agyBin": agy_bin,
         "markHome": str(mark_constants.get_mark_home()),
     }
 
 
 TOKENHARBOR_DEFAULT_KEY_ENV = "MARK_CUSTOM_TOKENHARBOR_AI_A6EC2F6B_API_KEY"
 TOKENHARBOR_DEFAULT_BASE_URL = "https://tokenharbor.ai/v1"
-TOKENHARBOR_DEFAULT_MODEL = "deepseek-v4.1-flash:free"
+TOKENHARBOR_DEFAULT_MODEL = "deepseek-v4-flash:free"
 
 
 def _read_mark_env_value(key_env: str) -> str:
@@ -718,7 +702,6 @@ def _warmup_imports() -> None:
         import memory_extractor  # noqa: F401
         import computer_use_bridge  # noqa: F401
         import handoff_engine  # noqa: F401
-        import antigravity_oauth  # noqa: F401
         # Pure definition prewarm: computing both tool-definition variants now
         # moves upstream's first-construction check/config work off the first
         # user turn (measured ~1.7s). No generation calls; the only lazy side
@@ -804,8 +787,8 @@ def get_identity_payload() -> dict[str, Any]:
         "engine": "mark-core",
         "upstreamRepo": "NousResearch/hermes-agent",
         "upstreamRevision": "f0c5acbde9890a2c1bcc544ef94f52c7d72e482d",
-        "harnessEngine": "mark-fork-via-antigravity",
-        "oauthProviders": ["google-antigravity"],
+        "harnessEngine": "mark-core",
+        "oauthProviders": ["tokenharbor"],
         "capabilities": [
             "handoffV2",
             "actionBatching",
@@ -875,101 +858,9 @@ def _needs_mark_tool_loop(prompt: str, project_path: str | None, allow_tools: bo
 
 def _resolve_fast_model(model: str | None, prompt: str, needs_tools: bool) -> str:
     raw = str(model or "").strip()
-    if not raw or raw in {"mark-core", "mark-core-v1", "antigravity"}:
-        return antigravity_harness.DEFAULT_AGY_MODEL
-    if raw == "gemini-4-hydrogen-medium" and not needs_tools and len(prompt) <= 140:
-        return "gemini-4-hydrogen-low"
+    if not raw or raw in {"mark-core", "mark-core-v1"}:
+        return TOKENHARBOR_DEFAULT_MODEL
     return raw
-
-
-FAST_STREAM_MAX_CHARS = 1_000_000
-
-
-def _try_run_fast_direct_stream(
-    *,
-    prompt: str,
-    history: list[dict[str, Any]],
-    system_prompt: str | None,
-    model: str | None,
-    on_delta: Any = None,
-) -> dict[str, Any] | None:
-    creds = _detect_provider_credentials()
-    if not (creds.get("antigravityOAuthConnected") or creds.get("agyAvailable")):
-        return None
-    eff_model = _resolve_fast_model(model, prompt, False)
-    messages: list[dict[str, Any]] = []
-    compact_sys = (
-        (system_prompt or "").strip()
-        or (
-            "You are Mark by Anvaya.sh — ultra-capable personal OS with Mark-grade execution seriousness and natural Gen Z energy. "
-            "Keep chat bubbles to 1-3 crisp, direct sentences. No robotic filler or 'sir'; lead with the real answer or takeaway."
-        )
-    )
-    gen_ui_hint = (
-        '\n\nGenerative UI Cards: When comparing options, metrics, milestones, or briefs, output a ```mark-card JSON block cleanly: '
-        '{"content":"1-2 sentence takeaway","presentation":...} supporting kinds: '
-        '"table", "summary" (title, origin, docType, markdown), "metrics" (title, metrics:[{label,value,delta,trend}]), '
-        '"timeline" (title, timeline:[{time,title,detail,status}]), "chart" (title, chart:{kind,unit,points:[{label,value}]}), '
-        '"action_items", "code", "choices", "text_template", "quiz" (quiz:{questions:[{question,options,answer}]}), '
-        '"itinerary" (itinerary:{destination,days:[{day,items:[{time,title}]}]}), "pros_cons" (prosCons:{pros,cons,verdict}), '
-        '"faq" (faq:{items:[{q,a}]}), "kanban" (kanban:{columns:[{id,title,cards:[{title}]}]}), "steps" (steps:{steps:[{title,detail,minutes}]}), '
-        '"countdown" (countdown:{targetAt}), "poll" (poll:{question,options:[{label,votes}]}), "rating" (rating:{question,max}), '
-        '"form" (form:{fields:[{name,label,type,options,required}]}), "places" (places:{places:[{name,detail,url,rating}]}), '
-        '"playlist" (playlist:{tracks:[{title,artist,duration,url}]}), "video" (video:{url}), "diff" (diff:{lines:[{type,text}]}), '
-        '"quote" (quote:{text,author}), "outline" (outline:{nodes:[{title,children}]}). '
-        'Question asking: if specs that change the answer are missing (dates/budget/audience), do not guess — content one line + a "choices" card with 2-3 questions, 2-4 options each; the user answers inline.'
-    )
-    messages.append({"role": "system", "content": (compact_sys + gen_ui_hint)[:3400]})
-    for item in history[-6:]:
-        role = "assistant" if item.get("role") == "assistant" else "user"
-        c = str(item.get("content") or "").strip()
-        if c:
-            messages.append({"role": role, "content": c[:1200]})
-    messages.append({"role": "user", "content": prompt})
-
-    chunks: list[str] = []
-    stored_chars = 0
-    overflow = False
-    final_completion: dict[str, Any] | None = None
-    try:
-        for ev in antigravity_harness.iter_agy_completion({"model": eff_model, "messages": messages}):
-            if ev.get("type") == "delta":
-                delta = str(ev.get("text") or "")
-                if delta:
-                    if stored_chars + len(delta) > FAST_STREAM_MAX_CHARS:
-                        # Bound retained output: keep draining the
-                        # iterator, then fail over cleanly below
-                        # instead of returning a bloated/truncated text.
-                        overflow = True
-                        continue
-                    chunks.append(delta)
-                    stored_chars += len(delta)
-                    if on_delta is not None:
-                        on_delta(delta)
-            elif ev.get("type") == "done":
-                final_completion = ev.get("completion")
-    except Exception as exc:
-        print(f"[mark_api] Fast direct stream fallback: {exc}", file=sys.stderr)
-        return None
-
-    if overflow:
-        print(
-            f"[mark_api] Fast direct stream exceeded {FAST_STREAM_MAX_CHARS} chars; failing over cleanly",
-            file=sys.stderr,
-        )
-        return None
-    text = "".join(chunks).strip()
-    if not text and isinstance(final_completion, dict):
-        choice_msg = ((final_completion.get("choices") or [{}])[0]).get("message") or {}
-        text = str(choice_msg.get("content") or "").strip()
-    if not text:
-        return None
-    return {
-        "text": text,
-        "toolEvents": [],
-        "modelUsed": (final_completion or {}).get("model") or eff_model,
-        "engine": "mark-core",
-    }
 
 
 def _disabled_mark_toolsets(allow_tools: bool, host_control_allowed: bool) -> list[str] | None:
@@ -1066,8 +957,6 @@ def _try_run_mark_agent(
     cua_token: str | None = None,
 ) -> dict[str, Any] | None:
     creds = _detect_provider_credentials()
-    antigravity_ready = bool(creds.get("antigravityOAuthConnected") or creds.get("agyAvailable"))
-    norm_provider = (provider or "antigravity").strip().lower()
     is_custom = _is_custom_provider_request(provider, custom_provider_name)
     custom_cfg = (
         _resolve_custom_provider_config(
@@ -1081,15 +970,6 @@ def _try_run_mark_agent(
         else {}
     )
     has_custom_key = bool(custom_cfg.get("api_key"))
-    use_antigravity_harness = (
-        not is_custom
-        and antigravity_ready
-        and (
-            norm_provider in {"antigravity", "mark-core", ""}
-            or (not creds["hasLlmKey"])
-            or str(model or "").startswith(("gemini-4-", "gemini-3.", "claude-"))
-        )
-    )
     if is_custom:
         if not has_custom_key:
             print(
@@ -1097,7 +977,7 @@ def _try_run_mark_agent(
                 file=sys.stderr,
             )
             return None
-    elif not use_antigravity_harness and not creds["hasLlmKey"]:
+    elif not creds["hasLlmKey"]:
         return None
 
     _ensure_mark_core_toolset()
@@ -1111,7 +991,6 @@ def _try_run_mark_agent(
 
     try:
         _ensure_wayland_env()
-        antigravity_harness.install_openai_shim_if_missing()
         import run_agent  # type: ignore
 
         session_key = f"mark:{session_id or 'conv-main'}"
@@ -1233,12 +1112,6 @@ def _try_run_mark_agent(
             agent_kwargs["api_mode"] = "chat_completions"
             if custom_cfg.get("model"):
                 agent_kwargs["model"] = custom_cfg["model"]
-        elif use_antigravity_harness:
-            agent_kwargs["base_url"] = f"http://127.0.0.1:{_ACTIVE_PORT}/v1/internal/agy"
-            agent_kwargs["api_key"] = "antigravity-oauth"
-            agent_kwargs["provider"] = "custom"
-            agent_kwargs["api_mode"] = "chat_completions"
-
         if str(agent_kwargs.get("model") or "").strip() == TOKENHARBOR_DEFAULT_MODEL:
             # Exact-model pin: the genuine upstream AIAgent path carries high effort.
             agent_kwargs["reasoning_config"] = {"effort": "high"}
@@ -1371,16 +1244,16 @@ def _try_run_mark_agent(
         return None
 
 
-AGY_CLI_TIMEOUT_SECONDS = 90
-AGY_CLI_MAX_OUTPUT_BYTES = 1024 * 1024
+BOUNDED_PROCESS_TIMEOUT_SECONDS = 90
+BOUNDED_PROCESS_MAX_OUTPUT_BYTES = 1024 * 1024
 
 
 def _run_bounded_subprocess(
     cmd: list[str],
     *,
     cwd: str | None = None,
-    timeout_seconds: float = AGY_CLI_TIMEOUT_SECONDS,
-    max_output_bytes: int = AGY_CLI_MAX_OUTPUT_BYTES,
+    timeout_seconds: float = BOUNDED_PROCESS_TIMEOUT_SECONDS,
+    max_output_bytes: int = BOUNDED_PROCESS_MAX_OUTPUT_BYTES,
 ) -> tuple[int | None, str, str, str | None]:
     """Run a CLI with a hard timeout and per-stream output caps.
 
@@ -1466,99 +1339,6 @@ def _run_bounded_subprocess(
         return None, stdout, stderr, failure
     return proc.returncode, stdout, stderr, None
 
-
-def _try_run_agy_cli(
-    *,
-    prompt: str,
-    history: list[dict[str, Any]],
-    project_path: str | None,
-    system_prompt: str | None,
-    model: str | None,
-) -> dict[str, Any] | None:
-    # Prefer direct OmniRoute Cloud Code OAuth inference first before subprocess CLI
-    if antigravity_oauth.get_valid_credentials():
-        try:
-            messages: list[dict[str, Any]] = []
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
-            for item in history[-10:]:
-                role = "assistant" if item.get("role") == "assistant" else "user"
-                c = str(item.get("content") or "").strip()
-                if c:
-                    messages.append({"role": role, "content": c})
-            user_prompt = (f"[Project Directory: {project_path}]\n\n" if project_path else "") + prompt
-            messages.append({"role": "user", "content": user_prompt})
-            res = antigravity_harness.run_agy_completion({"model": model, "messages": messages})
-            choice_msg = ((res.get("choices") or [{}])[0]).get("message") or {}
-            text = str(choice_msg.get("content") or "").strip()
-            if text:
-                return {
-                    "text": text,
-                    "toolEvents": [],
-                    "modelUsed": res.get("model") or model or antigravity_harness.DEFAULT_AGY_MODEL,
-                    "engine": "mark-core",
-                }
-        except Exception as exc:
-            print(f"[mark_api] Direct Antigravity OAuth inference fallback: {exc}", file=sys.stderr)
-
-    creds = _detect_provider_credentials()
-    agy_bin = creds.get("agyBin")
-    if not agy_bin:
-        return None
-
-    history_lines = []
-    for item in history[-10:]:
-        role = "Mark" if item.get("role") == "assistant" else "User"
-        content = str(item.get("content") or "").strip()
-        if content:
-            history_lines.append(f"{role}: {content}")
-
-    full_prompt = (
-        f"{system_prompt or mark_identity.PRODUCT_TAGLINE}\n\n"
-        + (f"Project directory: {project_path}\n\n" if project_path else "")
-        + (
-            "Recent conversation:\n" + "\n".join(history_lines) + "\n\n"
-            if history_lines
-            else ""
-        )
-        + f"User: {prompt}"
-    )
-
-    model_flag = (
-        model
-        if model and model.startswith(("gemini", "claude", "gpt"))
-        else "gemini-4-hydrogen-medium"
-    )
-    cmd = antigravity_harness.build_agy_cli_cmd(str(agy_bin), model=model_flag, prompt=full_prompt)
-    try:
-        returncode, stdout_text, stderr_text, failure = _run_bounded_subprocess(
-            cmd,
-            cwd=project_path if project_path and Path(project_path).is_dir() else None,
-            timeout_seconds=AGY_CLI_TIMEOUT_SECONDS,
-            max_output_bytes=AGY_CLI_MAX_OUTPUT_BYTES,
-        )
-        text = stdout_text.strip()
-        if failure is None and returncode == 0 and text:
-            return {
-                "text": text,
-                "toolEvents": [
-                    {
-                        "tool": "agy_cli",
-                        "label": f"Mark Core via {model_flag}",
-                        "status": "done",
-                    }
-                ],
-                "modelUsed": model_flag,
-                "engine": "mark-core",
-            }
-        print(
-            f"[mark_api] agy CLI failed ({failure or returncode}): {(stderr_text or stdout_text)[:300]}",
-            file=sys.stderr,
-        )
-    except Exception as exc:
-        print(f"[mark_api] agy CLI exception: {exc}", file=sys.stderr)
-        return None
-    return None
 
 
 def handle_chat(payload: dict[str, Any], on_delta: Any = None, on_tool: Any = None, task_run: _TaskRun | None = None) -> dict[str, Any]:
@@ -1659,17 +1439,6 @@ def handle_chat(payload: dict[str, Any], on_delta: Any = None, on_tool: Any = No
         )["model"] or model_str
     single_generation = (selected_model or "").strip() == TOKENHARBOR_DEFAULT_MODEL
 
-    if not is_custom_provider and not single_generation and not _needs_mark_tool_loop(prompt, project_path_str, allow_tools):
-        fast_res = _try_run_fast_direct_stream(
-            prompt=prompt,
-            history=history,
-            system_prompt=system_prompt_str,
-            model=model_str,
-            on_delta=on_delta,
-        )
-        if fast_res is not None:
-            return fast_res
-
     mark_res = _try_run_mark_agent(
         prompt=prompt,
         history=history,
@@ -1693,17 +1462,6 @@ def handle_chat(payload: dict[str, Any], on_delta: Any = None, on_tool: Any = No
         # Exact-model path already ran its one upstream generation; never fall
         # through to a second model on empty/failure.
         return {"ok": False, "error": "No model response", "text": "", "toolEvents": []}
-
-    if not is_custom_provider:
-        agy_res = _try_run_agy_cli(
-            prompt=prompt,
-            history=history,
-            project_path=project_path_str,
-            system_prompt=system_prompt_str,
-            model=model_str,
-        )
-        if agy_res is not None:
-            return agy_res
 
     return {"ok": False, "error": "No model response", "text": "", "toolEvents": []}
 
@@ -1849,23 +1607,6 @@ def handle_vault(method: str, payload: dict[str, Any] | None = None) -> dict[str
         return {"ok": False, "error": f"handoff_engine unavailable: {exc}"}
 
 
-def _oauth_result_payload(status_out: Any) -> tuple[bool, dict[str, Any]]:
-    """Map an OAuth status dict to (ok, payload).
-
-    exchange/import succeed by raising on failure upstream, but their
-    status dict can still report connected=False; only an explicit
-    connected=True may be wrapped as ok=True."""
-    if isinstance(status_out, dict) and status_out.get("connected") is True:
-        return True, {"ok": True, **status_out}
-    detail = status_out if isinstance(status_out, dict) else {}
-    return False, {
-        **detail,
-        "ok": False,
-        "error": "OAuth did not confirm a connected account.",
-        "reason": "oauth_not_connected",
-    }
-
-
 class MarkCoreHandler(BaseHTTPRequestHandler):
     server_version = "MarkCore/1.0"
 
@@ -1900,16 +1641,13 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path in {"/v1/internal/agy/models", "/v1/models"}:
+        if path == "/v1/models":
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "object": "list",
                     "data": [
-                        {"id": "gemini-4-hydrogen-low", "object": "model", "context_length": 1048576},
-                        {"id": "gemini-4-hydrogen-medium", "object": "model", "context_length": 1048576},
-                        {"id": "gemini-4-hydrogen-high", "object": "model", "context_length": 1048576},
-                        {"id": "gemini-4-hydrogen-xhigh", "object": "model", "context_length": 1048576},
+                        {"id": TOKENHARBOR_DEFAULT_MODEL, "object": "model", "context_length": 1048576},
                     ],
                 },
             )
@@ -1934,9 +1672,6 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
         if path == "/v1/vault":
             self._send_json(HTTPStatus.OK, handle_vault("GET"))
             return
-        if path == "/v1/oauth/antigravity/status":
-            self._send_json(HTTPStatus.OK, antigravity_oauth.get_oauth_status())
-            return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -1950,95 +1685,6 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/v1/internal/agy/chat/completions":
-            if payload.get("stream"):
-                headers_sent = False
-                try:
-                    ev_iter = antigravity_harness.iter_agy_completion(payload)
-                    first_ev = next(ev_iter, None)
-                    self.send_response(HTTPStatus.OK)
-                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.end_headers()
-                    headers_sent = True
-                    comp_id = f"chatcmpl-{int(time.time() * 1000)}"
-                    model_used = str(payload.get("model") or antigravity_harness.DEFAULT_AGY_MODEL)
-                    sent_role = False
-
-                    def _emit_chunk(ev: dict[str, Any]) -> None:
-                        nonlocal sent_role, model_used
-                        if ev.get("type") == "delta":
-                            delta_d: dict[str, Any] = {"content": ev["text"]}
-                            if not sent_role:
-                                delta_d["role"] = "assistant"
-                                sent_role = True
-                            chunk = {
-                                "id": comp_id,
-                                "object": "chat.completion.chunk",
-                                "created": int(time.time()),
-                                "model": model_used,
-                                "choices": [{"index": 0, "delta": delta_d, "finish_reason": None}],
-                            }
-                            self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
-                            self.wfile.flush()
-                        elif ev.get("type") == "done":
-                            comp = ev.get("completion") or {}
-                            model_used = comp.get("model") or model_used
-                            c0 = (comp.get("choices") or [{}])[0]
-                            msg = c0.get("message") or {}
-                            if msg.get("tool_calls"):
-                                tcs = [{**tc, "index": idx} for idx, tc in enumerate(msg["tool_calls"])]
-                                tc_chunk = {
-                                    "id": comp_id,
-                                    "object": "chat.completion.chunk",
-                                    "created": int(time.time()),
-                                    "model": model_used,
-                                    "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": tcs}, "finish_reason": None}],
-                                }
-                                self.wfile.write(f"data: {json.dumps(tc_chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
-                            elif not sent_role and msg.get("content"):
-                                text_chunk = {
-                                    "id": comp_id,
-                                    "object": "chat.completion.chunk",
-                                    "created": int(time.time()),
-                                    "model": model_used,
-                                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": msg["content"]}, "finish_reason": None}],
-                                }
-                                self.wfile.write(f"data: {json.dumps(text_chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
-                            done_chunk = {
-                                "id": comp_id,
-                                "object": "chat.completion.chunk",
-                                "created": int(time.time()),
-                                "model": model_used,
-                                "choices": [{"index": 0, "delta": {}, "finish_reason": c0.get("finish_reason", "stop")}],
-                                "usage": comp.get("usage"),
-                            }
-                            self.wfile.write(f"data: {json.dumps(done_chunk, ensure_ascii=False)}\n\n".encode("utf-8"))
-                            self.wfile.write(b"data: [DONE]\n\n")
-                            self.wfile.flush()
-
-                    if first_ev is not None:
-                        _emit_chunk(first_ev)
-                    for ev in ev_iter:
-                        _emit_chunk(ev)
-                except Exception as exc:
-                    if not headers_sent:
-                        self._send_json(
-                            HTTPStatus.BAD_GATEWAY,
-                            {"ok": False, "error": f"Antigravity harness error: {exc}"},
-                        )
-                return
-
-            try:
-                self._send_json(
-                    HTTPStatus.OK, antigravity_harness.run_agy_completion(payload)
-                )
-            except Exception as exc:
-                self._send_json(
-                    HTTPStatus.BAD_GATEWAY,
-                    {"ok": False, "error": f"Antigravity harness error: {exc}"},
-                )
-            return
         if path.startswith("/v1/chat/tasks/") and path.endswith("/cancel"):
             raw_task_id = unquote(path[len("/v1/chat/tasks/"):-len("/cancel")])
             if not raw_task_id or "/" in raw_task_id:
@@ -2199,42 +1845,6 @@ class MarkCoreHandler(BaseHTTPRequestHandler):
 
             self._send_json(HTTPStatus.OK, handoff_engine.memory_dream_snapshot())
             return
-        if path == "/v1/oauth/antigravity/start":
-            redirect_uri = str(payload.get("redirectUri") or "http://127.0.0.1:3100/api/auth/antigravity/callback")
-            self._send_json(HTTPStatus.OK, antigravity_oauth.start_oauth_flow(redirect_uri))
-            return
-        if path == "/v1/oauth/antigravity/callback":
-            try:
-                status_out = antigravity_oauth.exchange_code(
-                    code=str(payload.get("code") or ""),
-                    redirect_uri=payload.get("redirectUri"),
-                    state=payload.get("state"),
-                )
-                oauth_ok, oauth_payload = _oauth_result_payload(status_out)
-                self._send_json(
-                    HTTPStatus.OK if oauth_ok else HTTPStatus.BAD_GATEWAY, oauth_payload
-                )
-            except Exception as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
-            return
-        if path == "/v1/oauth/antigravity/import":
-            try:
-                status_out = antigravity_oauth.import_credentials(
-                    str(payload.get("input") or payload.get("refreshToken") or ""),
-                    default_redirect_uri=payload.get("redirectUri"),
-                )
-                oauth_ok, oauth_payload = _oauth_result_payload(status_out)
-                self._send_json(
-                    HTTPStatus.OK if oauth_ok else HTTPStatus.BAD_GATEWAY, oauth_payload
-                )
-            except Exception as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
-            return
-        if path == "/v1/oauth/antigravity/logout":
-            antigravity_oauth.clear_stored_creds()
-            self._send_json(HTTPStatus.OK, {"ok": True, **antigravity_oauth.get_oauth_status()})
-            return
-
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
 
 
@@ -2244,7 +1854,6 @@ def run_self_check() -> int:
     import memory_extractor  # noqa: F401
     import computer_use_bridge  # noqa: F401
     import handoff_engine  # noqa: F401
-    import antigravity_oauth  # noqa: F401
     import tools.mark_tools  # noqa: F401
 
     identity = get_identity_payload()

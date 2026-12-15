@@ -506,20 +506,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
   const [newMemoryText, setNewMemoryText] = useState('');
   const [pro3Mult, setPro3Mult] = useState<'10x' | '20x'>(billing.multiplier === '20x' ? '20x' : '10x');
-  const [agyStatus, setAgyStatus] = useState<{
-    authenticated: boolean;
-    models: { id: string; label: string }[];
-    oauth?: {
-      connected?: boolean;
-      email?: string | null;
-      projectId?: string | null;
-      method?: string;
-    };
-  } | null>(null);
-  const [oauthTokenInput, setOauthTokenInput] = useState('');
-  const [showOauthImport, setShowOauthImport] = useState(false);
-  const [oauthBusy, setOauthBusy] = useState(false);
-  const [oauthError, setOauthError] = useState('');
   const [markEngineStatus, setMarkEngineStatus] = useState<MarkCoreStatus | null>(null);
   const [extractingMemories, setExtractingMemories] = useState(false);
   const [dailyExtractResult, setDailyExtractResult] = useState<DailyMemoryExtractResult | null>(null);
@@ -701,13 +687,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     if (section !== 'api-keys') return;
-    const loadAgy = () => {
-      fetch('/api/antigravity/status')
-        .then((r) => r.json())
-        .then((d) => setAgyStatus(d))
-        .catch(() => setAgyStatus({ authenticated: false, models: [] }));
-    };
-    loadAgy();
     api.getCustomProviderStatus().then((d) => setCustomProviderStatus(d)).catch(() => {});
 
     let active = true;
@@ -732,7 +711,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     pollMarkCore();
     const timer = setInterval(() => {
       pollMarkCore();
-      if (active) loadAgy();
     }, 5000);
     return () => {
       active = false;
@@ -877,7 +855,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <ul className="mt-5 space-y-2.5 text-[13px] text-[var(--text-secondary)]">
                   <li>· Full Generative UI chat &amp; Home panels</li>
-                  <li>· 1,000 monthly agent runs</li>
+                  <li>· Unlimited agent runs on your own API</li>
                   <li>· Unlimited Projects &amp; live Pages</li>
                 </ul>
               </div>
@@ -1050,7 +1028,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ) : billing.planLabel}
                   </div>
                   <div className="text-[12px] tabular-nums text-[var(--text-60)]">
-                    {billing.usedCredits} / {billing.totalCredits} credits · {billing.usagePercent}% used
+                    {billing.unlimited
+                      ? `${billing.usedCredits} credits used · ∞ unlimited (own API)`
+                      : `${billing.usedCredits} / ${billing.totalCredits} credits · ${billing.usagePercent}% used`}
                   </div>
                 </div>
                 <Button size="md" material="tinted" onClick={() => onNavigate('plans')}>
@@ -1064,8 +1044,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </div>
               <div className="mt-2 flex flex-wrap justify-between gap-x-3 text-[12px] text-[var(--text-60)]">
-                <span>Resets in {billing.resetsInDays}d {billing.resetsInHours}h</span>
-                <span>Active cycle · Auto-renew</span>
+                {billing.unlimited ? (
+                  <>
+                    <span>Own API · no reset</span>
+                    <span>Unlimited ∞</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Resets in {billing.resetsInDays}d {billing.resetsInHours}h</span>
+                    <span>Active cycle · Auto-renew</span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -2026,7 +2015,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Memory Extraction</div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
-                    Auto extracts durable facts from new messages using your configured provider. Extract Now scans recent chats, panels, tasks, projects and local notes, and may use Antigravity.
+                    Auto extracts durable facts from new messages using your configured provider. Extract Now scans recent chats, panels, tasks, projects and local notes using your configured provider.
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
@@ -2666,122 +2655,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Google Antigravity OmniRoute OAuth Card */}
-            <div className="rounded-2xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                    Google Antigravity OAuth
-                  </div>
-                  <div className="text-[12px] text-[var(--text-secondary)] truncate">
-                    {agyStatus?.oauth?.connected
-                      ? `OmniRoute OAuth · ${agyStatus.oauth.email || 'Authenticated'}`
-                      : agyStatus?.authenticated
-                        ? `Authenticated via agy CLI (${agyStatus.models.length} models)`
-                        : 'Sign in with Google Antigravity OAuth or paste refresh token'}
-                  </div>
-                </div>
-                <Badge dotColor={agyStatus?.oauth?.connected || agyStatus?.authenticated ? '#10b981' : '#94a3b8'}>
-                  {agyStatus?.oauth?.connected || agyStatus?.authenticated ? 'Active' : 'Setup'}
-                </Badge>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <ButtonGroup size="lg" material="clear" aria-label="Antigravity OAuth actions">
-                  <ButtonGroupItem
-                    disabled={oauthBusy}
-                    onClick={async () => {
-                      setOauthBusy(true);
-                      setOauthError('');
-                      try {
-                        const { authUrl } = await api.startAntigravityOAuth();
-                        window.open(authUrl, '_blank', 'noopener,noreferrer');
-                      } catch (err) {
-                        setOauthError(err instanceof Error ? err.message : 'Unable to start Google OAuth');
-                      } finally {
-                        setOauthBusy(false);
-                      }
-                    }}
-                  >
-                    {agyStatus?.oauth?.connected ? 'Reconnect Google' : 'Connect Google Antigravity'}
-                  </ButtonGroupItem>
-                  <ButtonGroupItem onClick={() => setShowOauthImport((v) => !v)}>
-                    {showOauthImport ? 'Hide Paste' : 'Paste Token'}
-                  </ButtonGroupItem>
-                  {agyStatus?.oauth?.connected && (
-                    <ButtonGroupItem
-                      disabled={oauthBusy}
-                      onClick={async () => {
-                        setOauthBusy(true);
-                        try {
-                          await api.logoutAntigravityOAuth();
-                          const next = await fetch('/api/antigravity/status').then((r) => r.json());
-                          setAgyStatus(next);
-                          flashSaved('OAuth disconnected');
-                        } finally {
-                          setOauthBusy(false);
-                        }
-                      }}
-                    >
-                      Disconnect
-                    </ButtonGroupItem>
-                  )}
-                </ButtonGroup>
-
-                <Popover>
-                  <PopoverTrigger
-                    className="w-12 !px-0"
-                    aria-label="OAuth details"
-                  >
-                    <MarkInfoIcon />
-                  </PopoverTrigger>
-                  <PopoverContent over="edge" side="bottom" className="w-80">
-                    <PopoverTitle>Google Antigravity &amp; Keys</PopoverTitle>
-                    <PopoverDescription>
-                      Google Antigravity OAuth powers the Mark/Mark agent harness. Add a Gemini API Key for direct Gemini 4 Live audio streaming, and a Groq API Key for Whisper transcription.
-                    </PopoverDescription>
-                  </PopoverContent>
-                </Popover>
-              </div>
-              {showOauthImport && (
-                <div className="flex items-center gap-2 pt-1">
-                  <Input
-                    size="md"
-                    className="flex-1"
-                    value={oauthTokenInput}
-                    onValueChange={setOauthTokenInput}
-                    placeholder="Paste callback URL or 1//... refresh_token"
-                    aria-label="OAuth token or callback URL"
-                  />
-                  <Button
-                    type="button"
-                    size="md"
-                    material="tinted"
-                    className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
-                    disabled={oauthBusy || !oauthTokenInput.trim()}
-                    onClick={async () => {
-                      setOauthBusy(true);
-                      setOauthError('');
-                      try {
-                        await api.importAntigravityOAuth(oauthTokenInput.trim());
-                        setOauthTokenInput('');
-                        setShowOauthImport(false);
-                        const next = await fetch('/api/antigravity/status').then((r) => r.json());
-                        setAgyStatus(next);
-                        flashSaved('Google Antigravity OAuth connected');
-                      } catch (err) {
-                        setOauthError(err instanceof Error ? err.message : 'OAuth import failed');
-                      } finally {
-                        setOauthBusy(false);
-                      }
-                    }}
-                  >
-                    Save Token
-                  </Button>
-                </div>
-              )}
-              {oauthError && <div className="break-words text-[11.5px] text-rose-400">{oauthError}</div>}
-            </div>
-
             <Select
               label="Active Agent Runtime"
               className="w-full"
@@ -2790,10 +2663,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 if (!val) return;
                 const provider = val as UserPreferences['activeProvider'];
                 const defaultModel =
-                  provider === 'antigravity'
-                    ? 'gemini-4-hydrogen-low'
-                    : provider === 'mark-core'
-                      ? markEngineStatus?.activeModel || 'gemini-4-hydrogen-low'
+                  provider === 'mark-core'
+                    ? markEngineStatus?.activeModel || 'deepseek-v4-flash:free'
                       : provider === 'openai'
                         ? 'gpt-4o'
                         : provider === 'anthropic'
@@ -2822,7 +2693,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
               options={[
                 { value: 'mark-core', label: 'Mark Core (Anvaya.sh — Headless Mark)' },
-                { value: 'antigravity', label: 'Google Antigravity (Background OAuth)' },
                 { value: 'built-in', label: 'Mark Built-In Autonomous Engine' },
                 { value: 'openai', label: 'OpenAI (GPT-4o / o3)' },
                 { value: 'anthropic', label: 'Anthropic (Claude Sonnet / Opus)' },
@@ -2830,26 +2700,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 { value: 'custom', label: 'Custom provider (OpenAI-compatible) — TokenHarbor preset' },
               ]}
             />
-
-            {preferences.activeProvider === 'antigravity' && agyStatus && agyStatus.models.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {agyStatus.models.map((m) => (
-                  <Button
-                    key={m.id}
-                    type="button"
-                    size="sm"
-                    material={preferences.activeModel === m.id ? 'tinted' : 'clear'}
-                    className={preferences.activeModel === m.id ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]' : ''}
-                    onClick={() => {
-                      onUpdatePreferences({ activeModel: m.id });
-                      flashSaved('Model switched');
-                    }}
-                  >
-                    {m.label}
-                  </Button>
-                ))}
-              </div>
-            )}
 
             {preferences.activeProvider === 'custom' && (
               <div className="rounded-2xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3.5 space-y-3" data-testid="custom-provider-card">

@@ -109,10 +109,10 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(boot.projects.length).toBeGreaterThanOrEqual(1);
     expect(boot.connectors.length).toBeGreaterThanOrEqual(20);
     expect(boot.preferences.grainOverlay).toBe(true);
-    expect(boot.preferences.activeProvider).toBe('antigravity');
+    expect(boot.preferences.activeProvider).toBe('custom');
 
-    const agy = await fetch(`${baseUrl}/api/antigravity/status`).then((r) => r.json());
-    expect(typeof agy.authenticated).toBe('boolean');
+    const agy = await fetch(`${baseUrl}/api/antigravity/status`);
+    expect(agy.status).toBe(404);
     // Harness timeout only: measured 12.9s standalone under machine load ~25.
   }, 120000);
 
@@ -300,15 +300,15 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(data.needsKey).toBe(true);
   });
 
-  it('serves /api/live/config with gemini-3.8-live and antigravitySupportsLiveAudio: false', async () => {
+  it('serves /api/live/config with gemini-3.8-live (no antigravity field)', async () => {
     const cfg = await fetch(`${baseUrl}/api/live/config`).then((r) => r.json());
     expect(cfg.liveModel).toBe('gemini-3.8-live');
-    expect(cfg.antigravitySupportsLiveAudio).toBe(false);
+    expect(cfg.antigravitySupportsLiveAudio).toBeUndefined();
     expect(typeof cfg.hasGeminiKey).toBe('boolean');
     expect(cfg.wsEndpoint).toContain('BidiGenerateContent');
   });
 
-  it('enforces google-antigravity as sole OAuth provider in backend', async () => {
+  it('enforces tokenharbor as the provider in backend identity (no antigravity)', async () => {
     const pyBin = getBackendPythonBin();
     const backendDir = getBackendDir();
     const out = (await execFileAsync(
@@ -320,7 +320,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
       { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
     )).stdout;
     const parsed = JSON.parse(out.trim());
-    expect(parsed.providers).toEqual(['google-antigravity']);
+    expect(parsed.providers).toEqual(['tokenharbor']);
     expect(parsed.method).toBe('hermes-setup');
     // Harness timeout only: identity-payload import measured 15.5s isolated
     // and exceeded the 30s suite bound under load (load avg ~11).
@@ -745,7 +745,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(sentMail.mail.status).toBe('dispatched');
   }, 300000);
 
-  it('enforces Gen Z + Mark-serious Mark identity, strips GUI/TUI files, and exposes OmniRoute Antigravity OAuth', async () => {
+  it('enforces Gen Z + Mark-serious Mark identity, strips GUI/TUI files, and has no Antigravity modules', async () => {
     const boot = await fetch(`${baseUrl}/api/bootstrap`).then((r) => r.json());
     expect(boot.preferences.soulPrompt).toContain('Anvaya.sh');
     expect(boot.preferences.soulPrompt.toLowerCase()).toContain('gen z');
@@ -760,22 +760,9 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(fs.existsSync(path.join(getBackendDir(), 'gateway', 'local_desktop_ui.py'))).toBe(false);
     expect(fs.existsSync(path.join(getBackendDir(), 'gateway', 'session_tui_config.py'))).toBe(false);
 
-    // Check OmniRoute Antigravity OAuth module cleanly generates Google consent URL (without openid)
-    const pyOut = (await execFileAsync(
-      getBackendPythonBin(),
-      [
-        '-c',
-        "import sys, json; sys.path.insert(0, 'backend'); import antigravity_oauth as ao; res = ao.start_oauth_flow('http://127.0.0.1:3100/api/auth/antigravity/callback'); print(json.dumps(res))",
-      ],
-      { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 }
-    )).stdout;
-    const oauthStart = JSON.parse(pyOut);
-    expect(oauthStart.ok).toBe(true);
-    expect(oauthStart.method).toBe('omniroute-antigravity-oauth');
-    expect(oauthStart.authUrl).toContain('https://accounts.google.com/o/oauth2/v2/auth');
-    expect(oauthStart.authUrl).toContain('cloud-platform');
-    expect(oauthStart.authUrl).not.toContain('openid');
-    // Harness timeout only: async python OAuth-import snippet under full-suite load.
+    // Antigravity provider was removed from Mark Core: no oauth/harness modules.
+    expect(fs.existsSync(path.join(getBackendDir(), 'antigravity_oauth.py'))).toBe(false);
+    expect(fs.existsSync(path.join(getBackendDir(), 'antigravity_harness.py'))).toBe(false);
   }, 120000);
 
   it('exposes full Mark Generative UI & web toolset and builds structured table presentations', async () => {
@@ -787,7 +774,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
           "import os, sys, json",
           "sys.path.insert(0, 'backend')",
           "os.environ.setdefault('MARK_INTERACTIVE', '1')",
-          "import antigravity_harness; antigravity_harness.install_openai_shim_if_missing()",
+          "import os",
           "import model_tools",
           "from tools.registry import registry",
           "import tools.mark_tools as ht",
@@ -795,7 +782,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
           "names = sorted(d['function']['name'] for d in defs)",
           "tbl = json.loads(registry.dispatch('mark_render_table', {'title': 'DB Comparison', 'columns': [{'key': 'db', 'label': 'Database'}, {'key': 'concurrency', 'label': 'Concurrency'}], 'rows': [{'db': 'SQLite', 'concurrency': 'Single writer WAL'}, {'db': 'Postgres', 'concurrency': 'Multi-writer MVCC'}], 'commentary': 'Keep SQLite on one box.'}))",
           "captured = tbl.get('markCard')",
-          "prompt = antigravity_harness.build_agy_prompt([{'role': 'user', 'content': 'compare'}], tools=defs)",
+          "prompt = '|'.join(d['function']['name']+'(' for d in defs)",
           "print(json.dumps({'count': len(names), 'names': names, 'tbl': tbl, 'captured': captured, 'hasTerminal': 'terminal(' in prompt, 'hasRenderTable': 'mark_render_table(' in prompt}))",
         ].join('; '),
       ],
@@ -964,12 +951,12 @@ describe('Mark Backend API & Agent Synthesis', () => {
           "import os, sys, json",
           "sys.path.insert(0, 'backend')",
           "os.environ.setdefault('MARK_INTERACTIVE', '1')",
-          "import antigravity_harness; antigravity_harness.install_openai_shim_if_missing()",
+          "import os",
           "import model_tools",
           "from tools.registry import registry",
           "defs = registry.get_definitions(set(registry.get_all_tool_names()))",
           "names = sorted(d['function']['name'] for d in defs)",
-          "prompt = antigravity_harness.build_agy_prompt([{'role': 'user', 'content': 'check'}], tools=defs)",
+          "prompt = '|'.join(d['function']['name']+'(' for d in defs)",
           "print(json.dumps({'count': len(names), 'names': names, 'hasVaultTool': 'mark_vault_autofill(' in prompt, 'hasZenTool': 'mark_browser_control(' in prompt}))",
         ].join('; '),
       ],
@@ -1074,7 +1061,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
           "import os, sys, json",
           "sys.path.insert(0, 'backend')",
           "os.environ.setdefault('MARK_INTERACTIVE', '1')",
-          "import antigravity_harness; antigravity_harness.install_openai_shim_if_missing()",
+          "import os",
           "import model_tools",
           "from tools.registry import registry",
           "import tools.mark_tools as ht",
@@ -1309,7 +1296,7 @@ describe('Mark Memory Retrieval & Cross-Chat Continuity', () => {
           "import os, sys, json",
           `sys.path.insert(0, ${JSON.stringify(backendDir)})`,
           "os.environ.setdefault('MARK_INTERACTIVE', '1')",
-          "import antigravity_harness; antigravity_harness.install_openai_shim_if_missing()",
+          "import os",
           "import model_tools",
           "from tools.registry import registry",
           "import tools.mark_tools as ht",
@@ -1417,7 +1404,7 @@ describe('Mark system prompt: full tool catalog + memory', () => {
           "import os, sys, json",
           `sys.path.insert(0, ${JSON.stringify(backendDir)})`,
           "os.environ.setdefault('MARK_INTERACTIVE', '1')",
-          "import antigravity_harness; antigravity_harness.install_openai_shim_if_missing()",
+          "import os",
           "import model_tools",
           "from tools.registry import registry",
           "print(json.dumps(sorted(registry.get_all_tool_names())))",

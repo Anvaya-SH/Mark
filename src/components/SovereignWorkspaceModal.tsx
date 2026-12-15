@@ -672,32 +672,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
 
         {tab === 'browser' && (
           <div role="tabpanel" id={`${panelIdBase}-panel-browser`} aria-labelledby={`${panelIdBase}-tab-browser`} className="flex flex-1 min-h-0 flex-col gap-4 overflow-hidden p-3 max-sm:overflow-auto sm:p-5 [@media(max-height:760px)]:overflow-auto" data-testid="workspace-browser-pane">
-            {/* Controlled agent browser — Mark Browser (Gecko) by default; legacy Chromium CDP only when explicitly selected */}
-            <div className="flex min-h-fit flex-1 flex-col gap-3 rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                    {isMarkBrowser
-                      ? 'Mark Browser'
-                      : 'Mark Agent Browser — its own Chromium, synced with Zen'}
-                  </div>
-                  <div className="text-[12px] text-[var(--text-secondary)]">
-                    {isMarkBrowser ? 'Gecko · Private Mark profile' : 'Chromium · Zen session sync'}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  material="clear"
-                  className="w-8 !px-0 max-sm:w-11 max-sm:min-h-11"
-                  aria-label="Refresh browser status"
-                  onClick={() => void refreshAll()}
-                  icon={<HugeiconsIcon icon={RefreshIcon} />}
-                />
-              </div>
-
-              <AgentBrowserView browserEngine={browserEngine} />
-            </div>
+            {/* Controlled agent browser — Mark Browser (Gecko) by default; legacy Chromium CDP only when explicitly selected. Chrome (tabs/omnibox/stage) lives inside AgentBrowserView. */}
+            <AgentBrowserView browserEngine={browserEngine} onOpenToolTab={(toolTab) => setTab(toolTab)} />
           </div>
         )}
 

@@ -1,6 +1,4 @@
 import { considerHomeFollowUp } from './panelFollowUp.ts';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import type {
   ChatMessage,
   LiveRunState,
@@ -8,7 +6,6 @@ import type {
   ToolRunStep,
 } from '../shared/types.ts';
 
-const execFileAsync = promisify(execFile);
 import {
   db,
   getBilling,
@@ -247,7 +244,7 @@ ${renderMarkToolCatalog()}
 - \`web_search\` is Mark's multi-engine fused search: use \`site:\`, \`filetype:\`, \`intitle:\`, \`-term\`, and \`"exact phrase"\` operators, and set \`include_content: true\` when inline extracted Markdown snippets would answer without a follow-up extract.
 - Use \`web_extract\` to read primary sources as clean Markdown — articles, docs, GitHub repos/issues, arXiv papers, Wikipedia, Hacker News, Reddit threads, YouTube transcripts, and PDFs — and do not rely on a search snippet alone for load-bearing claims.
 - Cross-verify fast-changing or contested topics with multiple queries/angles (official/primary source vs recent reporting), compare dates/versions, cite sources, and flag conflicts instead of silently picking one.
-- Do NOT use \`mark_browser_control\` to navigate to search engines (\`google.com\`, \`bing.com\`, \`duckduckgo.com\`, \`search.yahoo.com\`, etc.) just to search, and do not scrape anti-bot-guarded sites with the browser when \`web_search\`/\`web_extract\` can answer.
+- Do NOT use \`mark_browser_control\` to navigate to search engines just to search — use \`web_search\`/\`web_extract\` instead. Never use Google Search in the browser (it throws human-verification walls); if a browser search is truly unavoidable, Brave Search (\`search.brave.com\`) is the only allowed search engine. Do not scrape anti-bot-guarded sites with the browser when \`web_search\`/\`web_extract\` can answer.
 - Reserve \`mark_browser_control\` strictly for interactive pages, forms, authenticated web apps, and user-demonstrated workflows.
 - If a page shows a CAPTCHA / robot verification check, stop browser actions on that tab immediately and inform the user (never retry or attempt to bypass/auto-solve it).
 
@@ -330,7 +327,7 @@ export class ActiveTaskRunConflictError extends Error {
 export class UnsupportedTaskProviderError extends Error {
   readonly code = 'unsupported_task_provider';
   constructor(provider: string) {
-    super(`Task mode isn't supported with the ${provider} provider — it talks to its model directly and bypasses Mark Core, which runs durable tasks. Nothing was sent to another model. Switch to Built-in/Core, Antigravity, or a Core-routed custom provider in Settings, or send this as a normal chat message.`);
+    super(`Task mode isn't supported with the ${provider} provider — it talks to its model directly and bypasses Mark Core, which runs durable tasks. Nothing was sent to another model. Switch to Built-in/Core or a Core-routed custom provider (TokenHarbor) in Settings, or send this as a normal chat message.`);
     this.name = 'UnsupportedTaskProviderError';
   }
 }
@@ -513,7 +510,7 @@ async function generateReply(opts: AgentTurnOptions): Promise<ChatMessage> {
   }
   // Orchestrator vibe/system-prompt seam (no-op until registered; see
   // setAgentSystemPromptHook). Runs after every other prompt decoration so
-  // the fragment reaches external, Core, Antigravity and custom transports.
+  // the fragment reaches external, Core and custom transports.
   effectiveSoulPrompt = await applyAgentSystemPromptHook(effectiveSoulPrompt, {
     conversationId,
     userText: q,
@@ -967,39 +964,8 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
   }
   clearInterval(coreHeartbeat);
 
-  // Task runs never fall back to the Antigravity CLI or a direct custom
-  // provider call: Core is the only transport, and its failure is the result.
-  if (!content && !presentation && prefs.activeProvider === 'antigravity' && !isTaskRun) {
-    const agyStepId = 'step-agy';
-    pushStep(
-      { id: agyStepId, tool: 'web_search', label: `Generating response (${prefs.activeModel || 'gemini-4-hydrogen-low'})`, status: 'running' },
-      ''
-    );
-    const agyStartedAt = Date.now();
-    try {
-      const t0 = Date.now();
-      const agyReply = await callAntigravityCli({
-        model: prefs.activeModel,
-        soulPrompt: effectiveSoulPrompt,
-        history: history.slice(-6),
-        memories: memories.map((m) => m.content),
-        memoryContext: memCtx.prompt,
-        userText: q,
-      });
-      if (agyReply && agyReply.content.trim()) {
-        finishStep(agyStepId, 'Completed', Date.now() - t0);
-        content = agyReply.content;
-        presentation = agyReply.presentation;
-      } else {
-        lastFailureHint = lastFailureHint ? `${lastFailureHint} The fallback returned an empty reply.` : 'The fallback returned an empty reply.';
-        finishStep(agyStepId, 'Empty response', Math.max(1, Date.now() - t0), 'error');
-      }
-    } catch (err) {
-      const detail = shortErrorDetail(err);
-      lastFailureHint = lastFailureHint ? `${lastFailureHint} The fallback also failed (${detail}).` : `The fallback failed (${detail}).`;
-      finishStep(agyStepId, `Model request failed (${detail})`, Math.max(1, Date.now() - agyStartedAt), 'error');
-    }
-  }
+  // Task runs never fall back to a direct custom provider call either:
+  // Core is the only transport, and its failure is the result.
 
   // Direct (tool-free) fallback for explicitly chosen custom providers —
   // except TokenHarbor DeepSeek Free foreground turns, which are
@@ -1118,8 +1084,8 @@ First message: ${JSON.stringify(q.slice(0, 1800))}`;
  * title, memory-extraction, Home follow-up and proactive-action callers
  * parse strict JSON from the reply, and a style fragment in the system
  * prompt would pollute that machine-readable output. Every user-facing
- * generation path (external, Core stream, Antigravity fallback, custom
- * fallback) receives the fragment via effectiveSoulPrompt; this internal
+ * generation path (external, Core stream, custom fallback) receives the
+ * fragment via effectiveSoulPrompt; this internal
  * path must not.
  */
 async function analyzeToolFree(prefs: ReturnType<typeof getPreferences>, prompt: string, purpose: string): Promise<string> {
@@ -1152,8 +1118,8 @@ export async function decideToolFree(prompt: string): Promise<string> {
 function bumpCredits() {
   // Other conversations and plan changes may have settled during generation.
   const billing = getBilling();
-  const nextUsed = Math.min(billing.totalCredits, billing.usedCredits + 4);
-  const nextPct = billing.totalCredits > 0 ? Math.min(100, Math.round((nextUsed / billing.totalCredits) * 100)) : 0;
+  const nextUsed = billing.unlimited ? billing.usedCredits + 4 : Math.min(billing.totalCredits, billing.usedCredits + 4);
+  const nextPct = billing.unlimited || billing.totalCredits <= 0 ? 0 : Math.min(100, Math.round((nextUsed / billing.totalCredits) * 100));
   recordUsage('message', defaultUsageStore);
   updateBilling({ usedCredits: nextUsed, usagePercent: nextPct });
   sseBroker.broadcastUserEvent('billing_updated');
@@ -1480,43 +1446,3 @@ export function parseMaybeCardResponse(raw: string): { content: string; presenta
   return { content: raw.trim() };
 }
 
-async function callAntigravityCli(opts: {
-  model: string;
-  soulPrompt: string;
-  history: ChatMessage[];
-  memories: string[];
-  memoryContext?: string;
-  userText: string;
-}): Promise<{ content: string; presentation?: MessagePresentation } | null> {
-  const recentHistory = opts.history
-    .map((m) => `${m.role === 'assistant' ? 'Mark' : 'User'}: ${m.content}`)
-    .join('\n');
-  const prompt = `${opts.soulPrompt}
-
-Known user memories:
-${opts.memories.map((m) => `- ${m}`).join('\n') || '- None'}${opts.memoryContext || ''}
-
-Recent context:
-${recentHistory}
-
-Respond concisely to the user's message. If a structured visual card helps (code, table, summary), you may optionally include a \`\`\`mark-card JSON block, or simply respond in clear Markdown.
-User: ${opts.userText}`;
-
-  const modelFlag = opts.model && opts.model.startsWith('gemini') ? opts.model : 'gemini-4-hydrogen-low';
-  const agyArgs = [
-    '--settings={"modelProvider":null}',
-    '--output-format=text',
-    '--disable-slash-commands',
-    ...(/-(?:none|low|medium|high|xhigh|max)$/i.test(modelFlag) ? [] : ['--effort=medium']),
-    `--model=${modelFlag}`,
-    `-p=${prompt}`,
-  ];
-  const { stdout } = await execFileAsync(
-    'agy',
-    agyArgs,
-    { timeout: 30000, maxBuffer: 2 * 1024 * 1024 }
-  );
-  const text = stdout.trim();
-  if (!text) return null;
-  return parseMaybeCardResponse(text);
-}

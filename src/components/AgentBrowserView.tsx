@@ -3,7 +3,8 @@ import type { AgentBrowserPreview, LearnRecordingState } from '@shared/types';
 import { api } from '../lib/api';
 import { AgentCursorArrow } from './AgentCursor';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons';
+import { ArrowDown01Icon, ArrowLeft01Icon, ArrowRight01Icon, ComputerTerminal01Icon, LayoutGridIcon, RefreshIcon } from '@hugeicons/core-free-icons';
+import { MarkPreferencesIcon, MarkSecurityIcon } from './MarkIcons';
 import { Input } from './ui/fields';
 import { Button } from './ui/Button';
 import {
@@ -26,6 +27,8 @@ interface AgentBrowserViewProps {
   onLearnRecordingCancelled?: () => void;
   /** Opens Settings → Browser & Zen; shown in the verification banner when Zen Bridge is not connected. */
   onOpenBrowserSettings?: () => void;
+  /** Workspace tool shortcuts from the new-tab Tools row (Terminal / Vault panes). */
+  onOpenToolTab?: (tab: 'terminal' | 'host-vault') => void;
 }
 
 /** Display name for the selected engine — Mark copy never claims Chrome/CDP. */
@@ -67,12 +70,100 @@ export function agentBrowserVerificationKey(
   return JSON.stringify([preview.tabId ?? '', preview.url ?? '']);
 }
 
+const BROWSER_SUGGESTED: Array<{ label: string; url: string }> = [
+  { label: 'Brave Search', url: 'https://search.brave.com/' },
+  { label: 'Mark', url: '' },
+  { label: 'GitHub', url: 'https://github.com' },
+  { label: 'Wikipedia', url: 'https://www.wikipedia.org' },
+];
+
+/**
+ * New-tab home inside the browser stage (16:9): workspace Tools on top,
+ * Suggested sites below — the Mark-flat take on a classic browser start
+ * page. Suggested sites are fixed shortcuts (no tracking/history store).
+ */
+const BrowserHome: React.FC<{
+  onNavigate: (url: string) => void;
+  onOpenToolTab?: (tab: 'terminal' | 'host-vault') => void;
+  onOpenBrowserSettings?: () => void;
+  onRefresh: () => void;
+}> = ({ onNavigate, onOpenToolTab, onOpenBrowserSettings, onRefresh }) => {
+  const [moreTools, setMoreTools] = useState(false);
+  const toolCard = 'flex items-center gap-2.5 rounded-[14px] bg-[var(--fill-tertiary)] px-3.5 py-3 text-left text-[13px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--hover-wash)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-info)]';
+  const suggested = BROWSER_SUGGESTED.map((s) => ({
+    ...s,
+    url: s.url || (typeof window !== 'undefined' ? window.location.origin : ''),
+  }));
+  return (
+    <div className="absolute inset-0 overflow-y-auto bg-[var(--cell-bg)] px-5 py-9 sm:px-8" data-testid="browser-home">
+      <div className="mx-auto w-full max-w-[640px]">
+        <div className="text-[13px] font-medium text-[var(--text-primary)]">Tools</div>
+        <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+          <button type="button" className={toolCard} onClick={() => onOpenToolTab?.('terminal')} data-testid="browser-home-tool-terminal">
+            <HugeiconsIcon icon={ComputerTerminal01Icon} size={16} className="shrink-0 text-[var(--text-secondary)]" />
+            <span className="min-w-0 flex-1 truncate">Terminal</span>
+            <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">Workspace</span>
+          </button>
+          <button type="button" className={toolCard} onClick={() => onOpenToolTab?.('host-vault')} data-testid="browser-home-tool-vault">
+            <MarkSecurityIcon size={16} className="shrink-0 text-[var(--text-secondary)]" />
+            <span className="min-w-0 flex-1 truncate">Vault</span>
+            <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">Workspace</span>
+          </button>
+          <button
+            type="button"
+            className={toolCard}
+            aria-expanded={moreTools}
+            onClick={() => setMoreTools((v) => !v)}
+            data-testid="browser-home-more-tools"
+          >
+            <HugeiconsIcon icon={LayoutGridIcon} size={16} className="shrink-0 text-[var(--text-secondary)]" />
+            <span className="min-w-0 flex-1 truncate">More tools…</span>
+            <HugeiconsIcon icon={ArrowDown01Icon} size={14} className={`shrink-0 text-[var(--text-tertiary)] transition-transform ${moreTools ? 'rotate-180' : ''}`} />
+          </button>
+          {moreTools && (
+            <>
+              {onOpenBrowserSettings && (
+                <button type="button" className={toolCard} onClick={onOpenBrowserSettings} data-testid="browser-home-open-settings">
+                  <MarkPreferencesIcon size={16} className="shrink-0 text-[var(--text-secondary)]" />
+                  <span className="min-w-0 flex-1 truncate">Browser &amp; Zen settings</span>
+                </button>
+              )}
+              <button type="button" className={toolCard} onClick={onRefresh} data-testid="browser-home-refresh">
+                <HugeiconsIcon icon={RefreshIcon} size={16} className="shrink-0 text-[var(--text-secondary)]" />
+                <span className="min-w-0 flex-1 truncate">Refresh preview</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="mt-7 text-[13px] font-medium text-[var(--text-primary)]">Suggested</div>
+        <div className="mt-3 grid grid-cols-4 gap-2 max-sm:grid-cols-2">
+          {suggested.map((site) => (
+            <button
+              key={site.label}
+              type="button"
+              className="group flex flex-col items-center gap-2 rounded-[16px] px-2 py-3 transition-colors hover:bg-[var(--hover-wash)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-info)]"
+              title={site.url}
+              onClick={() => onNavigate(site.url)}
+              data-testid={`browser-home-suggested-${site.label.toLowerCase().replace(/\s+/g, '-')}`}
+            >
+              <span className="flex size-11 items-center justify-center rounded-[12px] bg-[var(--fill-primary)] font-[family-name:var(--font-serif)] text-[19px] text-[var(--fill-primary-on)]">
+                {site.label.slice(0, 1)}
+              </span>
+              <span className="w-full truncate text-center text-[11.5px] text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">{site.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
 /**
  * Live preview/control surface for Mark's dedicated agent browser.
  * Full mode: clickable/scrollable/typeable viewport mirroring the real
  * browser window the agent drives. Compact mode: Home mini-preview.
  */
-export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = false, onOpenFull, browserEngine, learnRecording, onLearnRecordingStopped, onLearnRecordingCancelled, onOpenBrowserSettings }) => {
+export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = false, onOpenFull, browserEngine, learnRecording, onLearnRecordingStopped, onLearnRecordingCancelled, onOpenBrowserSettings, onOpenToolTab }) => {
   const isMarkBrowser = browserEngine !== 'chromium-cdp';
   const browserName = agentBrowserDisplayName(browserEngine);
   const browserShortName = isMarkBrowser ? 'Mark Browser' : 'Agent Browser';
@@ -482,6 +573,7 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
   }
 
   const connected = Boolean(preview?.connected);
+  const showBrowserHome = connected && (preview?.url === 'about:blank' || !preview?.url);
   const verificationRequired = Boolean(preview?.verificationRequired);
   const vp = preview?.viewport;
   const controlLabel = !connected
@@ -507,19 +599,22 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="agent-browser-view">
-      {preview?.tabs && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto" aria-label="Browser tabs">
-          {preview.tabs.map(tab => (
-            <button key={tab.id} type="button" title={tab.url} aria-pressed={tab.id === preview.tabId}
-              className="max-w-44 shrink-0 truncate rounded-full px-3 py-1.5 text-xs text-[var(--text-secondary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-info)] aria-pressed:bg-[var(--fill-tertiary)] aria-pressed:text-[var(--text-primary)]"
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-[var(--stroke-primary)] bg-[var(--cell-bg)]" data-testid="browser-chrome">
+      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 pt-2.5" aria-label="Browser tabs">
+        {(preview?.tabs ?? []).map(tab => (
+          <div key={tab.id} className={`flex max-w-52 shrink-0 items-center gap-0.5 rounded-full py-1 pl-3 pr-1 ${tab.id === preview?.tabId ? 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
+            <button type="button" title={tab.url} aria-pressed={tab.id === preview?.tabId}
+              className="min-w-0 flex-1 truncate text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-info)]"
               onClick={() => void queueAction(() => api.markBrowserTab('select', tab.id), 'Could not select tab')}>
               {tab.title || (tab.url === 'about:blank' ? 'New tab' : tab.url)}
             </button>
-          ))}
-          <Button size="sm" material="clear" aria-label="New tab" onClick={() => void queueAction(() => api.markBrowserTab('create'), 'Could not open tab')}>+</Button>
-          <Button size="sm" material="clear" aria-label="Close current tab" onClick={() => void queueAction(() => api.markBrowserTab('close', preview.tabId), 'Could not close tab')}>×</Button>
-        </div>
-      )}
+            <button type="button" aria-label={`Close tab ${tab.title || 'New tab'}`} className="flex size-5 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)]"
+              onClick={() => void queueAction(() => api.markBrowserTab('close', tab.id), 'Could not close tab')}>×</button>
+          </div>
+        ))}
+        <Button size="sm" material="clear" className="w-8 !px-0 shrink-0" aria-label="New tab" disabled={!connected} onClick={() => void queueAction(() => api.markBrowserTab('create'), 'Could not open tab')}>+</Button>
+        <span className="ml-auto hidden shrink-0 text-[11px] text-[var(--text-tertiary)] md:inline">{browserName}</span>
+      </div>
       {activeLearnRecording?.active && (
         <div
           data-testid="learn-recording-bar"
@@ -586,7 +681,8 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
           </Button>
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 pt-1.5 pb-2.5">
+        <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--fill-tertiary)] p-1">
         <Button
           type="button" size="md" material="clear" className="w-10 !px-0" disabled={!controlEnabled}
           aria-label="Back" title="Back"
@@ -605,9 +701,10 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
           onClick={() => void sendInput({ kind: 'reload' })}
           icon={<HugeiconsIcon icon={RefreshIcon} />}
         />
+        </div>
         <Input
           size="md"
-          className="min-w-[180px] flex-1"
+          className="mx-auto min-w-[180px] flex-1 max-w-[720px] !rounded-full"
           value={urlInput}
           onValueChange={setUrlInput}
           onFocus={() => { urlFocusedRef.current = true; }}
@@ -621,7 +718,7 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
               void queueAction(() => api.agentBrowserGoto(urlInput, 'user'), 'Navigation failed');
             }
           }}
-          placeholder="Search or enter a URL"
+          placeholder="Search with Brave or enter a URL"
           aria-label={`${browserShortName} URL`}
           data-testid="agent-browser-url-input"
         />
@@ -633,18 +730,14 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
             {launching ? 'Launching…' : 'Launch'}
           </Button>
         )}
+        <Button
+          type="button" size="md" material="clear" className="w-10 !px-0 shrink-0" disabled={previewRetrying}
+          aria-label="Refresh preview" title="Refresh preview"
+          onClick={() => void refresh({ force: true })}
+          icon={<HugeiconsIcon icon={RefreshIcon} />}
+        />
       </div>
 
-      <div data-testid="agent-browser-profile-label" className="truncate text-[11px] text-[var(--text-secondary)]">
-        {agentBrowserProfileLabel(browserEngine)}
-      </div>
-      <div className="truncate text-[11.5px] text-[var(--text-secondary)]">
-        {connected
-          ? `${preview?.title || 'Page'} · ${preview?.url || ''}${controlLabel}`
-          : previewPollError
-            ? `${browserName} preview unavailable — could not reach Mark.`
-            : `${browserShortName} is not running yet.`}
-      </div>
       {(previewStale || (connected && preview?.error)) && (
         <div data-testid="agent-browser-connection-error" role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2">
           <span className="min-w-0 flex-1 text-[12px] text-[var(--text-primary)]">
@@ -748,10 +841,11 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
           </div>
         </div>
       )}
+      <div className="flex min-h-0 flex-1 items-start justify-center px-3 pb-3" style={{ containerType: 'size' }}>
       <div
         ref={viewportRef}
-        className="@container relative min-h-0 w-full flex-1 overflow-hidden rounded-xl border border-[var(--stroke-secondary)] bg-black/70 outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-info)]"
-        style={{ minHeight: 160, containerType: 'size' }}
+        className="@container relative w-full overflow-hidden rounded-[16px] border border-[var(--stroke-secondary)] bg-black/70 outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-info)]"
+        style={{ aspectRatio: '16 / 9', width: 'min(100%, calc(100cqh * 16 / 9))', maxHeight: '100%' }}
         tabIndex={controlEnabled ? 0 : -1}
         role="application"
         aria-label={viewportLabel}
@@ -776,8 +870,15 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
           if (pt) void sendInput({ kind: 'click', x: pt.x, y: pt.y, clickCount: e.detail === 2 ? 2 : 1 });
         }}
       >
-        {screenshotSrc && !frameBroken ? (
-          <div className="relative mx-auto top-1/2 -translate-y-1/2" style={vp?.width && vp?.height ? { aspectRatio: vp.width + ' / ' + vp.height, width: 'min(100%, calc(100cqh * (' + vp.width + ' / ' + vp.height + ')))', height: 'auto', maxHeight: '100%' } : { width: '100%' }}>
+        {showBrowserHome ? (
+          <BrowserHome
+            onNavigate={(url) => void queueAction(() => api.agentBrowserGoto(url, 'user'), 'Navigation failed')}
+            onOpenToolTab={onOpenToolTab}
+            onOpenBrowserSettings={onOpenBrowserSettings}
+            onRefresh={() => void refresh()}
+          />
+        ) : screenshotSrc && !frameBroken ? (
+          <div className="absolute inset-0">
             <img
               ref={imgRef}
               src={screenshotSrc}
@@ -809,6 +910,18 @@ export const AgentBrowserView: React.FC<AgentBrowserViewProps> = ({ compact = fa
             )}
           </div>
         )}
+      </div>
+      </div>
+      </div>
+      <div data-testid="agent-browser-profile-label" className="truncate text-[11px] text-[var(--text-secondary)]">
+        {agentBrowserProfileLabel(browserEngine)}
+      </div>
+      <div className="truncate text-[11.5px] text-[var(--text-secondary)]">
+        {connected
+          ? `${preview?.title || 'Page'} · ${preview?.url || ''}${controlLabel}`
+          : previewPollError
+            ? `${browserName} preview unavailable — could not reach Mark.`
+            : `${browserShortName} is not running yet.`}
       </div>
       {connected && (
         <div className="hidden sm:block text-[11px] text-[var(--text-secondary)]">

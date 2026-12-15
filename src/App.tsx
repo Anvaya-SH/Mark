@@ -1030,10 +1030,6 @@ export function App() {
           onSendPromptToChat={async (prompt) => { await handleSendToMain(prompt); }}
           onRetryLocation={handleRetryLocation}
           onStartConversation={() => setLiveModalOpen(true)}
-          onOpenBrowser={() => {
-            setWorkspaceTab('browser');
-            setWorkspaceOpen(true);
-          }}
           creatingPanel={creatingPanel}
           onCreatingChange={setCreatingPanel}
           pendingPanelSkeletons={pendingPanelSkeletons}
@@ -1070,6 +1066,7 @@ export function App() {
           highlightMessageId={highlightMsgId}
           onSendMessage={handleSendToMain}
           onOpenBrowserForLearn={openBrowserForLearn}
+          onOpenBrowserWorkspace={openBrowserForLearn}
           learnReview={learnReview}
           onOpenComputerUseSettings={openComputerUseSettings}
           onEditMessage={async (msgId, content) => { await handleEditMessage(activeMainConvId, msgId, content); }}
@@ -1164,6 +1161,7 @@ export function App() {
           }}
           onSendProjectMessage={handleSendToProject}
           onOpenBrowserForLearn={openBrowserForLearn}
+          onOpenBrowserWorkspace={openBrowserForLearn}
           learnReview={learnReview}
           onOpenComputerUseSettings={openComputerUseSettings}
           taskRuns={taskRunsByConv[activeConversationId] || []}

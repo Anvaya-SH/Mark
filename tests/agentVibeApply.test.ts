@@ -235,7 +235,7 @@ describe('agent vibe application', () => {
     const hookAt = at('applyAgentSystemPromptHook(effectiveSoulPrompt');
     expect(hookAt).toBeGreaterThan(-1);
     expect(src.split('applyAgentSystemPromptHook(effectiveSoulPrompt')).toHaveLength(2);
-    for (const transport of ['callExternalProvider({', 'const coreSystemPrompt', 'callAntigravityCli({', 'step-custom-provider']) {
+    for (const transport of ['callExternalProvider({', 'const coreSystemPrompt', 'step-custom-provider']) {
       expect(hookAt).toBeLessThan(at(transport));
     }
 
@@ -244,8 +244,8 @@ describe('agent vibe application', () => {
     // Core stream: coreSystemPrompt derives from effectiveSoulPrompt and is what is sent.
     expect(src).toContain('const coreSystemPrompt = `${effectiveSoulPrompt}${memCtx.prompt}`;');
     expect(src).toContain('systemPrompt: coreSystemPrompt');
-    // Antigravity fallback: same soulPrompt wiring.
-    expect(slice("prefs.activeProvider === 'antigravity'", 'Direct (tool-free) fallback')).toContain('soulPrompt: effectiveSoulPrompt');
+    // The Antigravity CLI fallback was removed with the provider.
+    expect(src).not.toContain('callAntigravityCli');
     // Custom fallback: system message built from effectiveSoulPrompt.
     expect(slice('step-custom-provider', 'if (!content.trim() && !presentation)')).toContain('${effectiveSoulPrompt}${memCtx.prompt}');
 

@@ -161,7 +161,7 @@ class _CuaTestBase(unittest.TestCase):
 
         self._creds_patch = mock.patch.object(
             mark_api, "_detect_provider_credentials",
-            return_value={"hasLlmKey": True, "antigravityOAuthConnected": False, "agyAvailable": False},
+            return_value={"hasLlmKey": True},
         )
         self._creds_patch.start()
         self.addCleanup(self._creds_patch.stop)

@@ -68,6 +68,7 @@ interface ProjectsViewProps {
     opts?: { replyToMessageId?: string; attachments?: AttachmentItem[]; mode?: 'task'; workflowId?: string }
   ) => Promise<boolean | void>;
   onOpenBrowserForLearn?: () => void;
+  onOpenBrowserWorkspace?: () => void;
   learnReview?: { steps: LearnedWorkflowStep[]; suggestedInstructions?: string; nonce: number } | null;
   taskRuns?: TaskRun[];
   taskRunError?: string | null;
@@ -115,6 +116,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onOpenConnectors,
   onOpenComputerUseSettings,
   onOpenBrowserForLearn,
+  onOpenBrowserWorkspace,
   learnReview,
   onOpenCreatePanel,
   onConnectConnector,
@@ -511,6 +513,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   onOpenSite={onOpenSite}
                   onOpenConnectors={onOpenConnectors}
                   onOpenBrowserForLearn={onOpenBrowserForLearn}
+                  onOpenBrowserWorkspace={onOpenBrowserWorkspace}
                   learnReview={learnReview}
                   onOpenComputerUseSettings={onOpenComputerUseSettings}
                   onOpenCreatePanel={onOpenCreatePanel}

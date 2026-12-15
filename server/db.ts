@@ -604,14 +604,14 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   skySimWmoCode: null,
   skySimCloud: null,
   soulPrompt: MARK_DEFAULT_SOUL_PROMPT,
-  activeProvider: 'antigravity',
-  activeModel: 'gemini-4-hydrogen-low',
+  activeProvider: 'custom',
+  activeModel: 'deepseek-v4-flash:free',
   customProvider: {
     name: 'TokenHarbor',
     slug: 'tokenharbor',
     baseUrl: 'https://tokenharbor.ai/v1',
     keyEnv: 'MARK_CUSTOM_TOKENHARBOR_AI_A6EC2F6B_API_KEY',
-    model: 'deepseek-v4.1-flash:free',
+    model: 'deepseek-v4-flash:free',
   },
   liveModel: 'gemini-3.8-live',
   apiKeys: {},
@@ -628,13 +628,15 @@ const DEFAULT_BILLING: BillingSummary = {
   plan: 'pro',
   planLabel: 'mark pro',
   multiplier: '1x',
-  usagePercent: 4,
+  usagePercent: 0,
   usedCredits: 40,
   totalCredits: 1000,
   resetsInDays: 29,
   resetsInHours: 14,
   autoTopup: false,
   priceMonthly: 20,
+  // Mark runs on the owner's own API keys, not a metered plan: no cap.
+  unlimited: true,
 };
 
 const DEFAULT_WALLET: WalletCardData = {
