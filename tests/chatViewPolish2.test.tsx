@@ -115,6 +115,22 @@ describe('ChatView round 2 — entrance gating only on new arrivals', () => {
     expect(html).toContain('>from history<');
   });
 
+  it('hides pure NO_MSG sentinel assistant rows (incl. backtick-wrapped) but keeps neighbours', () => {
+    const html = render([
+      msg({ id: 'u1', role: 'user', content: 'before' }),
+      msg({ id: 's1', role: 'assistant', content: '`<NO_MSG>`' }),
+      msg({ id: 's2', role: 'assistant', content: '^)!`<NO_MSG>`' }),
+      msg({ id: 'a1', role: 'assistant', content: 'visible reply' }),
+      msg({ id: 'u2', role: 'user', content: 'is <NO_MSG> a token you use?' }),
+    ]);
+    expect(html).not.toContain('data-message-id="s1"');
+    expect(html).not.toContain('data-message-id="s2"');
+    expect(html).toContain('data-message-id="a1"');
+    expect(html).toContain('visible reply');
+    // A user message merely discussing the token is content, never hidden.
+    expect(html).toContain('data-message-id="u2"');
+  });
+
   it('keeps every nested entrance (row, docked caption, card, computer preview) on the same gate', () => {
     const row = messageRowSrc();
     expect(row).toContain('initial={!isNewArrival ? false : { opacity: 0 }}');

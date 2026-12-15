@@ -192,6 +192,14 @@ interface ChatViewProps {
   onDeleteMessage?: (msgId: string) => Promise<void> | void;
   blurredForCreatePanel?: boolean;
 }
+// Silent scheduled-check replies are never content: a pure NO_MSG
+// sentinel (models often backtick-wrap it) renders nothing. The row
+// stays in `messages` (search/quotes unaffected); only paint is skipped.
+function isNoMsgSentinelContent(content: string): boolean {
+  const normalized = content.replace(/`/g, '').trim();
+  return normalized === '^)!<NO_MSG>' || normalized === '<NO_MSG>';
+}
+
 function formatDateDivider(iso: string): string {
   const d = new Date(iso);
   const today = new Date();
@@ -1617,6 +1625,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const messageRows = useMemo(() => {
     let previousDay: string | undefined;
     return messages.map((msg, idx) => {
+      if (msg.role === 'assistant' && isNoMsgSentinelContent(msg.content)) return null;
       const day = new Date(msg.createdAt).toDateString();
       const divider = day === previousDay ? undefined : formatDateDivider(msg.createdAt);
       previousDay = day;
