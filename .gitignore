@@ -3,7 +3,8 @@ dist/
 *.db
 *.db-shm
 *.db-wal
-.lark/
+.mark/
 .DS_Store
-lark-backend/__pycache__/
+backend/.venv/
+backend/__pycache__/
 *.pyc

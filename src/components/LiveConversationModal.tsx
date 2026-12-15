@@ -1,22 +1,29 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  AudioLines,
-  KeyRound,
-  Loader2,
-  Mic,
-  MicOff,
-  PhoneOff,
-  Send,
-  Sparkles,
-  Volume2,
-  X,
-} from 'lucide-react';
+  CallEnd01Icon,
+  Cancel01Icon,
+  Key01Icon,
+  Mic01Icon,
+  MicOff01Icon,
+  SentIcon,
+  SparklesIcon,
+  VoiceIcon,
+  VolumeHighIcon,
+} from '@hugeicons/core-free-icons';
 import type { LiveSessionConfig } from '@shared/types';
 import { api } from '../lib/api';
-import { Squircle } from './Squircle';
-
-const HARK_EASE = [0.2, 0.9, 0.3, 1.08] as const;
+import { Button } from './ui/Button';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from './ui/overlays';
+import { Input } from './ui/fields';
 
 export interface LiveConversationModalProps {
   open: boolean;
@@ -32,6 +39,82 @@ interface TranscriptEntry {
   text: string;
 }
 
+export type LiveWsStatus = 'idle' | 'connecting' | 'connected' | 'error' | 'ended';
+
+/** Give up on a socket that never opens instead of spinning on "Connecting…" forever. */
+export const LIVE_CONNECT_TIMEOUT_MS = 10000;
+
+export interface LiveStatusCopy {
+  label: string;
+  detail: string;
+  tone: 'live' | 'connecting' | 'error' | 'ended' | 'idle';
+}
+
+/** Honest one-line state for the live socket: idle, connecting, live (muted or not), failed, ended. */
+export function liveStatusCopy(
+  status: LiveWsStatus,
+  opts: { loadingConfig?: boolean; muted?: boolean; hasLiveKey?: boolean; configFailed?: boolean } = {}
+): LiveStatusCopy {
+  if (opts.loadingConfig) {
+    return { label: 'Checking live setup…', detail: 'Loading session configuration', tone: 'connecting' };
+  }
+  switch (status) {
+    case 'connecting':
+      return { label: 'Connecting…', detail: 'Opening the live audio stream', tone: 'connecting' };
+    case 'connected':
+      return opts.muted
+        ? { label: 'Live · microphone muted', detail: "Mark can't hear you until you unmute", tone: 'live' }
+        : { label: 'Live audio active', detail: 'Listening — speak, or end the stream when done', tone: 'live' };
+    case 'error':
+      return { label: 'Live stream failed', detail: 'See the message below, or use Push-to-Talk', tone: 'error' };
+    case 'ended':
+      return { label: 'Live stream ended', detail: 'Restart the stream, or use Push-to-Talk', tone: 'ended' };
+    default:
+      return opts.configFailed
+        ? { label: 'Live setup unavailable', detail: 'Push-to-Talk and typing below still work', tone: 'idle' }
+        : {
+            label: opts.hasLiveKey ? 'Ready to go live' : 'Voice fallback ready',
+            detail: opts.hasLiveKey ? 'Start the stream when you are ready' : 'Push-to-Talk or type below',
+            tone: 'idle',
+          };
+  }
+}
+
+/**
+ * Socket-close transition. An intentional end of a live stream reads
+ * "ended"; cancelling a connection that never opened resets to idle. An
+ * unexpected close while live reads "ended", and one while still
+ * connecting is an error — never a silent reset to idle.
+ */
+export function liveStatusOnSocketClose(prev: LiveWsStatus, intentional: boolean): LiveWsStatus {
+  if (intentional) return prev === 'connected' ? 'ended' : 'idle';
+  if (prev === 'connected') return 'ended';
+  if (prev === 'connecting') return 'error';
+  return prev;
+}
+
+export const LIVE_FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Focusable candidates inside the live panel (mirrors SearchModal's collector). */
+export function getLiveFocusableElements(container: ParentNode | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(LIVE_FOCUSABLE_SELECTOR)).filter((el) => {
+    if ((el as HTMLButtonElement).disabled) return false;
+    if (el.tabIndex < 0) return false;
+    if (el.getAttribute?.('aria-hidden') === 'true') return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+    return true;
+  });
+}
+
+/** Tab trap: wraps at both ends; focus outside the panel enters at an end. -1 when nothing is focusable. */
+export function trapLiveTabIndex(count: number, currentIndex: number, shiftKey: boolean): number {
+  if (count <= 0) return -1;
+  if (currentIndex < 0) return shiftKey ? count - 1 : 0;
+  if (shiftKey) return currentIndex === 0 ? count - 1 : currentIndex - 1;
+  return currentIndex === count - 1 ? 0 : currentIndex + 1;
+}
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = '';
@@ -60,8 +143,9 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
 }) => {
   const [config, setConfig] = useState<LiveSessionConfig | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(false);
-  const [wsStatus, setWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
-  const [micActive, setMicActive] = useState(false);
+  const [wsStatus, setWsStatus] = useState<LiveWsStatus>('idle');
+  const [muted, setMuted] = useState(false);
+  const [configFailed, setConfigFailed] = useState(false);
   const [pttRecording, setPttRecording] = useState(false);
   const [busyTurn, setBusyTurn] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
@@ -77,6 +161,21 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
   const nextPlayTimeRef = useRef(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const pttChunksRef = useRef<Blob[]>([]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const outsideFocusRef = useRef<HTMLElement | null>(null);
+  const closingRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const wsStatusRef = useRef<LiveWsStatus>('idle');
+  const mutedRef = useRef(false);
+  const intentionalCloseRef = useRef(false);
+  const liveSessionRef = useRef(0);
+  const pttGenerationRef = useRef(0);
+  const pttDiscardRef = useRef(false);
+  const connectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const appendEntry = useCallback((role: TranscriptEntry['role'], text: string) => {
     const clean = text.trim();
@@ -87,7 +186,31 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
     ]);
   }, []);
 
+  const setWs = useCallback((next: LiveWsStatus) => {
+    wsStatusRef.current = next;
+    setWsStatus(next);
+  }, []);
+
+  const cancelSpeech = useCallback(() => {
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const clearConnectTimeout = useCallback(() => {
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
+  }, []);
+
   const stopLiveAudio = useCallback(() => {
+    liveSessionRef.current += 1;
+    intentionalCloseRef.current = true;
+    clearConnectTimeout();
+    cancelSpeech();
     try {
       processorRef.current?.disconnect();
     } catch {
@@ -115,12 +238,15 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       playCtxRef.current = null;
     }
     nextPlayTimeRef.current = 0;
-    setMicActive(false);
-    setWsStatus('idle');
+    setWs(liveStatusOnSocketClose(wsStatusRef.current, true));
+    mutedRef.current = false;
+    setMuted(false);
     setAudioLevel(0);
-  }, []);
+  }, [cancelSpeech, clearConnectTimeout, setWs]);
 
-  const stopPttRecorder = useCallback(() => {
+  const stopPttRecorder = useCallback((discard = false) => {
+    pttDiscardRef.current = discard;
+    pttGenerationRef.current += 1;
     const rec = mediaRecorderRef.current;
     if (rec && rec.state !== 'inactive') {
       try {
@@ -135,39 +261,141 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
 
   useEffect(() => {
     if (!open) {
-      stopPttRecorder();
+      stopPttRecorder(true);
       stopLiveAudio();
       return;
     }
+    closingRef.current = false;
+    // Fresh session each open: no stale transcript, status or config from a
+    // previous sitting can masquerade as the current one.
+    setConfig(null);
+    setConfigFailed(false);
     setErrorMsg(null);
+    setWs('idle');
+    mutedRef.current = false;
+    setMuted(false);
+    setTranscript([]);
     setLoadingConfig(true);
+    let cancelled = false;
     api
       .getLiveSessionConfig()
       .then((cfg) => {
+        if (cancelled) return;
         setConfig(cfg);
+        setConfigFailed(false);
       })
       .catch((err) => {
+        if (cancelled) return;
+        setConfigFailed(true);
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load live session configuration.');
       })
-      .finally(() => setLoadingConfig(false));
+      .finally(() => {
+        if (!cancelled) setLoadingConfig(false);
+      });
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('keydown', onKey);
-      stopPttRecorder();
+      cancelled = true;
+      stopPttRecorder(true);
       stopLiveAudio();
     };
-  }, [open, onClose, stopLiveAudio, stopPttRecorder]);
+  }, [open, setWs, stopLiveAudio, stopPttRecorder]);
 
+  const restoreFocus = useCallback(() => {
+    const target = outsideFocusRef.current;
+    if (target && target.isConnected && typeof target.focus === 'function') {
+      target.focus({ preventScroll: true });
+    }
+  }, []);
+
+  // Close + restore focus first, so the trap's focusin guard cannot pull
+  // focus back into the exiting panel. Closing also discards any in-flight
+  // push-to-talk recording instead of transcribing/speaking behind the
+  // closed modal, and stops the live socket/mic immediately.
+  const handleClose = useCallback(() => {
+    closingRef.current = true;
+    restoreFocus();
+    stopPttRecorder(true);
+    stopLiveAudio();
+    onCloseRef.current();
+  }, [restoreFocus, stopLiveAudio, stopPttRecorder]);
+
+  // Remember the last element focused outside the panel, so close can restore it.
+  useEffect(() => {
+    const record = (e: FocusEvent) => {
+      if (openRef.current || closingRef.current) return;
+      if (e.target instanceof HTMLElement) outsideFocusRef.current = e.target;
+    };
+    document.addEventListener('focusin', record, true);
+    return () => document.removeEventListener('focusin', record, true);
+  }, []);
+
+  // Initial focus lands on the close button; closes that bypass handleClose
+  // (footer DialogClose, shared backdrop) still restore focus here.
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      closingRef.current = false;
+      const panel = panelRef.current;
+      const active = document.activeElement;
+      if (panel && (!active || !panel.contains(active))) {
+        const target =
+          panel.querySelector<HTMLElement>('[data-testid="live-close-btn"]') ?? getLiveFocusableElements(panel)[0];
+        target?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      restoreFocus();
+      closingRef.current = false;
+    }
+  }, [open, restoreFocus]);
+
+  // Dialog keyboard contract: Tab trapped in the panel, Escape closes.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Esc') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleClose();
+        return;
+      }
+      const panel = panelRef.current;
+      if (!panel || e.key !== 'Tab') return;
+      const focusables = getLiveFocusableElements(panel);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const idx = focusables.indexOf(document.activeElement as HTMLElement);
+      const atEdge = idx < 0 || (e.shiftKey ? idx === 0 : idx === focusables.length - 1);
+      if (atEdge) {
+        e.preventDefault();
+        focusables[trapLiveTabIndex(focusables.length, idx, e.shiftKey)]?.focus({ preventScroll: true });
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (closingRef.current) return;
+      const panel = panelRef.current;
+      const t = e.target;
+      if (!panel || !(t instanceof Node) || panel.contains(t)) return;
+      getLiveFocusableElements(panel)[0]?.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, [open, handleClose]);
   const playPcm24k = useCallback((base64Data: string) => {
     try {
       const pcm16 = base64ToInt16(base64Data);
       if (pcm16.length === 0) return;
       const ctx = playCtxRef.current || new AudioContext({ sampleRate: 24000 });
       playCtxRef.current = ctx;
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
       const float32 = new Float32Array(pcm16.length);
       for (let i = 0; i < pcm16.length; i++) {
         float32[i] = pcm16[i] / 32768;
@@ -187,9 +415,13 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
   }, []);
 
   const startGeminiLiveSession = async () => {
-    if (!config?.hasGeminiKey || !config.wsEndpoint) return;
+    if (!config?.hasGeminiKey || !config.wsEndpoint || wsStatusRef.current === 'connecting' || wsStatusRef.current === 'connected') return;
+    const session = ++liveSessionRef.current;
+    intentionalCloseRef.current = false;
+    mutedRef.current = false;
+    setMuted(false);
     setErrorMsg(null);
-    setWsStatus('connecting');
+    setWs('connecting');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -199,6 +431,10 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
           noiseSuppression: true,
         },
       });
+      if (liveSessionRef.current !== session || !openRef.current) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
       streamRef.current = stream;
 
       const wsUrl =
@@ -207,10 +443,18 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
           : config.wsEndpoint;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
+      clearConnectTimeout();
+      connectTimeoutRef.current = setTimeout(() => {
+        if (liveSessionRef.current !== session || wsStatusRef.current !== 'connecting') return;
+        stopLiveAudio();
+        setWs('error');
+        setErrorMsg('Live connection timed out. Check your connection and try again, or use Push-to-Talk.');
+      }, LIVE_CONNECT_TIMEOUT_MS);
 
       ws.onopen = () => {
-        setWsStatus('connected');
-        setMicActive(true);
+        if (liveSessionRef.current !== session) return;
+        clearConnectTimeout();
+        setWs('connected');
         const modelName = config.liveModel.startsWith('models/')
           ? config.liveModel
           : `models/${config.liveModel}`;
@@ -229,7 +473,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
               systemInstruction: {
                 parts: [
                   {
-                    text: 'You are Lark by Anvaya.sh — speak in chill Gen Z slang (no cap, bet, lowkey, locked in) while being deadly serious and accurate about tasks. Keep replies to 1-2 crisp sentences.',
+                    text: 'You are Mark by Anvaya.sh — keep replies concise (1-2 crisp sentences), direct, and genuinely helpful.',
                   },
                 ],
               },
@@ -263,17 +507,28 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       };
 
       ws.onerror = () => {
-        setWsStatus('error');
+        if (liveSessionRef.current !== session || intentionalCloseRef.current) return;
+        setWs('error');
         setErrorMsg('Gemini Live WebSocket connection failed. Check your Gemini API Key or use Push-to-Talk.');
       };
 
       ws.onclose = () => {
-        setWsStatus('idle');
-        setMicActive(false);
+        if (liveSessionRef.current !== session) return;
+        clearConnectTimeout();
+        const prev = wsStatusRef.current;
+        const intentional = intentionalCloseRef.current;
+        if (!intentional && prev === 'connecting') {
+          setErrorMsg('Live connection closed before it opened. Check your Gemini API Key or use Push-to-Talk.');
+        }
+        if (!intentional && prev === 'connected') {
+          appendEntry('system', 'Live stream ended.');
+        }
+        setWs(liveStatusOnSocketClose(prev, intentional));
       };
 
       const audioCtx = new AudioContext({ sampleRate: 16000 });
       audioCtxRef.current = audioCtx;
+      if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
       const source = audioCtx.createMediaStreamSource(stream);
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
       processorRef.current = processor;
@@ -287,8 +542,8 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
           if (Math.abs(s) > peak) peak = Math.abs(s);
           pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
         }
-        setAudioLevel(peak);
-        if (ws.readyState === WebSocket.OPEN) {
+        setAudioLevel(mutedRef.current ? 0 : peak);
+        if (!mutedRef.current && ws.readyState === WebSocket.OPEN) {
           ws.send(
             JSON.stringify({
               realtimeInput: {
@@ -308,11 +563,17 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       processor.connect(audioCtx.destination);
     } catch (err) {
       stopLiveAudio();
-      setWsStatus('error');
+      setWs('error');
       setErrorMsg(err instanceof Error ? err.message : 'Microphone access denied or unavailable.');
     }
   };
 
+  const toggleMute = useCallback(() => {
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    for (const track of streamRef.current?.getAudioTracks() ?? []) track.enabled = !next;
+  }, []);
   const runVoiceTurn = async (text: string) => {
     const clean = text.trim();
     if (!clean || busyTurn) return;
@@ -321,6 +582,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
     appendEntry('user', clean);
     try {
       const res = await api.sendLiveVoiceTurn(clean, conversationId);
+      if (!openRef.current) return;
       const reply = res.reply || 'Done.';
       appendEntry('assistant', reply);
       onTurnCompleted?.(clean, reply);
@@ -331,7 +593,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
           utter.rate = 1.04;
           window.speechSynthesis.speak(utter);
         } catch {
-          // ignore speech synthesis error
+          // ignore
         }
       }
     } catch (err) {
@@ -343,12 +605,18 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
 
   const togglePushToTalk = async () => {
     if (pttRecording) {
-      stopPttRecorder();
+      stopPttRecorder(false);
       return;
     }
+    pttDiscardRef.current = false;
+    const generation = ++pttGenerationRef.current;
     setErrorMsg(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (pttGenerationRef.current !== generation || !openRef.current) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
       const rec = new MediaRecorder(stream);
       pttChunksRef.current = [];
       rec.ondataavailable = (e) => {
@@ -356,6 +624,7 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
       };
       rec.onstop = async () => {
         for (const t of stream.getTracks()) t.stop();
+        if (pttDiscardRef.current || !openRef.current) return;
         const blob = new Blob(pttChunksRef.current, { type: rec.mimeType || 'audio/webm' });
         if (blob.size === 0) return;
         setBusyTurn(true);
@@ -382,208 +651,259 @@ export const LiveConversationModal: React.FC<LiveConversationModalProps> = ({
     }
   };
 
+  const statusCopy = liveStatusCopy(wsStatus, {
+    loadingConfig,
+    muted,
+    hasLiveKey: Boolean(config?.hasGeminiKey),
+    configFailed,
+  });
+  const statusDotClass =
+    wsStatus === 'connected'
+      ? muted
+        ? 'bg-amber-500'
+        : 'bg-emerald-600'
+      : wsStatus === 'error'
+        ? 'bg-rose-500'
+        : wsStatus === 'connecting'
+          ? 'bg-amber-500 motion-safe:animate-pulse'
+          : 'bg-[var(--text-tertiary)]';
+  const descriptionCopy = loadingConfig
+    ? 'Loading live session…'
+    : config
+      ? `${config.liveModel} · ${config.hasGeminiKey ? 'live audio available' : 'no live key — voice fallback'}`
+      : 'Live setup unavailable — Push-to-Talk and typing still work';
+
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.35, ease: HARK_EASE }}
-          onClick={onClose}
-          data-testid="live-conversation-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.28)] p-4 backdrop-blur-md"
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: -16 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: -10 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[480px]"
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        className="w-[min(92vw,480px)] !max-w-none max-h-[90dvh] flex flex-col max-sm:p-4"
+        data-testid="live-conversation-modal"
+        aria-labelledby="live-conversation-title"
+        aria-describedby="live-conversation-description"
+      >
+        <div ref={panelRef} className="flex min-h-0 flex-1 flex-col">
+        <div className="flex items-start gap-2.5">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
+            <HugeiconsIcon icon={VoiceIcon} className="size-4 text-[var(--text-primary)]" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <DialogTitle id="live-conversation-title">Start a Conversation</DialogTitle>
+            <DialogDescription id="live-conversation-description">
+              {descriptionCopy}
+            </DialogDescription>
+          </div>
+          <DialogClose
+            variant="quiet"
+            className="h-11 w-11 shrink-0 !px-0"
+            aria-label={wsStatus === 'connected' || wsStatus === 'connecting' ? 'End live stream and close' : 'Close live conversation'}
+            data-testid="live-close-btn"
           >
-            <Squircle radius={28} className="glass-solid modeT overflow-hidden shadow-2xl">
-              {/* Header */}
-              <div className="flex items-center justify-between border-b border-[var(--stroke-secondary)] px-5 py-4">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
-                    <AudioLines className="h-4 w-4 text-[var(--text-primary)]" />
-                  </span>
-                  <div>
-                    <div className="text-[14.5px] font-medium text-[var(--text-primary)]">Start a Conversation</div>
-                    <div className="text-[11.5px] text-[var(--text-secondary)]">
-                      {config?.liveModel || 'gemini-4-live'} · {wsStatus === 'connected' ? 'Live Audio Active' : 'Voice & Antigravity Fallback'}
-                    </div>
-                  </div>
-                </div>
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.9 }}
-                  onClick={onClose}
-                  aria-label="Close live conversation"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </motion.button>
-              </div>
+            <HugeiconsIcon icon={Cancel01Icon} className="size-4" />
+          </DialogClose>
+        </div>
 
-              {/* Orb & Status Stage */}
-              <div className="flex flex-col items-center px-6 pt-6 pb-4">
-                <div className="relative flex h-24 w-24 items-center justify-center">
-                  <motion.div
-                    animate={
-                      wsStatus === 'connected' || pttRecording || busyTurn
-                        ? {
-                            scale: [1, 1.18 + audioLevel * 0.4, 1],
-                            opacity: [0.35, 0.7, 0.35],
-                          }
-                        : { scale: [1, 1.06, 1], opacity: [0.2, 0.35, 0.2] }
+        <div
+          className="mt-3 flex min-h-6 flex-wrap items-center gap-x-2 gap-y-0.5"
+          role="status"
+          aria-live="polite"
+          data-testid="live-status"
+          data-live-status={wsStatus}
+        >
+          <span className={`size-2 shrink-0 rounded-full ${statusDotClass}`} aria-hidden="true" />
+          <p className="text-[13px] font-medium text-[var(--text-primary)]">{statusCopy.label}</p>
+          <p className="min-w-0 text-[12px] text-[var(--text-secondary)] max-sm:basis-full">{statusCopy.detail}</p>
+        </div>
+        {/* Orb & Transcript Stage */}
+        <div className="mt-3 flex min-h-0 flex-1 flex-col items-center overflow-y-auto mark-scroll">
+          <div className="relative flex size-20 shrink-0 items-center justify-center sm:size-24">
+            <motion.div
+              animate={
+                wsStatus === 'connected' || pttRecording || busyTurn
+                  ? {
+                      scale: [1, 1.18 + audioLevel * 0.4, 1],
+                      opacity: [0.35, 0.7, 0.35],
                     }
-                    transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
-                    className="absolute inset-0 rounded-full bg-[var(--fill-tertiary)] border border-[var(--stroke-primary)]"
-                  />
-                  <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shadow-lg">
-                    {loadingConfig || wsStatus === 'connecting' || busyTurn ? (
-                      <Loader2 className="h-6 w-6 animate-spin" />
-                    ) : wsStatus === 'connected' ? (
-                      <Volume2 className="h-6 w-6" />
-                    ) : (
-                      <Sparkles className="h-6 w-6" />
-                    )}
-                  </div>
-                </div>
+                  : { scale: [1, 1.06, 1], opacity: [0.2, 0.35, 0.2] }
+              }
+              transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
+              className="absolute inset-0 rounded-full bg-[var(--fill-tertiary)] border border-[var(--stroke-primary)]"
+            />
+            <div className="relative flex size-16 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shadow-lg">
+              {loadingConfig || wsStatus === 'connecting' || busyTurn ? (
+                <span className="size-6 animate-spin rounded-full border-2 border-current border-t-transparent" />
+              ) : wsStatus === 'connected' ? (
+                <HugeiconsIcon icon={VolumeHighIcon} className="size-6" />
+              ) : (
+                <HugeiconsIcon icon={SparklesIcon} className="size-6" />
+              )}
+            </div>
+          </div>
 
-                {/* Antigravity OAuth transparency note when Gemini key is absent */}
-                {!loadingConfig && config && !config.hasGeminiKey && (
-                  <div className="mt-4 w-full rounded-[16px] bg-[var(--cell-bg)] p-3.5 border border-[var(--stroke-secondary)] text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
-                    <div className="font-medium text-[var(--text-primary)] mb-1">
-                      Gemini API Key needed for real-time audio stream
-                    </div>
-                    <p>
-                      Google Antigravity OAuth powers Lark&apos;s agent harness and does not expose bidirectional live audio WebSockets. Add a Gemini API Key for direct <span className="font-medium text-[var(--text-primary)]">{config.liveModel}</span> streaming, or use Push-to-Talk below.
-                    </p>
-                    {onOpenApiKeys && (
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.97 }}
-                        onClick={() => {
-                          onClose();
-                          onOpenApiKeys();
-                        }}
-                        data-testid="live-open-api-keys"
-                        className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-3 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer"
-                      >
-                        <KeyRound className="h-3.5 w-3.5" />
-                        <span>Open Settings → API Keys</span>
-                      </motion.button>
-                    )}
-                  </div>
-                )}
-
-                {errorMsg && (
-                  <div className="mt-3 w-full rounded-[12px] bg-rose-500/10 border border-rose-500/20 px-3 py-2 text-[12px] text-rose-400">
-                    {errorMsg}
-                  </div>
-                )}
-
-                {/* Live Transcript */}
-                {transcript.length > 0 && (
-                  <div className="lark-scroll mt-4 max-h-[160px] w-full overflow-y-auto space-y-2 rounded-[16px] bg-[var(--thin-bg)] p-3 border border-[var(--stroke-secondary)]">
-                    {transcript.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className={`text-[12.5px] leading-relaxed ${
-                          entry.role === 'user'
-                            ? 'text-right text-[var(--text-primary)] font-medium'
-                            : entry.role === 'system'
-                              ? 'text-center text-[11.5px] text-[var(--text-secondary)]'
-                              : 'text-left text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {entry.text}
-                      </div>
-                    ))}
-                  </div>
-                )}
+          {!loadingConfig && config && !config.hasGeminiKey && (
+            <div className="mt-4 w-full rounded-[16px] bg-[var(--cell-bg)] p-3.5 border border-[var(--stroke-secondary)] text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+              <div className="font-medium text-[var(--text-primary)] mb-1">
+                Gemini API Key needed for real-time audio stream
               </div>
-
-              {/* Controls */}
-              <div className="border-t border-[var(--stroke-secondary)] px-5 py-4 space-y-3">
-                <div className="flex items-center justify-center gap-3">
-                  {config?.hasGeminiKey ? (
-                    wsStatus === 'connected' ? (
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.96 }}
-                        onClick={stopLiveAudio}
-                        className="inline-flex items-center gap-2 rounded-full bg-rose-500 px-5 py-2.5 text-[13px] font-medium text-white cursor-pointer"
-                      >
-                        <PhoneOff className="h-4 w-4" />
-                        <span>End Live Stream</span>
-                      </motion.button>
-                    ) : (
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.96 }}
-                        onClick={startGeminiLiveSession}
-                        disabled={wsStatus === 'connecting'}
-                        className="inline-flex items-center gap-2 rounded-full bg-[var(--fill-primary)] px-5 py-2.5 text-[13px] font-medium text-[var(--fill-primary-on)] cursor-pointer disabled:opacity-50"
-                      >
-                        {micActive ? <Mic className="h-4 w-4" /> : <AudioLines className="h-4 w-4" />}
-                        <span>{wsStatus === 'connecting' ? 'Connecting…' : 'Start Gemini Live Audio'}</span>
-                      </motion.button>
-                    )
-                  ) : null}
-
-                  <motion.button
+              <p>
+                Google Antigravity OAuth powers Mark&apos;s agent harness and does not expose bidirectional live audio WebSockets. Add a Gemini API Key for direct{' '}
+                <span className="font-medium text-[var(--text-primary)]">{config.liveModel}</span> streaming, or use Push-to-Talk below.
+              </p>
+              {onOpenApiKeys && (
+                <div className="mt-2.5">
+                  <Button
                     type="button"
-                    whileTap={{ scale: 0.96 }}
-                    onClick={togglePushToTalk}
-                    disabled={busyTurn || wsStatus === 'connected'}
-                    data-testid="live-ptt-btn"
-                    className={`inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer disabled:opacity-40 ${
-                      pttRecording
-                        ? 'bg-rose-500 text-white'
-                        : 'bg-[var(--fill-tertiary)] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] border border-[var(--stroke-primary)]'
-                    }`}
+                    size="sm"
+                    material="tinted"
+                    className="min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                    icon={<HugeiconsIcon icon={Key01Icon} />}
+                    onClick={() => {
+                      onClose();
+                      onOpenApiKeys();
+                    }}
+                    data-testid="live-open-api-keys"
                   >
-                    {pttRecording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                    <span>{pttRecording ? 'Stop & Send' : 'Push to Talk'}</span>
-                  </motion.button>
+                    Open Settings → API Keys
+                  </Button>
                 </div>
+              )}
+            </div>
+          )}
 
-                {/* Quick text fallback */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const text = draftInput;
-                    setDraftInput('');
-                    runVoiceTurn(text);
-                  }}
-                  className="flex items-center gap-2 rounded-full bg-[var(--fill-tertiary)] px-3.5 py-1.5 border border-[var(--stroke-secondary)]"
+          {errorMsg && (
+            <div role="alert" data-testid="live-error" className="mt-3 w-full rounded-[12px] bg-rose-500/10 border border-rose-500/20 px-3 py-2 text-[12px] text-rose-400">
+              {errorMsg}
+            </div>
+          )}
+
+          {transcript.length > 0 && (
+            <div role="log" aria-live="polite" aria-label="Live conversation transcript" className="mark-scroll mt-4 max-h-[160px] w-full overflow-y-auto space-y-2 rounded-[16px] bg-[var(--thin-bg)] p-3 border border-[var(--stroke-secondary)] max-sm:max-h-[120px]">
+              {transcript.map((entry) => (
+                <div
+                  key={entry.id}
+                  className={`text-[12.5px] leading-relaxed ${
+                    entry.role === 'user'
+                      ? 'text-right text-[var(--text-primary)] font-medium'
+                      : entry.role === 'system'
+                        ? 'text-center text-[11.5px] text-[var(--text-secondary)]'
+                        : 'text-left text-[var(--text-secondary)]'
+                  }`}
                 >
-                  <input
-                    type="text"
-                    value={draftInput}
-                    onChange={(e) => setDraftInput(e.target.value)}
-                    placeholder="Or type a quick voice-turn message…"
-                    data-testid="live-text-input"
-                    className="flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
-                  />
-                  <motion.button
-                    type="submit"
-                    whileTap={{ scale: 0.92 }}
-                    disabled={busyTurn || !draftInput.trim()}
-                    className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] disabled:opacity-35 cursor-pointer"
+                  {entry.text}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Controls */}
+        <div className="mt-4 space-y-3 border-t border-[var(--stroke-secondary)] pt-4">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {config?.hasGeminiKey ? (
+              wsStatus === 'connected' ? (
+                <>
+                  <Button
+                    type="button"
+                    size="md"
+                    material="tinted"
+                    className="min-h-11 bg-rose-600 text-white"
+                    icon={<HugeiconsIcon icon={CallEnd01Icon} />}
+                    onClick={stopLiveAudio}
+                    data-testid="live-end-btn"
                   >
-                    <Send className="h-3.5 w-3.5" />
-                  </motion.button>
-                </form>
-              </div>
-            </Squircle>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+                    End Live Stream
+                  </Button>
+                  <Button
+                    type="button"
+                    size="md"
+                    material={muted ? 'tinted' : 'clear'}
+                    className={muted ? 'min-h-11 bg-rose-600 text-white' : 'min-h-11'}
+                    icon={<HugeiconsIcon icon={muted ? MicOff01Icon : Mic01Icon} />}
+                    onClick={toggleMute}
+                    aria-pressed={muted}
+                    aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+                    data-testid="live-mute-btn"
+                  >
+                    {muted ? 'Unmute' : 'Mute'}
+                  </Button>
+                </>
+              ) : wsStatus === 'connecting' ? (
+                <Button
+                  type="button"
+                  size="md"
+                  material="clear"
+                  className="min-h-11"
+                  icon={<HugeiconsIcon icon={CallEnd01Icon} />}
+                  onClick={stopLiveAudio}
+                  data-testid="live-cancel-connect-btn"
+                >
+                  Cancel connection
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="md"
+                  material="tinted"
+                  className="min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                  icon={<HugeiconsIcon icon={VoiceIcon} />}
+                  onClick={startGeminiLiveSession}
+                  data-testid="live-start-btn"
+                >
+                  Start Gemini Live
+                </Button>
+              )
+            ) : null}
+
+            <Button
+              type="button"
+              size="md"
+              material={pttRecording ? 'tinted' : 'clear'}
+              className={pttRecording ? 'min-h-11 bg-rose-600 text-white' : 'min-h-11'}
+              disabled={busyTurn || wsStatus === 'connected' || wsStatus === 'connecting'}
+              onClick={togglePushToTalk}
+              data-testid="live-ptt-btn"
+              icon={<HugeiconsIcon icon={pttRecording ? MicOff01Icon : Mic01Icon} />}
+            >
+              {pttRecording ? 'Stop & Send' : 'Push to Talk'}
+            </Button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const text = draftInput;
+              setDraftInput('');
+              void runVoiceTurn(text);
+            }}
+            className="flex min-w-0 items-center gap-2"
+          >
+            <Input
+              size="md"
+              className="min-w-0 flex-1"
+              value={draftInput}
+              onValueChange={(next) => setDraftInput(next)}
+              placeholder="Or type a quick voice-turn message…"
+              aria-label="Quick voice-turn message"
+              data-testid="live-text-input"
+            />
+            <Button
+              type="submit"
+              size="md"
+              material="tinted"
+              className="min-h-11 w-11 !px-0 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+              disabled={busyTurn || !draftInput.trim()}
+              aria-label="Send voice-turn message"
+              icon={<HugeiconsIcon icon={SentIcon} />}
+            />
+          </form>
+        </div>
+
+          <DialogFooter>
+            <DialogClose variant="quiet" data-testid="live-footer-close-btn">
+              Close
+            </DialogClose>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 };

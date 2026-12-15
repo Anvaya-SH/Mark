@@ -1,40 +1,93 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { bubbleTransition, DUR, EASE_BUBBLE, EASE_ENTER, EASE_SCENE } from '../lib/motion';
+import { useReducedMotionPreference } from '../lib/perf';
+import { readableStepLabel, readableToolLabel } from '../lib/toolActivity';
+import { useTranscriptScroll } from '../lib/useTranscriptScroll';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { AttachmentItem, ChatMessage, ToolRunStep } from '@shared/types';
-import { toast } from 'sonner';
+import type { AttachmentItem, ChatMessage, ConversationSummaryItem, LearnedWorkflow, LearnedWorkflowStep, LiveRunState, TaskRun, TaskRunStatus, ToolRunStep } from '@shared/types';
+import { isBrowserTaskRequest, isImplicitCuaRequest } from '@shared/cuaIntent';
+import { isExactLearnCommand, matchWorkflowExecutionIntent, parseLearnCommand } from '@shared/learnIntent';
+import { LearnPanel, type LearnPanelView, type LearnReviewData } from './LearnPanel';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  ArrowDown,
-  ArrowUp,
-  Camera,
-  Check,
-  ChevronRight,
-  Copy,
-  FilePlus,
-  FolderPlus,
-  LayoutGrid,
-  Loader2,
-  Mic,
-  MicOff,
-  Paperclip,
-  Plug,
-  Plus,
-  Reply,
-  Sparkles,
-  Terminal,
-  X,
-} from 'lucide-react';
-import { api } from '../lib/api';
-import { Squircle } from './Squircle';
+  ArrowDown01Icon,
+  ArrowTurnBackwardIcon,
+  ComputerTerminal01Icon,
+  Copy01Icon,
+  File01Icon,
+  FolderAddIcon,
+  LayoutGridIcon,
+  Mic01Icon,
+  MicOff01Icon,
+} from '@hugeicons/core-free-icons';
+import {
+  MarkCameraIcon,
+  MarkCheckIcon,
+  MarkClockIcon,
+  MarkCloseIcon,
+  MarkExtendIcon,
+  MarkPlugIcon,
+  MarkPlusIcon,
+  MarkScrollDownIcon,
+  MarkSendIcon,
+  MarkSparkleIcon,
+} from './MarkIcons';
+import { api, type CuaStatus } from '../lib/api';
+import { Badge } from './ui/Button';
+import { Button } from './ui/Button';
+import { ButtonGroup, ButtonGroupItem } from './ui/Button';
+import { Card } from './ui/overlays';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from './ui/overlays';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from './ui/overlays';
+import { toast } from './ui/overlays';
 import { MessageCardDispatcher } from './cards/MessageCardDispatcher';
-
-export interface LiveRunState {
-  active: boolean;
-  narrative: string;
-  steps: ToolRunStep[];
+import { AgentCursorArrow } from './AgentCursor';
+import { ComposerSurprise, isSurprise, type Surprise } from './ComposerSurprise';
+import { LiveBrowserPreview } from './LiveBrowserPreview';
+import { WidgetErrorBoundary } from './WidgetRuntime';
+import {
+  CuaPanel,
+  clearRetainedCuaDraft,
+  cuaBlockedReason,
+  isExactCuaCommand,
+  parseCuaCommand,
+  readRetainedCuaDraft,
+  retainCuaDraft,
+} from './CuaPanel';
+export type { LiveRunState } from '@shared/types';
+interface SlashCommand {
+  name: string;
+  hint: string;
+  action?: 'new' | 'clear' | 'cua' | 'learn';
 }
+const PLACEHOLDER_SUGGESTIONS = ['Prep me for my day', 'Book a cheap flight', 'Manage and sort my email', 'Teach me something new', 'Order groceries', 'Build a research report', 'Remind me of something I forgot'];
+const WORK_TILE_HALF = 'M7 6h12q1 0 1 1v1q0 1-1 1h-4q-1 0-1 1t-1 1H7q-1 0-1-1V7q0-1 1-1Z';
 
+const SLASH_COMMANDS: SlashCommand[] = [
+  { name: 'new', hint: 'Start a new chat', action: 'new' },
+  { name: 'panel', hint: 'Create a Home panel — /panel weather in Mumbai' },
+  { name: 'remember', hint: 'Save a memory — /remember I prefer concise replies' },
+  { name: 'research', hint: 'Wide research — /research solid-state batteries' },
+  { name: 'weather', hint: 'Weather — /weather Anushaktinagar, Mumbai' },
+  { name: 'clear', hint: 'Clear the composer', action: 'clear' },
+  { name: 'cua', hint: 'Computer control — bare shows status, /cua <task> runs a task', action: 'cua' },
+  { name: 'learn', hint: 'Teach Mark — bare shows workflows, /learn <instructions> teaches by text', action: 'learn' },
+];
 interface ComputerUseToolEvent {
   id?: string;
   tool?: string;
@@ -44,50 +97,80 @@ interface ComputerUseToolEvent {
   detail?: string;
   durationMs?: number;
 }
-
 interface HandoffBatchSummary {
   id?: string;
   title?: string;
   status?: 'running' | 'done' | 'error' | string;
   steps?: Array<{ id?: string; label: string; status?: string; detail?: string }>;
 }
-
 interface VaultApprovalSummary {
   id?: string;
   label: string;
   scope?: string;
   approved?: boolean;
 }
-
 interface ChatMessageMetadata {
   computerUseScreenshot?: string;
+  browserSummary?: string;
+  browserUrl?: string;
+  cursorFx?: number;
+  cursorFy?: number;
   toolEvents?: ComputerUseToolEvent[];
   handoffBatch?: HandoffBatchSummary;
   vaultApproval?: VaultApprovalSummary;
 }
-
 function getMessageMetadata(msg: ChatMessage): ChatMessageMetadata | undefined {
   return (msg as ChatMessage & { metadata?: ChatMessageMetadata }).metadata;
 }
-
+const messageTime = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 function formatMessageTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return messageTime.format(d);
 }
-
+function taskStatusLabel(status: TaskRunStatus): string {
+  switch (status) {
+    case 'running': return 'Task running';
+    case 'stopping': return 'Stopping task';
+    case 'completed': return 'Task completed';
+    case 'failed': return 'Task failed';
+    case 'interrupted': return 'Task interrupted';
+    case 'cancelled': return 'Task cancelled';
+  }
+}
+function taskDotClass(status: TaskRunStatus): string {
+  switch (status) {
+    case 'running': return 'bg-[var(--color-info)] motion-safe:animate-pulse';
+    case 'stopping': return 'bg-[var(--text-secondary)] motion-safe:animate-pulse';
+    case 'completed': return 'bg-[var(--system-green)]';
+    case 'failed': return 'bg-[var(--system-red)]';
+    case 'interrupted': return 'bg-[var(--system-orange)]';
+    case 'cancelled': return 'bg-[var(--text-tertiary)]';
+  }
+}
 interface ChatViewProps {
   conversationId: string;
   messages: ChatMessage[];
+  historyLength: number | null;
+  conversations?: ConversationSummaryItem[];
+  onNewChat?: () => void;
+  onSelectConversation?: (conversationId: string) => void;
   liveRun: LiveRunState;
+  taskRuns?: TaskRun[];
+  taskRunError?: string | null;
+  onRetryTaskRuns?: () => void;
+  onCancelTaskRun?: (runId: string) => Promise<TaskRun>;
+  onResumeTaskRun?: (runId: string) => Promise<TaskRun>;
   homeOpen: boolean;
   embedded?: boolean;
   highlightMessageId?: string | null;
   placeholder?: string;
   onSendMessage: (
     content: string,
-    opts?: { replyToMessageId?: string; attachments?: AttachmentItem[] }
-  ) => Promise<void>;
+    opts?: { replyToMessageId?: string; attachments?: AttachmentItem[]; mode?: 'task'; workflowId?: string }
+  ) => Promise<boolean | void>;
+  onOpenBrowserForLearn?: () => void;
+  learnReview?: { steps: LearnedWorkflowStep[]; suggestedInstructions?: string; nonce: number } | null;
   onSubmitChoices: (msgId: string, answers: Record<number, string[]>, summaryText: string) => void;
   onToggleActionItem: (msgId: string, itemId: string) => void;
   onPayOrder: (msgId: string) => Promise<void>;
@@ -99,24 +182,548 @@ interface ChatViewProps {
   onOpenScheduledTask: (taskId: string) => void;
   onConnectConnector: (connectorId: string) => void;
   onOpenSettings?: () => void;
+  onOpenComputerUseSettings?: () => void;
   blurredForCreatePanel?: boolean;
 }
-
 function formatDateDivider(iso: string): string {
   const d = new Date(iso);
   const today = new Date();
   if (d.toDateString() === today.toDateString()) return 'Today';
   return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
 }
+// SSE updates replace only the changed message. Keep the rest of the transcript
+// mounted without re-parsing Markdown or restarting card work on every update.
+type MessageActions = Pick<ChatViewProps,
+  | 'onSendMessage' | 'onSubmitChoices' | 'onToggleActionItem' | 'onPayOrder' | 'onEndCall'
+  | 'onOpenSite' | 'onConnectConnector' | 'onOpenScheduledTask' | 'onOpenConnectors'
+>;
+
+interface MessageRowProps {
+  msg: ChatMessage;
+  quoted?: ChatMessage;
+  divider?: string;
+  highlighted: boolean;
+  copied: boolean;
+  screenshotDismissed: boolean;
+  isNewArrival: boolean;
+  reduceMotion: boolean;
+  lastUser: boolean;
+  waitingForReply: boolean;
+  actions: MessageActions;
+  setReplyTo: (msg: ChatMessage) => void;
+  setCopiedId: (id: string | null) => void;
+  setInspectedRuns: (runs: ToolRunStep[] | null) => void;
+  setScreenshotLightbox: (url: string | null) => void;
+  setDismissedCompShots: React.Dispatch<React.SetStateAction<Set<string>>>;
+}
+
+const MessageRow = React.memo(function MessageRow({
+  msg, quoted, divider, highlighted, copied, screenshotDismissed, isNewArrival, reduceMotion,
+  lastUser, waitingForReply, actions, setReplyTo, setCopiedId, setInspectedRuns,
+  setScreenshotLightbox, setDismissedCompShots,
+}: MessageRowProps) {
+  const {
+    onSendMessage, onSubmitChoices, onToggleActionItem, onPayOrder, onEndCall,
+    onOpenSite, onConnectConnector, onOpenScheduledTask, onOpenConnectors,
+  } = actions;
+  const time = formatMessageTime(msg.createdAt);
+  const isUser = msg.role === 'user';
+  const hasFooterAttachment = Boolean(msg.presentation?.triggeredChip || msg.presentation?.ctaButton);
+  const trimmedMsgText = (msg.content || '').trim();
+  const isCompactDockedCaption =
+    trimmedMsgText.length > 0 &&
+    trimmedMsgText.length <= 185 &&
+    !/\n\n|^#+\s|^[-*]\s/m.test(trimmedMsgText);
+  const isOverlayCapableCard = Boolean(
+    msg.presentation &&
+      ['table', 'product_grid', 'product_list', 'flight_list'].includes(msg.presentation.kind)
+  );
+  const showBubbleAfterCard = Boolean(
+    !isUser &&
+      msg.content &&
+      msg.presentation &&
+      [
+        'table',
+        'summary',
+        'document',
+        'product_grid',
+        'product_list',
+        'flight_list',
+        'code',
+        'website_hero',
+        'links',
+        'images',
+        'metrics',
+        'timeline',
+        'chart',
+        'checklist',
+        'action_items',
+      ].includes(msg.presentation.kind)
+  );
+  const hasDockedOverlay = Boolean(
+    showBubbleAfterCard && isOverlayCapableCard && isCompactDockedCaption && !hasFooterAttachment
+  );
+  const bubbleNode = msg.content ? (
+    <motion.div
+      data-testid={hasDockedOverlay ? 'card-ornament' : undefined}
+      initial={hasDockedOverlay && isNewArrival ? { opacity: 0 } : false}
+      animate={{ opacity: 1 }}
+      transition={{ ...bubbleTransition(isUser), delay: hasDockedOverlay ? 0.08 : 0 }}
+      className={`relative flex min-w-0 items-end gap-1.5 max-w-full ${isUser ? 'flex-row-reverse' : 'flex-row'} ${
+        hasDockedOverlay
+          ? '-mt-[16px] ml-[16px] !max-w-[calc(100%-16px)] z-10'
+          : showBubbleAfterCard
+            ? 'mt-3 ml-0'
+            : ''
+      }`}
+    >
+      <div
+        data-testid="message-bubble"
+        className="min-w-0 max-w-[424px] min-h-[48px] [overflow-wrap:anywhere] rounded-[24px] px-4 py-[14.5px] text-[15px] leading-[19px] tracking-[-0.012em] select-text text-[var(--text-primary)]"
+        style={{
+          backgroundColor: isUser
+            ? 'var(--bubble-user-bg)'
+            : hasDockedOverlay
+              ? 'var(--bubble-tuck-bg)'
+              : 'var(--bubble-agent-bg)',
+        }}
+      >
+        <div data-testid="message-text" className="mark-prose prose prose-sm max-w-none [&_p]:m-0 [&_p+p]:mt-2 [&_a]:underline">
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              a: ({ href, children }) => {
+                if (href?.startsWith('#mark:') || href?.startsWith('#mark:')) {
+                  const prompt = decodeURIComponent(href.replace(/^#(mark|mark):/, ''));
+                  return (
+                    <Button
+                      type="button"
+                      size="sm"
+                      material="clear"
+                      onClick={() => onSendMessage(prompt)}
+                    >
+                      {children}
+                    </Button>
+                  );
+                }
+                return (
+                  <a href={href} target="_blank" rel="noreferrer">
+                    {children}
+                  </a>
+                );
+              },
+              pre: ({ children }) => (
+                <pre className="max-w-full overflow-x-auto">{children}</pre>
+              ),
+              table: ({ children }) => (
+                <div className="max-w-full overflow-x-auto">
+                  <table className="w-full">{children}</table>
+                </div>
+              ),
+              img: ({ src, alt }) => (
+                <img src={src} alt={alt ?? ''} className="h-auto max-w-full" />
+              ),
+            }}
+          >
+            {msg.content}
+          </ReactMarkdown>
+        </div>
+        {/* Onboarding prompt pills */}
+        {msg.prompts && msg.prompts.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {msg.prompts.map((pr, pIdx) => (
+              <Button
+                key={pIdx}
+                type="button"
+                size="sm"
+                material="clear"
+                onClick={() => onSendMessage(pr)}
+              >
+                {pr}
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+      {/* Hover timestamp & message action group */}
+      <div className={`message-actions sticky bottom-[22px] shrink-0 opacity-0 focus-within:opacity-100 transition-opacity duration-100 delay-75 flex flex-col items-center @[720px]/transcript:w-0 @[720px]/transcript:flex-row @[720px]/transcript:gap-2 @[720px]/transcript:pb-1 ${isUser ? '@[720px]/transcript:justify-end' : ''}`}>
+        {time && (
+          <span className="whitespace-nowrap shrink-0 px-1 text-[10.5px] leading-3 tabular-nums text-[var(--text-60)] select-none">
+            {time}
+          </span>
+        )}
+        <ButtonGroup size="sm" material="clear" aria-label="Message actions" className="bg-[var(--regular-bg)] [&_button]:text-[var(--text-primary)]">
+          <ButtonGroupItem onClick={() => setReplyTo(msg)} aria-label="Reply">
+            <HugeiconsIcon icon={ArrowTurnBackwardIcon} size={14} />
+          </ButtonGroupItem>
+          <ButtonGroupItem
+            onClick={() => {
+              navigator.clipboard.writeText(msg.content);
+              setCopiedId(msg.id);
+              setTimeout(() => setCopiedId(null), 1400);
+            }}
+            aria-label={copied ? 'Copied' : 'Copy message'}
+          >
+            {copied ? <MarkCheckIcon size={14} /> : <HugeiconsIcon icon={Copy01Icon} size={14} />}
+          </ButtonGroupItem>
+          {!isUser && msg.toolRuns && msg.toolRuns.length > 0 && (
+            <ButtonGroupItem
+              onClick={() => setInspectedRuns(msg.toolRuns || null)}
+              aria-label={`Inspect ${msg.toolRuns.length} tool run(s)`}
+            >
+              <HugeiconsIcon icon={ComputerTerminal01Icon} size={14} />
+            </ButtonGroupItem>
+          )}
+        </ButtonGroup>
+      </div>
+    </motion.div>
+  ) : null;
+  return (
+    <>
+      {divider && (
+        <div className="my-2 flex justify-center select-none">
+          <span className="surface-regular modeT rounded-full border border-[var(--stroke-primary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] shadow-xs">
+            {divider}
+          </span>
+        </div>
+      )}
+      <motion.div
+        data-message-id={msg.id}
+        initial={!isNewArrival ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={bubbleTransition(isUser)}
+        className={`group flex min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'} ${
+          highlighted ? 'ring-2 ring-[var(--color-info)] rounded-2xl' : ''
+        }`}
+      >
+        {/* Quoted reply parent */}
+        {quoted && (
+          <div
+            data-testid="reply-chain"
+            className="mb-1 flex items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1 text-[11.5px] text-[var(--text-secondary)] max-w-[82%]"
+          >
+            <HugeiconsIcon icon={ArrowTurnBackwardIcon} size={12} className="shrink-0" />
+            <span className="min-w-0 truncate">{quoted.content}</span>
+          </div>
+        )}
+        {/* User Attachments */}
+        {msg.attachments && msg.attachments.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap gap-2 justify-end">
+            {msg.attachments.map((att) =>
+              att.kind === 'image' ? (
+                <img
+                  key={att.id}
+                  src={att.url}
+                  alt={att.name}
+                  className="max-h-48 max-w-[min(260px,100%)] rounded-2xl border border-[var(--stroke-primary)] object-cover"
+                />
+              ) : (
+                <a
+                  key={att.id}
+                  href={att.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="surface-regular flex max-w-full min-w-0 items-center gap-2 rounded-xl border border-[var(--stroke-primary)] px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
+                >
+                  <HugeiconsIcon icon={File01Icon} size={14} />
+                  <span className="min-w-0 truncate">{att.name}</span>
+                </a>
+              )
+            )}
+          </div>
+        )}
+        {!isUser && msg.presentation?.intro && (
+          <div className="mb-1.5 flex items-end max-w-[88%]">
+            <div
+              className="min-w-0 max-w-[424px] min-h-[48px] [overflow-wrap:anywhere] rounded-[24px] px-4 py-[14.5px] text-[15px] leading-[19px] tracking-[-0.012em] select-text text-[var(--text-primary)]"
+              style={{ backgroundColor: 'var(--bubble-agent-bg)' }}
+            >
+              <div className="mark-prose prose prose-sm max-w-none [&_p]:m-0 [&_p+p]:mt-2">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    pre: ({ children }) => (
+                      <pre className="max-w-full overflow-x-auto">{children}</pre>
+                    ),
+                    table: ({ children }) => (
+                      <div className="max-w-full overflow-x-auto">
+                        <table className="w-full">{children}</table>
+                      </div>
+                    ),
+                    img: ({ src, alt }) => (
+                      <img src={src} alt={alt ?? ''} className="h-auto max-w-full" />
+                    ),
+                  }}
+                >
+                  {msg.presentation.intro}
+                </ReactMarkdown>
+              </div>
+            </div>
+          </div>
+        )}
+        {!showBubbleAfterCard && bubbleNode}
+        {/* Computer-Use, Handoff² Batch & Vault Approval Receipts */}
+        {!isUser && (() => {
+          const meta = getMessageMetadata(msg);
+          const hasReceipts =
+            meta?.computerUseScreenshot ||
+            (meta?.toolEvents && meta.toolEvents.length > 0) ||
+            meta?.handoffBatch ||
+            meta?.vaultApproval;
+          if (!hasReceipts) {
+            return null;
+          }
+          return (
+            <div className="mt-1.5 flex w-full max-w-[424px] flex-col gap-1.5" data-testid="computer-use-receipt">
+              {meta?.handoffBatch && (
+                <div
+                  data-testid="handoff-batch-receipt"
+                  className="surface-thin modeT rounded-[14px] border border-[var(--stroke-primary)] px-3 py-2 text-[12px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
+                      {meta.handoffBatch.title || 'Handoff² Batch'}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-[var(--fill-tertiary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                      {meta.handoffBatch.status || 'done'}
+                    </span>
+                  </div>
+                  {meta.handoffBatch.steps && meta.handoffBatch.steps.length > 0 && (
+                    <div className="mt-1.5 flex flex-col gap-1">
+                      {meta.handoffBatch.steps.map((st, sIdx) => (
+                        <div key={st.id || sIdx} className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              st.status === 'error'
+                                ? 'bg-[var(--system-red)]'
+                                : st.status === 'running'
+                                  ? 'bg-[var(--color-info)] motion-safe:animate-pulse'
+                                  : 'bg-[var(--system-green)]'
+                            }`}
+                          />
+                          <span className="min-w-0 truncate text-[var(--text-primary)]">{readableToolLabel(st.label)}</span>
+                          {st.detail && <span className="min-w-0 truncate">{st.detail}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {meta?.vaultApproval && (
+                <div
+                  data-testid="vault-approval-receipt"
+                  className="surface-thin modeT flex items-center justify-between gap-2 rounded-[12px] border border-[var(--stroke-secondary)] px-3 py-1.5 text-[12px]"
+                >
+                  <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
+                    Vault · {meta.vaultApproval.label}
+                  </span>
+                  <span
+                    className={`shrink-0 text-[11px] font-medium ${
+                      meta.vaultApproval.approved ? 'text-[var(--system-green)]' : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {meta.vaultApproval.approved ? 'Approved' : meta.vaultApproval.scope || 'Pending'}
+                  </span>
+                </div>
+              )}
+              {meta.computerUseScreenshot && !screenshotDismissed && (
+                <motion.div
+                  initial={isNewArrival ? { opacity: 0, y: 10, scale: 0.99, filter: 'blur(4px)' } : false}
+                  animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+                  transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                  className="relative w-full overflow-hidden rounded-[24px] border border-[var(--stroke-primary)] bg-black"
+                  data-testid="computer-preview-card"
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setScreenshotLightbox(meta.computerUseScreenshot || null)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setScreenshotLightbox(meta.computerUseScreenshot || null);
+                      }
+                    }}
+                    aria-label="Preview Computer Use capture"
+                    className="relative block aspect-[3/2] w-full cursor-zoom-in"
+                  >
+                    <img
+                      src={meta.computerUseScreenshot}
+                      alt="Computer Use capture"
+                      className="absolute inset-0 h-full w-full object-cover object-top"
+                      loading="lazy"
+                    />
+                  </div>
+                  {typeof meta.cursorFx === 'number' && typeof meta.cursorFy === 'number' && (
+                    <AgentCursorArrow fx={meta.cursorFx} fy={meta.cursorFy} testId="computer-card-cursor" />
+                  )}
+                  <div className="absolute bottom-3 left-3 inline-flex max-w-[75%] items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-[12px] font-medium text-neutral-900 shadow-sm">
+                    <MarkCheckIcon size={12} className="shrink-0 text-emerald-600" />
+                    <span className="truncate">{meta.browserSummary || 'Done'}</span>
+                  </div>
+                  <div className="absolute right-3 bottom-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Expand computer preview"
+                      className="flex size-9 items-center justify-center rounded-full bg-white/90 text-neutral-900 shadow-sm transition-transform active:scale-95"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setScreenshotLightbox(meta.computerUseScreenshot || null);
+                      }}
+                    >
+                      <MarkExtendIcon size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Dismiss computer preview"
+                      className="flex size-9 items-center justify-center rounded-full bg-white/90 text-neutral-900 shadow-sm transition-transform active:scale-95"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDismissedCompShots((prev) => new Set(prev).add(msg.id));
+                      }}
+                    >
+                      <MarkCloseIcon size={14} />
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+              {meta.toolEvents && meta.toolEvents.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  {meta.toolEvents.map((ev, evIdx) => (
+                    <div
+                      key={ev.id || evIdx}
+                      className="surface-thin modeT flex items-center justify-between gap-2 rounded-[12px] border border-[var(--stroke-secondary)] px-3 py-1.5 text-[12px]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            ev.status === 'error'
+                              ? 'bg-[var(--system-red)]'
+                              : ev.status === 'running'
+                                ? 'bg-[var(--color-info)] motion-safe:animate-pulse'
+                                : 'bg-[var(--system-green)]'
+                          }`}
+                        />
+                        <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
+                          {readableToolLabel(ev.label, ev.action, ev.tool)}
+                        </span>
+                        {ev.detail && (
+                          <span className="min-w-0 truncate text-[var(--text-secondary)]">{ev.detail}</span>
+                        )}
+                      </div>
+                      {typeof ev.durationMs === 'number' && (
+                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-tertiary)]">
+                          {ev.durationMs}ms
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+        {/* Generative UI Card Attachment */}
+        {msg.presentation && (
+          <motion.div
+            key={`${msg.id}-${msg.presentation.kind}`}
+            initial={isNewArrival ? { opacity: 0 } : false}
+            animate={{ opacity: 1 }}
+            transition={bubbleTransition(isUser)}
+            className="mt-1 w-full min-w-0 max-w-full"
+          >
+            <WidgetErrorBoundary fallbackTitle="Card couldn't render" fallbackText="This card arrived in an unexpected shape. The conversation is unaffected.">
+            <MessageCardDispatcher
+              message={msg}
+              hasOrnament={hasDockedOverlay}
+              onSendMessage={(txt) => onSendMessage(txt)}
+              onReplyMessage={(m) => setReplyTo(m)}
+              onSubmitChoices={onSubmitChoices}
+              onToggleActionItem={onToggleActionItem}
+              onPayOrder={onPayOrder}
+              onEndCall={onEndCall}
+              onOpenSite={onOpenSite}
+              onConnectConnector={onConnectConnector}
+              onOpenScheduledTask={onOpenScheduledTask}
+            />
+            </WidgetErrorBoundary>
+            {(msg.presentation.triggeredChip || msg.presentation.ctaButton) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {msg.presentation.triggeredChip && (
+                  <div
+                    data-testid="triggered-chip"
+                    className="surface-regular mark-pill-slide inline-flex items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] shadow-xs"
+                  >
+                    {msg.presentation.triggeredChip.verb && (
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {msg.presentation.triggeredChip.verb}
+                      </span>
+                    )}
+                    <span>{msg.presentation.triggeredChip.text}</span>
+                    <span aria-hidden="true" className="text-[11px] opacity-85">
+                      ↴
+                    </span>
+                  </div>
+                )}
+                {msg.presentation.ctaButton && (
+                  <Button
+                    type="button"
+                    size="md"
+                    material="tinted"
+                    className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                    data-testid="presentation-cta-btn"
+                    onClick={() => {
+                      const cta = msg.presentation?.ctaButton;
+                      if (!cta) return;
+                      if (cta.connectConnectorId) {
+                        onConnectConnector(cta.connectConnectorId);
+                      } else if (cta.actionPrompt) {
+                        void onSendMessage(cta.actionPrompt);
+                      } else {
+                        onOpenConnectors();
+                      }
+                    }}
+                  >
+                    {msg.presentation.ctaButton.label}
+                  </Button>
+                )}
+              </div>
+            )}
+          </motion.div>
+        )}
+        {showBubbleAfterCard && bubbleNode}
+        {/* Read receipt */}
+        {isUser && lastUser && msg.readAt && (
+          <div
+            data-testid="read-receipt"
+            style={{ textShadow: 'var(--text-backdrop-shadow)' }}
+            className="mt-1 pr-1 flex items-center gap-[6px] text-[12px] font-medium leading-[1.2] text-[var(--text-secondary)] whitespace-nowrap pointer-events-none select-none"
+          >
+            <motion.span animate={{ opacity: waitingForReply ? 0 : 1, filter: waitingForReply && !reduceMotion ? 'blur(4px)' : 'blur(0px)' }} transition={{ duration: reduceMotion ? 0 : DUR.receipt, ease: 'easeOut' }}>Read</motion.span>
+          </div>
+        )}
+      </motion.div>
+    </>
+  );
+});
 
 export const ChatView: React.FC<ChatViewProps> = ({
   conversationId,
   messages,
+  historyLength,
+  conversations = [],
+  onNewChat,
+  onSelectConversation,
   liveRun,
+  taskRuns = [],
+  taskRunError = null,
+  onRetryTaskRuns,
+  onCancelTaskRun,
+  onResumeTaskRun,
   homeOpen,
   embedded = false,
   highlightMessageId,
-  placeholder = 'Message Lark',
+  placeholder = 'Message Mark',
   onSendMessage,
   onSubmitChoices,
   onToggleActionItem,
@@ -129,22 +736,110 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenScheduledTask,
   onConnectConnector,
   onOpenSettings,
+  onOpenComputerUseSettings,
+  onOpenBrowserForLearn,
+  learnReview,
   blurredForCreatePanel = false,
 }) => {
-  const [input, setInput] = useState('');
+  const [retainedCuaDraft] = useState(() => readRetainedCuaDraft(conversationId));
+  useEffect(() => {
+    if (retainedCuaDraft) clearRetainedCuaDraft(conversationId);
+    // Read-once on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [input, setInput] = useState(() => retainedCuaDraft?.literal ?? '');
+  const [surprise, setSurprise] = useState<Surprise | null>(null);
+  useEffect(() => {
+    if (!surprise) return;
+    const timer = window.setTimeout(() => setSurprise(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [surprise]);
   const [sending, setSending] = useState(false);
-  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
-  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [replyTo, setReplyTo] = useState<ChatMessage | null>(() => retainedCuaDraft?.replyTo ?? null);
+  const [attachments, setAttachments] = useState<AttachmentItem[]>(() => retainedCuaDraft?.attachments ?? []);
   const [plusOpen, setPlusOpen] = useState(false);
-  const [atBottom, setAtBottom] = useState(true);
+  const reduceMotion = useReducedMotionPreference();
+  const { listRef, contentRef, atBottom, followLatest, revealMessage } = useTranscriptScroll(historyLength, reduceMotion);
   const [inspectedRuns, setInspectedRuns] = useState<ToolRunStep[] | null>(null);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
+  const [suggestionIdx, setSuggestionIdx] = useState(0);
+  const showSuggestions = !input.trim();
+  const showSend = sending || !showSuggestions || attachments.length > 0;
+  useEffect(() => {
+    if (!showSuggestions) return;
+    const id = setInterval(() => {
+      if (!document.hidden) setSuggestionIdx((i) => (i + 1) % PLACEHOLDER_SUGGESTIONS.length);
+    }, 4200);
+    return () => clearInterval(id);
+  }, [showSuggestions]);
   const [screenshotLightbox, setScreenshotLightbox] = useState<string | null>(null);
-
-  const listRef = useRef<HTMLDivElement>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [dismissedCompShots, setDismissedCompShots] = useState(() => new Set<string>());
+  const [taskMode, setTaskMode] = useState(false);
+  const [cuaPanelOpen, setCuaPanelOpen] = useState(false);
+  const [cuaStatus, setCuaStatus] = useState<CuaStatus | null>(null);
+  const [cuaLoading, setCuaLoading] = useState(false);
+  const [cuaError, setCuaError] = useState<string | null>(null);
+  const [cuaEmergencyBusy, setCuaEmergencyBusy] = useState(false);
+  const [cuaStopLatched, setCuaStopLatched] = useState(false);
+  const cuaStatusRequestRef = useRef(0);
+  const [learnOpen, setLearnOpen] = useState(false);
+  const [learnView, setLearnView] = useState<LearnPanelView>('library');
+  const [learnPrefill, setLearnPrefill] = useState('');
+  const [learnReviewData, setLearnReviewData] = useState<LearnReviewData | null>(null);
+  const [learnSession, setLearnSession] = useState(0);
+  const learnReviewNonceRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const nonce = learnReview?.nonce;
+    if (nonce == null || learnReviewNonceRef.current === nonce) return;
+    learnReviewNonceRef.current = nonce;
+    setLearnReviewData({ steps: learnReview?.steps || [], suggestedInstructions: learnReview?.suggestedInstructions || '' });
+    setLearnView('review');
+    setLearnPrefill('');
+    setLearnSession((s) => s + 1);
+    setLearnOpen(true);
+  }, [learnReview]);
+  const [taskBusyId, setTaskBusyId] = useState<string | null>(null);
+  const [resumeTarget, setResumeTarget] = useState<TaskRun | null>(null);
+  const [dismissedTaskId, setDismissedTaskId] = useState<string | null>(null);
+  // Runs are stored per conversation in App; filter again so a stale prop list
+  // can never show another chat's (or project's) task here.
+  const visibleTaskRuns = useMemo(
+    () => (taskRuns || []).filter((r) => !r.conversationId || r.conversationId === conversationId),
+    [taskRuns, conversationId]
+  );
+  const latestTaskRun = useMemo(() => {
+    let best: TaskRun | undefined;
+    for (const r of visibleTaskRuns) {
+      if (!best || new Date(r.createdAt).getTime() >= new Date(best.createdAt).getTime()) best = r;
+    }
+    return best;
+  }, [visibleTaskRuns]);
+  const activeTaskRun = useMemo(() => {
+    let best: TaskRun | undefined;
+    for (const r of visibleTaskRuns) {
+      if (r.status !== 'running' && r.status !== 'stopping') continue;
+      if (!best || new Date(r.updatedAt).getTime() >= new Date(best.updatedAt).getTime()) best = r;
+    }
+    return best;
+  }, [visibleTaskRuns]);
+  useEffect(() => {
+    setSurprise(null);
+    setTaskMode(false);
+    setResumeTarget(null);
+    setTaskBusyId(null);
+    setDismissedTaskId(null);
+    setCuaPanelOpen(false);
+    setCuaStopLatched(false);
+    setLearnOpen(false);
+  }, [conversationId]);
+  useEffect(() => {
+    if (activeTaskRun) setTaskMode(false);
+  }, [activeTaskRun]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
@@ -152,90 +847,451 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
-
+  const recordingSession = useRef(0);
+  useEffect(() => () => {
+    recordingSession.current++;
+    const recorder = mediaRecorderRef.current;
+    if (recorder) recorder.onstop = null;
+    audioStreamRef.current?.getTracks().forEach((track) => track.stop());
+    void audioCtxRef.current?.close().catch(() => {});
+    speechRecRef.current?.stop();
+  }, []);
   const messageMap = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
-
-  const didInitialScrollRef = useRef<string | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
-  const seenConvRef = useRef<string | null>(null);
-  if (seenConvRef.current !== conversationId) {
-    seenConvRef.current = conversationId;
-    seenIdsRef.current = new Set(messages.length > 1 ? messages.map((m) => m.id) : []);
-  } else if (seenIdsRef.current.size === 0 && messages.length > 2) {
-    for (const m of messages) seenIdsRef.current.add(m.id);
-  }
-
   useEffect(() => {
     for (const m of messages) seenIdsRef.current.add(m.id);
-  }, [conversationId, messages]);
-
-  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
-    const el = listRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-  };
-
-  const lastMsgContentLen = messages.length > 0 ? messages[messages.length - 1].content.length : 0;
-
+  }, [messages]);
+  const highlightReady = Boolean(highlightMessageId && messageMap.has(highlightMessageId));
   useEffect(() => {
-    if (messages.length > 0 && didInitialScrollRef.current !== conversationId) {
-      didInitialScrollRef.current = conversationId;
-      requestAnimationFrame(() => scrollToBottom('auto'));
-      return;
-    }
-    if (atBottom) scrollToBottom('smooth');
-  }, [conversationId, messages.length, liveRun.active, atBottom]);
-
-  useEffect(() => {
-    if (!atBottom || messages.length === 0) return;
-    const el = listRef.current;
-    if (!el) return;
-    const raf = requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [lastMsgContentLen, atBottom, messages.length]);
-
-  useEffect(() => {
-    if (!highlightMessageId) return;
-    const node = document.querySelector(`[data-message-id="${highlightMessageId}"]`);
-    if (node) {
-      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [highlightMessageId, messages.length]);
-
-  useEffect(() => {
+    if (!highlightReady || !highlightMessageId) return;
+    const node = listRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(highlightMessageId)}"]`);
+    if (node) revealMessage(node);
+  }, [highlightReady, highlightMessageId, listRef, revealMessage]);
+  useLayoutEffect(() => {
     const ta = textareaRef.current;
     if (!ta) return;
     ta.style.height = 'auto';
-    ta.style.height = `${Math.min(140, Math.max(24, ta.scrollHeight))}px`;
+    ta.style.height = `${Math.min(140, Math.max(19, ta.scrollHeight))}px`;
   }, [input]);
-
-  const handleScroll = () => {
-    const el = listRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-    setAtBottom(nearBottom);
+  const slashQuery = input.startsWith('/') ? input.slice(1).toLowerCase() : null;
+  const slashMatches = slashQuery === null ? [] : SLASH_COMMANDS.filter((c) => c.name.startsWith(slashQuery));
+  const slashOpen = slashQuery !== null && !slashDismissed && slashMatches.length > 0;
+  const slashActive = Math.min(slashIndex, Math.max(0, slashMatches.length - 1));
+  const selectSlashCommand = (cmd: SlashCommand) => {
+    setSlashDismissed(false);
+    setSlashIndex(0);
+    if (cmd.action === 'new') {
+      setInput('');
+      onNewChat?.();
+      return;
+    }
+    if (cmd.action === 'clear') {
+      setInput('');
+      textareaRef.current?.focus();
+      return;
+    }
+    if (cmd.action === 'learn') {
+      // Prefix only — bare /learn is recognised on submit (one Enter), and
+      // nothing is fetched or executed merely by selecting the command.
+      const next = '/learn ';
+      setInput(next);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(next.length, next.length);
+        }
+      });
+      return;
+    }
+    if (cmd.action === 'cua') {
+      // Prefix only — bare /cua is recognised on submit, and nothing is
+      // fetched or enabled merely by selecting or typing the command.
+      const next = '/cua ';
+      setInput(next);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(next.length, next.length);
+        }
+      });
+      return;
+    }
+    const next = `/${cmd.name} `;
+    setInput(next);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(next.length, next.length);
+      }
+    });
   };
-
+  const refreshCuaStatus = async (opts?: { authoritative?: boolean }): Promise<{ status: CuaStatus | null; error: string | null }> => {
+    // A deliberate re-check (reopen / panel Refresh) is authoritative and may
+    // clear the Emergency Stop latch. The refresh right after a stop is not:
+    // a delayed or stale read must never unlatch it (request counter also
+    // drops every response to a request issued before the latest one).
+    if (opts?.authoritative) setCuaStopLatched(false);
+    const req = ++cuaStatusRequestRef.current;
+    setCuaLoading(true);
+    try {
+      const status = await api.getCuaStatus();
+      if (req === cuaStatusRequestRef.current) {
+        setCuaStatus(status);
+        setCuaError(status.error || null);
+      }
+      return { status, error: null };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Could not check computer control.';
+      if (req === cuaStatusRequestRef.current) {
+        setCuaError(error);
+      }
+      return { status: null, error };
+    } finally {
+      if (req === cuaStatusRequestRef.current) setCuaLoading(false);
+    }
+  };
+  const openCuaPanel = () => {
+    setCuaPanelOpen(true);
+    void refreshCuaStatus({ authoritative: true });
+  };
+  const openLearnPanel = (view: LearnPanelView, prefill = '') => {
+    setLearnView(view);
+    setLearnPrefill(prefill);
+    setLearnReviewData(null);
+    setLearnSession((s) => s + 1);
+    setLearnOpen(true);
+  };
+  const handleShowItForLearn = async () => {
+    // Already recording (e.g. modal was closed mid-show)? Just reopen the
+    // browser cleanly instead of starting a second recording.
+    try {
+      const status = await api.getLearnRecordingStatus();
+      if (status.state?.active) {
+        onOpenBrowserForLearn?.();
+        return;
+      }
+    } catch {
+      // Status check is best-effort; fall through to starting a recording.
+    }
+    await api.startLearnRecording();
+    onOpenBrowserForLearn?.();
+  };
+  const runLearnWorkflow = async (workflow: LearnedWorkflow, content?: string): Promise<boolean> => {
+    if (sending) return false;
+    if (activeTaskRun) {
+      toast('A task is already running in this chat — stop it above the composer before running a workflow.');
+      return false;
+    }
+    setSending(true);
+    setSurprise(null);
+    setTaskMode(false);
+    followLatest();
+    try {
+      const ok = await onSendMessage(content?.trim() || ('Run the ' + workflow.name + ' workflow'), {
+        mode: 'task' as const,
+        workflowId: workflow.id,
+      });
+      if (ok === false) return false;
+      setLearnOpen(false);
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not run this workflow.');
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+  const sendCuaTask = async (pending: {
+    literal: string;
+    rawInput: string;
+    replyTo: ChatMessage | null;
+    attachments: AttachmentItem[];
+  }) => {
+    const restoreDraft = () => {
+      setInput((cur) => (cur.trim() ? cur : pending.rawInput));
+      setAttachments((cur) => (cur.length > 0 ? cur : pending.attachments));
+      const replyMsg = pending.replyTo;
+      if (replyMsg) setReplyTo((cur) => cur || replyMsg);
+    };
+    setSending(true);
+    setSurprise(null);
+    setInput('');
+    setReplyTo(null);
+    setAttachments([]);
+    setCuaPanelOpen(false);
+    setTaskMode(false);
+    followLatest();
+    try {
+      // The original literal text, verbatim — an explicit /cua command or a natural
+      // request, never prefixed — through the existing task path.
+      const ok = await onSendMessage(pending.literal, {
+        replyToMessageId: pending.replyTo?.id,
+        attachments: pending.attachments,
+        mode: 'task' as const,
+      });
+      if (ok === false) {
+        restoreDraft();
+      } else {
+        clearRetainedCuaDraft(conversationId);
+      }
+    } catch (err) {
+      restoreDraft();
+      toast.error(err instanceof Error ? err.message : 'Could not start the computer-control task. Your draft was kept.');
+    } finally {
+      setSending(false);
+    }
+  };
+  const openCuaSettings = () => {
+    const cuaNow = parseCuaCommand(input);
+    // Retain a tasked implicit draft verbatim too, so the Settings round-trip
+    // restores the exact natural wording the user typed.
+    const retainedLiteral = cuaNow && !cuaNow.bare
+      ? cuaNow.literal
+      : !cuaNow && isImplicitCuaRequest(input.trim())
+        ? input.trim()
+        : null;
+    if (retainedLiteral) {
+      retainCuaDraft(conversationId, { literal: retainedLiteral, attachments, replyTo });
+    }
+    if (onOpenComputerUseSettings) onOpenComputerUseSettings();
+    else onOpenSettings?.();
+  };
+  const handleCuaEmergencyStop = async () => {
+    if (cuaEmergencyBusy || cuaStatus?.aborted || cuaStopLatched) return;
+    setCuaEmergencyBusy(true);
+    try {
+      await api.abortComputerUse();
+      // Latch first, refresh second: the open panel must show the stop
+      // immediately, and the refresh below cannot regress it to Off.
+      setCuaStopLatched(true);
+      setCuaStatus((prev) => (prev ? { ...prev, aborted: true } : prev));
+      toast.success('Emergency Stop is on — computer control is paused and will not reset automatically.');
+      await refreshCuaStatus();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not trigger Emergency Stop.');
+    } finally {
+      setCuaEmergencyBusy(false);
+    }
+  };
   const handleSubmit = async () => {
-    const text = input.trim();
+    let text = input.trim();
+    // /learn is purely local: bare opens the workflow library, tasked opens
+    // Teach by text prefilled — nothing is sent to the model either way.
+    const learnCommand = parseLearnCommand(text);
+    if (learnCommand.isLearn) {
+      setInput('');
+      setSurprise(null);
+      openLearnPanel(learnCommand.bare ? 'library' : 'teach', learnCommand.literal);
+      textareaRef.current?.focus();
+      return;
+    }
+    // /cua is handled before every other slash rewrite: a tasked command is
+    // sent as the original literal text with mode 'task' (never rewritten into
+    // an ordinary prompt), and a bare /cua is a purely local status panel.
+    const cua = parseCuaCommand(text);
+    // Clear natural computer-use requests without the command enter this same
+    // gated branch; their text is sent unchanged (never prefixed). The server
+    // independently re-evaluates the same shared classifier for typed tasks.
+    const implicitCua = !cua && isImplicitCuaRequest(text);
+    // A clear browser/Zen/URL task typed with the /cua prefix stays on the
+    // browser surface: send it as an ordinary durable task (the server gate
+    // agrees) instead of trapping it in the scoped desktop route, which
+    // cannot click through a browser window and needs no Host Control here.
+    const cuaBrowserTask = !!cua && !cua.bare && isBrowserTaskRequest(cua.task);
+    if (cuaBrowserTask) {
+      if (sending) return;
+      if (activeTaskRun) {
+        toast('A task is already running in this chat — your draft is kept. Stop it above the composer before starting another.');
+        return;
+      }
+      await sendCuaTask({
+        literal: cua.literal,
+        rawInput: input,
+        replyTo,
+        attachments: [...attachments],
+      });
+      return;
+    }
+    if (cua || implicitCua) {
+      if (cua?.bare) {
+        setInput('');
+        setSurprise(null);
+        openCuaPanel();
+        textareaRef.current?.focus();
+        return;
+      }
+      if (sending) return;
+      if (activeTaskRun) {
+        openCuaPanel();
+        toast('A task is already running in this chat — your draft is kept. Stop it above the composer before starting another.');
+        return;
+      }
+      const pending = {
+        // Preserve the user's exact wording: the explicit command literal,
+        // or the natural request as typed.
+        literal: cua ? cua.literal : text,
+        rawInput: input,
+        replyTo,
+        attachments: [...attachments],
+      };
+      setSending(true);
+      setCuaPanelOpen(true);
+      const { status, error } = await refreshCuaStatus();
+      const effectiveStatus = status && cuaStopLatched ? { ...status, aborted: true } : status;
+      const blocked = cuaBlockedReason(effectiveStatus, error);
+      if (blocked) {
+        setSending(false);
+        retainCuaDraft(conversationId, { literal: pending.literal, attachments: pending.attachments, replyTo: pending.replyTo });
+        setCuaError(blocked);
+        toast.error(blocked + ' Your draft is kept in the composer.');
+        textareaRef.current?.focus();
+        return;
+      }
+      if (!status) {
+        setSending(false);
+        return;
+      }
+      if (!status.hostControlAllowed) {
+        // No in-chat grant path: this flow never mutates host permission. The user
+        // enables Host Control explicitly in Settings, then resubmits — the
+        // composer draft, attachments and reply stay put throughout (and are
+        // retained across the Settings round-trip by openCuaSettings below).
+        setSending(false);
+        retainCuaDraft(conversationId, { literal: pending.literal, attachments: pending.attachments, replyTo: pending.replyTo });
+        const msg = 'Host control is off — nothing was sent and no permission was changed. Enable Host Control in Settings → Computer use, then resend; your draft, attachments and reply are kept here.';
+        setCuaError(msg);
+        toast.error(msg);
+        textareaRef.current?.focus();
+        return;
+      }
+      await sendCuaTask(pending);
+      return;
+    }
+    // Natural learned-workflow execution ("run the Client Response workflow"):
+    // never resolve or pre-select a workflow client-side — send the literal
+    // text as a task with NO workflowId so the server resolves it exactly or
+    // returns its clarification list on ambiguous matches. Only the explicit
+    // Run button in LearnPanel passes a workflowId. Spotify playback phrases
+    // are never workflow execution, even if they mention running/pausing.
+    const workflowIntent = matchWorkflowExecutionIntent(text);
+    const isSpotifyPlayback = /\bspotify\b/i.test(text) && /\b(play|pause|resume|skip|shuffle|repeat|stop|next|previous)\b/i.test(text);
+    if (workflowIntent.matched && !isSpotifyPlayback) {
+      if (sending) return;
+      if (activeTaskRun) {
+        toast('A task is already running in this chat — your draft is kept. Stop it above the composer before starting another.');
+        return;
+      }
+      const rawInput = input;
+        const prevReplyMsg = replyTo;
+        const prevReply = replyTo?.id;
+        const prevAtt = [...attachments];
+        setSending(true);
+        setSurprise(null);
+        setInput('');
+        setReplyTo(null);
+        setAttachments([]);
+        setTaskMode(false);
+        followLatest();
+        try {
+          const ok = await onSendMessage(text, { replyToMessageId: prevReply, attachments: prevAtt, mode: 'task' as const });
+          if (ok === false) {
+            setInput((cur) => (cur.trim() ? cur : rawInput));
+            setAttachments((cur) => (cur.length > 0 ? cur : prevAtt));
+            if (prevReplyMsg) setReplyTo((cur) => cur || prevReplyMsg);
+          }
+        } catch (err) {
+          setInput((cur) => (cur.trim() ? cur : rawInput));
+          setAttachments((cur) => (cur.length > 0 ? cur : prevAtt));
+          if (prevReplyMsg) setReplyTo((cur) => cur || prevReplyMsg);
+          toast.error(err instanceof Error ? err.message : 'Could not run this workflow. Your draft was kept.');
+        } finally {
+          setSending(false);
+        }
+      return;
+    }
+    const slashMatch = text.match(/^\/(new|panel|remember|research|weather|clear)\b[ \t]*(.*)$/i);
+    if (slashMatch) {
+      const cmd = slashMatch[1].toLowerCase();
+      const rest = (slashMatch[2] || '').trim();
+      if (cmd === 'new') {
+        setInput('');
+        onNewChat?.();
+        return;
+      }
+      if (cmd === 'clear') {
+        setInput('');
+        return;
+      }
+      if (cmd === 'remember' && rest) text = `Please remember ${rest}`;
+      else if (cmd === 'panel' && rest) text = `Create a Home panel that shows ${rest}`;
+      else if (cmd === 'research' && rest) text = `Do wide research on ${rest}`;
+      else if (cmd === 'weather') text = rest ? `What's the weather in ${rest} right now?` : "What's the weather right now?";
+    }
     if ((!text && attachments.length === 0) || sending) return;
+    // A running/stopping task owns this conversation until it ends — the API
+    // rejects further sends. Keep the draft editable; just don't submit it.
+    if (activeTaskRun) return;
+    // Hidden local commands never enter the conversation or consume a pending reply, attachment or task.
+    const command = text.toLowerCase();
+    if (isSurprise(command)) {
+      setInput('');
+      setSurprise(command);
+      textareaRef.current?.focus();
+      return;
+    }
+    setSurprise(null);
+    const sendAsTask = taskMode && !activeTaskRun;
+    const rawInput = input;
+    const prevReplyMsg = replyTo;
     setSending(true);
     const prevReply = replyTo?.id;
     const prevAtt = [...attachments];
     setInput('');
     setReplyTo(null);
     setAttachments([]);
+    followLatest();
     try {
-      await onSendMessage(text, { replyToMessageId: prevReply, attachments: prevAtt });
-      setAtBottom(true);
-      setTimeout(() => scrollToBottom('smooth'), 60);
+      const ok = await onSendMessage(text, { replyToMessageId: prevReply, attachments: prevAtt, ...(sendAsTask ? { mode: 'task' as const } : {}) });
+      if (ok === false) {
+        // App already surfaced the single error toast. Restore the draft
+        // (unless the user typed something new while the send was in flight).
+        setInput((cur) => (cur.trim() ? cur : rawInput));
+        setAttachments((cur) => (cur.length > 0 ? cur : prevAtt));
+        if (prevReplyMsg) setReplyTo((cur) => cur || prevReplyMsg);
+      } else if (sendAsTask) {
+        setTaskMode(false);
+      }
     } finally {
       setSending(false);
     }
   };
-
+  const handleStopTask = async (run: TaskRun) => {
+    if (!onCancelTaskRun || taskBusyId) return;
+    setTaskBusyId(run.id);
+    try {
+      await onCancelTaskRun(run.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not stop this task.');
+    } finally {
+      setTaskBusyId(null);
+    }
+  };
+  const confirmResumeTask = async () => {
+    const target = resumeTarget;
+    if (!target || !onResumeTaskRun || taskBusyId) return;
+    setTaskBusyId(target.id);
+    try {
+      await onResumeTaskRun(target.id);
+      setResumeTarget(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not resume this task.');
+    } finally {
+      setTaskBusyId(null);
+    }
+  };
   const handleFilesSelected = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     for (const file of Array.from(files)) {
@@ -243,11 +1299,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         const uploaded = await api.uploadFile(file);
         setAttachments((prev) => [...prev, uploaded]);
       } catch (err) {
-        console.error('Upload error:', err);
+        toast.error(err instanceof Error ? err.message : 'Upload failed.');
       }
     }
   };
-
   const uploadAudioForTranscription = async (blob: Blob, filename: string) => {
     setTranscribing(true);
     try {
@@ -261,7 +1316,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           toast.error('Add a Groq API key in Settings → API Keys for Whisper mic transcription.', {
             action: {
               label: 'Settings',
-              onClick: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
+              onAction: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
             },
           });
         } else {
@@ -277,7 +1332,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ? {
               action: {
                 label: 'Settings',
-                onClick: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
+                onAction: () => (onOpenSettings ? onOpenSettings() : onOpenConnectors()),
               },
             }
           : undefined
@@ -286,8 +1341,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setTranscribing(false);
     }
   };
-
   const toggleDictation = async () => {
+    const session = ++recordingSession.current;
     if (recording) {
       speechRecRef.current?.stop();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -299,12 +1354,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setRecording(false);
       return;
     }
-
     setRecording(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recordingSession.current !== session) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       audioStreamRef.current = stream;
-
       if (typeof MediaRecorder !== 'undefined') {
         const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
@@ -332,7 +1389,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         recorder.start(250);
         return;
       }
-
       const ctx = new AudioContext();
       audioCtxRef.current = ctx;
       if (ctx.audioWorklet) {
@@ -348,11 +1404,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     } catch {
       // Fall back cleanly to SpeechRecognition if mic permissions or MediaRecorder unavailable
     }
-
+    if (recordingSession.current !== session) return;
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown }).SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
-
     if (SpeechRec) {
       const rec = new SpeechRec() as {
         continuous: boolean;
@@ -381,542 +1436,152 @@ export const ChatView: React.FC<ChatViewProps> = ({
       toast.error('Microphone access is unavailable in this browser.');
     }
   };
-
   const lastUserMsgId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].role === 'user') return messages[i].id;
     }
     return null;
   }, [messages]);
+  // App provides fresh callbacks as live events arrive. Dispatch through the
+  // latest committed handlers so cached cards always target the active chat.
+  const handlers = {
+    onSendMessage, onSubmitChoices, onToggleActionItem, onPayOrder, onEndCall,
+    onOpenSite, onConnectConnector, onOpenScheduledTask, onOpenConnectors,
+  };
+  const latest = useRef(handlers);
+  React.useLayoutEffect(() => { latest.current = handlers; });
+  const actions = useMemo<MessageActions>(() => ({
+    onSendMessage: (...args) => latest.current.onSendMessage(...args),
+    onSubmitChoices: (...args) => latest.current.onSubmitChoices(...args),
+    onToggleActionItem: (...args) => latest.current.onToggleActionItem(...args),
+    onPayOrder: (...args) => latest.current.onPayOrder(...args),
+    onEndCall: (...args) => latest.current.onEndCall(...args),
+    onOpenSite: (...args) => latest.current.onOpenSite(...args),
+    onConnectConnector: (...args) => latest.current.onConnectConnector(...args),
+    onOpenScheduledTask: (...args) => latest.current.onOpenScheduledTask(...args),
+    onOpenConnectors: (...args) => latest.current.onOpenConnectors(...args),
+  }), []);
 
+  const lastMessageId = messages.at(-1)?.id;
+  const [recentActivity, setRecentActivity] = useState<{ run: LiveRunState; lastMessageId: string | undefined } | null>(null);
+  useEffect(() => {
+    if (liveRun.active) setRecentActivity({ run: liveRun, lastMessageId });
+  }, [liveRun, lastMessageId]);
+  useEffect(() => {
+    if (liveRun.active || !recentActivity) return;
+    // The run-state and first reply can land in separate frames. Keep the
+    // slot until the reply arrives, or briefly fade it away on its own.
+    const timer = window.setTimeout(() => setRecentActivity(null), DUR.replyHandoff * 1000);
+    return () => window.clearTimeout(timer);
+  }, [liveRun.active, recentActivity]);
+  const activity = liveRun.active ? liveRun : recentActivity?.lastMessageId === lastMessageId ? recentActivity?.run : undefined;
+  const waitingForReply = Boolean(activity) || sending;
+  const narrative = activity?.narrative?.trim();
+  const activityLabel = !narrative || /^call\s+\S+/i.test(narrative) ? 'Working…' : narrative;
+  const taskStep = latestTaskRun?.steps?.[(latestTaskRun.steps?.length || 0) - 1];
+  const taskStepText = latestTaskRun?.error || (taskStep ? readableStepLabel(taskStep.label, taskStep.tool) : '');
+  const taskIsResumable = latestTaskRun
+    ? latestTaskRun.status === 'failed' || latestTaskRun.status === 'interrupted' || latestTaskRun.status === 'cancelled'
+    : false;
+  const today = new Date().toDateString();
+  const messageRows = useMemo(() => {
+    let previousDay: string | undefined;
+    return messages.map((msg, idx) => {
+      const day = new Date(msg.createdAt).toDateString();
+      const divider = day === previousDay ? undefined : formatDateDivider(msg.createdAt);
+      previousDay = day;
+      return (
+        <MessageRow
+          key={msg.id}
+          msg={msg}
+          quoted={msg.replyToMessageId ? messageMap.get(msg.replyToMessageId) : undefined}
+          divider={divider}
+          highlighted={highlightMessageId === msg.id}
+          copied={copiedId === msg.id}
+          screenshotDismissed={dismissedCompShots.has(msg.id)}
+          isNewArrival={!reduceMotion && idx >= (historyLength ?? 0) && !seenIdsRef.current.has(msg.id)}
+          reduceMotion={reduceMotion}
+          lastUser={msg.id === lastUserMsgId}
+          waitingForReply={waitingForReply && idx === messages.length - 1}
+          actions={actions}
+          setReplyTo={setReplyTo}
+          setCopiedId={setCopiedId}
+          setInspectedRuns={setInspectedRuns}
+          setScreenshotLightbox={setScreenshotLightbox}
+          setDismissedCompShots={setDismissedCompShots}
+        />
+      );
+    });
+  }, [messages, messageMap, historyLength, reduceMotion, highlightMessageId, copiedId, dismissedCompShots, lastUserMsgId, waitingForReply, actions, today]);
   return (
     <div
-      className={`relative flex h-full flex-col transition-all duration-300 stage-blur-transition ${
-        embedded ? '' : homeOpen ? 'pt-[68px] lg:pl-[360px] xl:pl-[420px]' : 'pt-[68px]'
-      } ${blurredForCreatePanel ? 'creating-panel-stage-blur' : ''}`}
+      className={`home-scene relative flex h-full flex-col transition-[padding] duration-200 [transition-timing-function:var(--ease-scene)] ${
+        embedded ? '' : 'pt-[124px] sm:pt-[68px]'
+      } ${!embedded && homeOpen ? 'max-md:invisible md:pl-[340px] lg:pl-[360px] xl:pl-[420px]' : ''} ${blurredForCreatePanel ? 'creating-panel-stage-blur' : ''}`}
+      inert={blurredForCreatePanel}
       data-testid="chat-column"
     >
+      {/* Chat name (session switcher) + new-chat (+) live in TopBar beside the Home button. */}
       {/* Message List cleanly bounded between header and composer */}
       <div
         ref={listRef}
-        onScroll={handleScroll}
+        style={{ overflowAnchor: atBottom ? 'none' : undefined }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
           handleFilesSelected(e.dataTransfer.files);
         }}
         data-testid="message-list"
-        className="lark-scroll feathered-chat-mask flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-4"
+        className="@container/transcript mark-scroll feathered-chat-mask flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-4"
       >
-        <div className="mx-auto flex w-full max-w-[512px] flex-col gap-[12px]">
-          {messages.map((msg, idx) => {
-            const prev = messages[idx - 1];
-            const showDate =
-              !prev || formatDateDivider(prev.createdAt) !== formatDateDivider(msg.createdAt);
-            const isUser = msg.role === 'user';
-            const quoted = msg.replyToMessageId ? messageMap.get(msg.replyToMessageId) : undefined;
-            const highlighted = highlightMessageId === msg.id;
-            const hasFooterAttachment = Boolean(msg.presentation?.triggeredChip || msg.presentation?.ctaButton);
-            const trimmedMsgText = (msg.content || '').trim();
-            const isCompactDockedCaption =
-              trimmedMsgText.length > 0 &&
-              trimmedMsgText.length <= 185 &&
-              !/\n\n|^#+\s|^[-*]\s/m.test(trimmedMsgText);
-            const isOverlayCapableCard = Boolean(
-              msg.presentation &&
-                ['table', 'product_grid', 'product_list', 'flight_list'].includes(msg.presentation.kind)
-            );
-            const showBubbleAfterCard = Boolean(
-              !isUser &&
-                msg.content &&
-                msg.presentation &&
-                [
-                  'table',
-                  'summary',
-                  'document',
-                  'product_grid',
-                  'product_list',
-                  'flight_list',
-                  'code',
-                  'website_hero',
-                  'links',
-                  'images',
-                  'metrics',
-                  'timeline',
-                  'chart',
-                  'checklist',
-                  'action_items',
-                ].includes(msg.presentation.kind)
-            );
-            const hasDockedOverlay = Boolean(
-              showBubbleAfterCard && isOverlayCapableCard && isCompactDockedCaption && !hasFooterAttachment
-            );
-            const isNewArrival = !seenIdsRef.current.has(msg.id);
-
-            const bubbleNode = msg.content ? (
-              <motion.div
-                data-testid={hasDockedOverlay ? 'card-ornament' : undefined}
-                initial={hasDockedOverlay && isNewArrival ? { opacity: 0, y: 8 } : false}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.34, delay: hasDockedOverlay ? 0.08 : 0, ease: [0.22, 1, 0.36, 1] }}
-                className={`relative flex items-end gap-1.5 max-w-[88%] ${isUser ? 'flex-row-reverse' : 'flex-row'} ${
-                  hasDockedOverlay
-                    ? '-mt-[16px] ml-[16px] z-10'
-                    : showBubbleAfterCard
-                      ? 'mt-3 ml-0'
-                      : ''
-                }`}
-              >
-                <Squircle
-                  radius={24}
-                  data-testid="message-bubble"
-                  strokeColor={isUser ? 'var(--stroke-secondary)' : 'var(--stroke-primary)'}
-                  className={`modeT max-w-[424px] min-h-[48px] px-[16px] py-[14.5px] text-[14.5px] leading-[19px] tracking-[-0.012em] select-text ${
-                    isUser
-                      ? 'glass-regular text-[var(--text-primary)]'
-                      : 'glass-solid text-[var(--text-primary)]'
-                  }`}
-                  style={{
-                    backgroundColor: isUser
-                      ? 'var(--bubble-user-bg)'
-                      : hasDockedOverlay
-                        ? 'var(--bubble-tuck-bg)'
-                        : 'var(--bubble-agent-bg)',
-                  }}
-                >
-                  <div data-testid="message-text" className="hark-prose prose prose-sm max-w-none [&_p]:m-0 [&_p+p]:mt-2 [&_a]:underline">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        a: ({ href, children }) => {
-                          if (href?.startsWith('#lark:') || href?.startsWith('#hark:')) {
-                            const prompt = decodeURIComponent(href.replace(/^#(lark|hark):/, ''));
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => onSendMessage(prompt)}
-                                className="font-medium underline cursor-pointer"
-                              >
-                                {children}
-                              </button>
-                            );
-                          }
-                          return (
-                            <a href={href} target="_blank" rel="noreferrer">
-                              {children}
-                            </a>
-                          );
-                        },
-                      }}
-                    >
-                      {msg.content}
-                    </ReactMarkdown>
-                  </div>
-
-                  {/* Onboarding prompt pills */}
-                  {msg.prompts && msg.prompts.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      {msg.prompts.map((pr, pIdx) => (
-                        <button
-                          key={pIdx}
-                          type="button"
-                          onClick={() => onSendMessage(pr)}
-                          className="rounded-full border border-[var(--stroke-primary)] bg-[var(--fill-tertiary)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer text-left"
-                        >
-                          {pr}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </Squircle>
-
-                {/* Hover timestamp & action buttons (Hark exact 75ms hover delay) */}
-                <div className="opacity-0 group-hover:opacity-100 transition-opacity duration-100 delay-75 flex items-center gap-1 pb-1">
-                  {formatMessageTime(msg.createdAt) && (
-                    <span className="whitespace-nowrap shrink-0 px-1 text-[10.5px] tabular-nums text-[var(--text-tertiary)] select-none">
-                      {formatMessageTime(msg.createdAt)}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setReplyTo(msg)}
-                    title="Reply"
-                    className="pressable flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    <Reply className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(msg.content);
-                      setCopiedId(msg.id);
-                      setTimeout(() => setCopiedId(null), 1400);
-                    }}
-                    title="Copy"
-                    className="pressable flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    {copiedId === msg.id ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                  </button>
-                  {!isUser && msg.toolRuns && msg.toolRuns.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setInspectedRuns(msg.toolRuns || null)}
-                      title={`Inspect ${msg.toolRuns.length} tool run(s)`}
-                      className="pressable flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      <Terminal className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              </motion.div>
-            ) : null;
-
-            return (
-              <React.Fragment key={msg.id}>
-                {showDate && (
-                  <div className="my-2 flex justify-center select-none">
-                    <span className="glass-regular modeT rounded-full border border-[var(--stroke-primary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] shadow-xs">
-                      {formatDateDivider(msg.createdAt)}
-                    </span>
-                  </div>
-                )}
-
-                <motion.div
-                  data-message-id={msg.id}
-                  initial={
-                    !isNewArrival
-                      ? false
-                      : isUser
-                        ? { opacity: 0, y: 10, scale: 0.98 }
-                        : { opacity: 0, y: 14, scale: 0.984, filter: 'blur(4px)' }
-                  }
-                  animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-                  transition={{
-                    duration: isUser ? 0.24 : 0.44,
-                    ease: [0.22, 1, 0.36, 1],
-                  }}
-                  className={`group flex flex-col ${isUser ? 'items-end' : 'items-start'} ${
-                    highlighted ? 'ring-2 ring-[var(--color-info)] rounded-2xl p-1' : ''
-                  }`}
-                >
-                  {/* Quoted reply parent */}
-                  {quoted && (
-                    <div
-                      data-testid="reply-chain"
-                      className="mb-1 flex items-center gap-1.5 rounded-full bg-[var(--fill-tertiary)] px-3 py-1 text-[11.5px] text-[var(--text-secondary)] max-w-[82%]"
-                    >
-                      <Reply className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{quoted.content}</span>
-                    </div>
-                  )}
-
-                  {/* User Attachments */}
-                  {msg.attachments && msg.attachments.length > 0 && (
-                    <div className="mb-1.5 flex flex-wrap gap-2 justify-end">
-                      {msg.attachments.map((att) =>
-                        att.kind === 'image' ? (
-                          <img
-                            key={att.id}
-                            src={att.url}
-                            alt={att.name}
-                            className="max-h-48 max-w-[260px] rounded-2xl border border-[var(--stroke-primary)] object-cover"
-                          />
-                        ) : (
-                          <a
-                            key={att.id}
-                            href={att.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="glass-regular flex items-center gap-2 rounded-xl border border-[var(--stroke-primary)] px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
-                          >
-                            <Paperclip className="h-3.5 w-3.5" />
-                            <span>{att.name}</span>
-                          </a>
-                        )
-                      )}
-                    </div>
-                  )}
-
-                  {!isUser && msg.presentation?.intro && (
-                    <div className="mb-1.5 flex items-end max-w-[88%]">
-                      <Squircle
-                        radius={24}
-                        strokeColor="var(--stroke-primary)"
-                        className="modeT glass-solid max-w-[424px] min-h-[48px] px-[16px] py-[14.5px] text-[14.5px] leading-[19px] tracking-[-0.012em] text-[var(--text-primary)] select-text"
-                        style={{ backgroundColor: 'var(--bubble-agent-bg)' }}
-                      >
-                        <div className="hark-prose prose prose-sm max-w-none [&_p]:m-0 [&_p+p]:mt-2">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.presentation.intro}</ReactMarkdown>
-                        </div>
-                      </Squircle>
-                    </div>
-                  )}
-
-                  {!showBubbleAfterCard && bubbleNode}
-
-                  {/* Computer-Use, Handoff² Batch & Vault Approval Receipts */}
-                  {!isUser && (() => {
-                    const meta = getMessageMetadata(msg);
-                    const hasReceipts =
-                      meta?.computerUseScreenshot ||
-                      (meta?.toolEvents && meta.toolEvents.length > 0) ||
-                      meta?.handoffBatch ||
-                      meta?.vaultApproval;
-                    if (!hasReceipts) {
-                      return null;
-                    }
-                    return (
-                      <div className="mt-1.5 flex w-full max-w-[424px] flex-col gap-1.5" data-testid="computer-use-receipt">
-                        {meta?.handoffBatch && (
-                          <div
-                            data-testid="handoff-batch-receipt"
-                            className="glass-thin modeT rounded-[14px] border border-[var(--stroke-primary)] px-3 py-2 text-[12px]"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-[var(--text-primary)]">
-                                {meta.handoffBatch.title || 'Handoff² Batch'}
-                              </span>
-                              <span className="rounded-full bg-[var(--fill-tertiary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-                                {meta.handoffBatch.status || 'done'}
-                              </span>
-                            </div>
-                            {meta.handoffBatch.steps && meta.handoffBatch.steps.length > 0 && (
-                              <div className="mt-1.5 flex flex-col gap-1">
-                                {meta.handoffBatch.steps.map((st, sIdx) => (
-                                  <div key={st.id || sIdx} className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
-                                    <span
-                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                        st.status === 'error'
-                                          ? 'bg-[var(--system-red)]'
-                                          : st.status === 'running'
-                                            ? 'bg-[var(--color-info)] animate-pulse'
-                                            : 'bg-[var(--system-green)]'
-                                      }`}
-                                    />
-                                    <span className="truncate text-[var(--text-primary)]">{st.label}</span>
-                                    {st.detail && <span className="truncate">{st.detail}</span>}
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        {meta?.vaultApproval && (
-                          <div
-                            data-testid="vault-approval-receipt"
-                            className="glass-thin modeT flex items-center justify-between gap-2 rounded-[12px] border border-[var(--stroke-secondary)] px-3 py-1.5 text-[12px]"
-                          >
-                            <span className="truncate font-medium text-[var(--text-primary)]">
-                              Vault · {meta.vaultApproval.label}
-                            </span>
-                            <span
-                              className={`shrink-0 text-[11px] font-medium ${
-                                meta.vaultApproval.approved ? 'text-[var(--system-green)]' : 'text-[var(--text-secondary)]'
-                              }`}
-                            >
-                              {meta.vaultApproval.approved ? 'Approved' : meta.vaultApproval.scope || 'Pending'}
-                            </span>
-                          </div>
-                        )}
-                        {meta.computerUseScreenshot && (
-                          <Squircle radius={18} className="glass-regular modeT overflow-hidden p-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setScreenshotLightbox(meta.computerUseScreenshot || null)}
-                              className="group/shot relative block w-full overflow-hidden rounded-[13px] bg-[var(--cell-bg)] cursor-zoom-in"
-                            >
-                              <img
-                                src={meta.computerUseScreenshot}
-                                alt="Computer Use capture"
-                                className="max-h-[220px] w-full object-cover transition-transform duration-200 group-hover/shot:scale-[1.02]"
-                                loading="lazy"
-                              />
-                              <span className="glass-thin absolute top-2 left-2 rounded-full border border-[var(--stroke-primary)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)]">
-                                Computer Use
-                              </span>
-                            </button>
-                          </Squircle>
-                        )}
-                        {meta.toolEvents && meta.toolEvents.length > 0 && (
-                          <div className="flex flex-col gap-1">
-                            {meta.toolEvents.map((ev, evIdx) => (
-                              <div
-                                key={ev.id || evIdx}
-                                className="glass-thin modeT flex items-center justify-between gap-2 rounded-[12px] border border-[var(--stroke-secondary)] px-3 py-1.5 text-[12px]"
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span
-                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                      ev.status === 'error'
-                                        ? 'bg-[var(--system-red)]'
-                                        : ev.status === 'running'
-                                          ? 'bg-[var(--color-info)] animate-pulse'
-                                          : 'bg-[var(--system-green)]'
-                                    }`}
-                                  />
-                                  <span className="truncate font-medium text-[var(--text-primary)]">
-                                    {ev.label || ev.action || ev.tool || 'Action'}
-                                  </span>
-                                  {ev.detail && (
-                                    <span className="truncate text-[var(--text-secondary)]">{ev.detail}</span>
-                                  )}
-                                </div>
-                                {typeof ev.durationMs === 'number' && (
-                                  <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-tertiary)]">
-                                    {ev.durationMs}ms
-                                  </span>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  {/* Generative UI Card Attachment */}
-                  {msg.presentation && (
-                    <motion.div
-                      key={`${msg.id}-${msg.presentation.kind}`}
-                      initial={{ opacity: 0, y: 12, scale: 0.985, filter: 'blur(3px)' }}
-                      animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-                      transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-                      className="mt-1 w-full"
-                    >
-                      <MessageCardDispatcher
-                        message={msg}
-                        hasOrnament={hasDockedOverlay}
-                        onSendMessage={(txt) => onSendMessage(txt)}
-                        onReplyMessage={(m) => setReplyTo(m)}
-                        onSubmitChoices={onSubmitChoices}
-                        onToggleActionItem={onToggleActionItem}
-                        onPayOrder={onPayOrder}
-                        onEndCall={onEndCall}
-                        onOpenSite={onOpenSite}
-                        onConnectConnector={onConnectConnector}
-                        onOpenScheduledTask={onOpenScheduledTask}
-                      />
-
-                      {(msg.presentation.triggeredChip || msg.presentation.ctaButton) && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          {msg.presentation.triggeredChip && (
-                            <div
-                              data-testid="triggered-chip"
-                              className="glass-regular hark-pill-slide inline-flex items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] shadow-xs"
-                            >
-                              {msg.presentation.triggeredChip.verb && (
-                                <span className="font-semibold text-[var(--text-primary)]">
-                                  {msg.presentation.triggeredChip.verb}
-                                </span>
-                              )}
-                              <span>{msg.presentation.triggeredChip.text}</span>
-                              <span aria-hidden="true" className="text-[11px] opacity-85">
-                                ↴
-                              </span>
-                            </div>
-                          )}
-                          {msg.presentation.ctaButton && (
-                            <button
-                              type="button"
-                              data-testid="presentation-cta-btn"
-                              onClick={() => {
-                                const cta = msg.presentation?.ctaButton;
-                                if (!cta) return;
-                                if (cta.connectConnectorId) {
-                                  onConnectConnector(cta.connectConnectorId);
-                                } else if (cta.actionPrompt) {
-                                  void onSendMessage(cta.actionPrompt);
-                                } else {
-                                  onOpenConnectors();
-                                }
-                              }}
-                              className="press-scale inline-flex h-[34px] items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-4 text-[13px] font-medium text-[var(--fill-primary-on)] shadow-xs hover:opacity-90 transition-opacity cursor-pointer"
-                            >
-                              <span>{msg.presentation.ctaButton.label}</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </motion.div>
-                  )}
-
-                  {showBubbleAfterCard && bubbleNode}
-
-                  {/* Read Receipt + Hark 4-dot waiting indicator */}
-                  {isUser && msg.id === lastUserMsgId && msg.readAt && (() => {
-                    const lastIsUser = messages.length > 0 && messages[messages.length - 1].id === msg.id;
-                    const showTypingDots = lastIsUser && (liveRun.active || sending);
-                    return (
-                      <div
-                        data-testid="read-receipt"
-                        style={{ textShadow: 'var(--text-backdrop-shadow)' }}
-                        className="mt-1 pr-1 flex items-center gap-[6px] text-[12px] font-medium leading-[1.2] text-[var(--text-secondary)] whitespace-nowrap pointer-events-none select-none"
-                      >
-                        <AnimatePresence initial={false}>
-                          {showTypingDots && (
-                            <motion.span
-                              key="typing-dots"
-                              initial={{ opacity: 0, width: 0 }}
-                              animate={{ opacity: 1, width: 16 }}
-                              exit={{ opacity: 0, width: 0 }}
-                              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                              data-testid="typing-dots"
-                              aria-hidden="true"
-                              className="inline-flex items-center justify-center relative top-[1px] overflow-visible"
-                            >
-                              <svg width="16" height="16" viewBox="-50 -50 100 100" overflow="visible" aria-hidden="true" focusable="false">
-                                <circle className="hark-typing-dot" cx="-49.5" cy="0" r="7.5" opacity="0.42" fill="currentColor" />
-                                <circle className="hark-typing-dot" cx="-16.5" cy="0" r="7.5" opacity="0.42" fill="currentColor" />
-                                <circle className="hark-typing-dot" cx="16.5" cy="0" r="7.5" opacity="0.42" fill="currentColor" />
-                                <circle className="hark-typing-dot" cx="49.5" cy="0" r="7.5" opacity="0.42" fill="currentColor" />
-                              </svg>
-                            </motion.span>
-                          )}
-                        </AnimatePresence>
-                        <span>Read</span>
-                      </div>
-                    );
-                  })()}
-                </motion.div>
-              </React.Fragment>
-            );
-          })}
-
-          {/* Borderless Ambient Tool Activity Whisper (only rendered when concrete tool narration is active) */}
-          <AnimatePresence>
-            {liveRun.active && Boolean(liveRun.narrative?.trim()) && (
+        <div ref={contentRef} className="relative mx-auto flex w-full max-w-[512px] flex-col gap-[12px]">
+          {messageRows}
+          {/* Live browser preview while the agent drives the browser (cursor visible) */}
+          {liveRun.active && /browser|micro-?vm|tab\b|website|webpage|navigate|scroll|click|type|open\s+https?:/i.test(liveRun.narrative || '') && (
+            <div className="flex w-full max-w-[424px] flex-col">
+              <LiveBrowserPreview />
+            </div>
+          )}
+          {/* Only the label changes between steps; the glyph keeps its place in the loop. */}
+          <AnimatePresence mode="popLayout" initial={false}>
+            {activity && (
               <motion.div
                 data-testid="live-run-pill"
-                initial={{ opacity: 0, y: 6, filter: 'blur(4px)' }}
-                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, y: -4, filter: 'blur(4px)' }}
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                className="flex items-start pl-1"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0, pointerEvents: 'none', transition: { duration: reduceMotion ? 0 : DUR.replyHandoff, ease: EASE_SCENE } }}
+                transition={{ duration: reduceMotion ? 0 : DUR.scene, ease: EASE_SCENE }}
+                className="flex items-start"
               >
                 <button
                   type="button"
-                  onClick={() => liveRun.steps.length > 0 && setInspectedRuns(liveRun.steps)}
-                  className="group/whisper pressable inline-flex items-center gap-2.5 rounded-full px-2.5 py-1.5 text-[13px] hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
+                  disabled={!activity.steps.length}
+                  onClick={() => setInspectedRuns(activity.steps)}
+                  className="flex min-h-11 max-w-full items-center gap-2 rounded-full border border-[var(--stroke-primary)] bg-transparent pl-3 pr-4 text-[13px] font-medium text-[var(--text-secondary)] enabled:active:scale-[0.98]"
                 >
-                  <span className="flex items-end gap-[2.5px] h-3" aria-hidden="true">
-                    <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
-                    <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
-                    <span className="lark-wave-bar w-[2px] h-3 rounded-full bg-[var(--text-primary)]" />
-                  </span>
-                  <div className="overflow-hidden">
-                    <AnimatePresence mode="wait">
+                  <svg aria-hidden="true" className="shrink-0" width="26" height="24" viewBox="0 0 26 24" fill="currentColor">
+                    <g className="mark-work-tiles">
+                      <path className="mark-work-piece" opacity=".9" d={WORK_TILE_HALF} />
+                      <g transform="rotate(180 13 12)" opacity=".62">
+                        <path className="mark-work-piece mark-work-piece--trailing" d={WORK_TILE_HALF} />
+                      </g>
+                    </g>
+                  </svg>
+                  <span role="status" className="min-w-0 truncate text-left opacity-80">
+                    <AnimatePresence mode="wait" initial={false}>
                       <motion.span
-                        key={liveRun.narrative}
-                        initial={{ opacity: 0, y: 4, filter: 'blur(4px)' }}
-                        animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                        exit={{ opacity: 0, y: -4, filter: 'blur(4px)' }}
-                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                        className="lark-thinking-shimmer inline-block font-medium"
+                        key={activityLabel}
+                        className="block truncate"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0, transition: { duration: reduceMotion ? 0 : DUR.press } }}
+                        transition={{ duration: reduceMotion ? 0 : DUR.narration, ease: EASE_SCENE }}
                       >
-                        {liveRun.narrative}
+                        {activityLabel}
                       </motion.span>
                     </AnimatePresence>
-                  </div>
+                  </span>
+                  {activity.steps.length > 0 && <HugeiconsIcon icon={ArrowDown01Icon} size={14} className="shrink-0 opacity-50" />}
                 </button>
               </motion.div>
             )}
@@ -924,127 +1589,248 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </div>
 
-      {/* Scroll to bottom floating pill */}
-      {!atBottom && (
-        <button
-          type="button"
-          onClick={() => scrollToBottom('smooth')}
-          data-testid="scroll-to-bottom"
-          aria-label="Scroll to latest"
-          className="glass-regular absolute bottom-[78px] left-1/2 z-30 -translate-x-1/2 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] shadow-md hover:scale-105 transition-transform cursor-pointer"
-        >
-          <ArrowDown className="h-4 w-4" />
-        </button>
-      )}
-
-      {/* Composer Bar pinned cleanly at bottom of flex column (width 512px, height 48px, bottomMargin 32px) */}
-      <div className="relative z-30 shrink-0 px-4 pb-[32px] pt-2">
+      {/* Composer Bar pinned cleanly at bottom of flex column */}
+      <div className="relative z-30 shrink-0 px-4 pb-6 pt-2">
         <div className="pointer-events-auto mx-auto w-full max-w-[512px] relative">
+          {!atBottom && (
+            <div className="absolute bottom-full left-1/2 z-30 mb-3 -translate-x-1/2">
+              <Button
+                type="button"
+                size="md"
+                material="clear"
+                className="w-10 !px-0 border border-[var(--stroke-primary)] bg-[var(--regular-opaque-bg)] text-[var(--text-primary)] shadow-md hover:bg-[var(--cell-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-info)]"
+                onClick={followLatest}
+                data-testid="scroll-to-bottom"
+                aria-label="Scroll to latest"
+                icon={<MarkScrollDownIcon />}
+              />
+            </div>
+          )}
+          {slashOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: 6, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+              className="absolute right-0 bottom-full left-0 z-40 mb-2 overflow-hidden rounded-[20px] border border-[var(--stroke-primary)] surface-panel p-1.5"
+              data-testid="slash-command-menu"
+              role="listbox"
+              aria-label="Slash commands"
+            >
+              {slashMatches.map((cmd, idx) => (
+                <button
+                  key={cmd.name}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === slashActive}
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    selectSlashCommand(cmd);
+                  }}
+                  className={`flex w-full items-center gap-3 rounded-[14px] px-3 py-2 text-left ${idx === slashActive ? 'bg-[var(--fill-tertiary)]' : 'hover:bg-[var(--hover-wash)]'}`}
+                >
+                  <span className="font-mono text-[13px] font-medium text-[var(--color-info)]">{'/' + cmd.name}</span>
+                  <span className="truncate text-[12.5px] text-[var(--text-secondary)]">{cmd.hint}</span>
+                </button>
+              ))}
+            </motion.div>
+          )}
+          {/* Task-run status: latest run for this conversation, above the composer.
+              The message list stays fully visible underneath it. */}
+          {/* /learn workflow library / teach / review panel (bare /learn, /learn <text>, or a stopped Show-it recording) */}
+          {learnOpen && (
+            <LearnPanel
+              key={learnSession}
+              initialView={learnView}
+              initialInstructions={learnPrefill}
+              reviewSteps={learnReviewData?.steps}
+              suggestedInstructions={learnReviewData?.suggestedInstructions}
+              onClose={() => setLearnOpen(false)}
+              onOpenBrowserForLearn={onOpenBrowserForLearn}
+              onShowIt={handleShowItForLearn}
+              onRunWorkflow={runLearnWorkflow}
+            />
+          )}
+          {/* /cua onboarding/status panel (bare /cua or a blocked tasked /cua) */}
+          {cuaPanelOpen && (
+            <CuaPanel
+              status={cuaStatus}
+              loading={cuaLoading}
+              error={cuaError}
+              emergencyBusy={cuaEmergencyBusy}
+              stopLatched={cuaStopLatched}
+              onClose={() => setCuaPanelOpen(false)}
+              onRefresh={() => void refreshCuaStatus({ authoritative: true })}
+              onOpenSettings={onOpenComputerUseSettings || onOpenSettings ? openCuaSettings : undefined}
+              onEmergencyStop={() => void handleCuaEmergencyStop()}
+            />
+          )}
+          {taskRunError && visibleTaskRuns.length === 0 && (
+            <div
+              data-testid="task-run-error"
+              role="alert"
+              className="surface-regular modeT mb-2 flex items-center gap-2 rounded-[20px] border border-[var(--stroke-primary)] px-3 py-2 text-[12.5px] text-[var(--text-secondary)]"
+            >
+              <span className="min-w-0 flex-1 truncate">{taskRunError}</span>
+              {onRetryTaskRuns && (
+                <Button type="button" size="sm" material="clear" onClick={onRetryTaskRuns} data-testid="task-run-retry">
+                  Retry
+                </Button>
+              )}
+            </div>
+          )}
+          <AnimatePresence initial={false}>
+            {latestTaskRun && latestTaskRun.id !== dismissedTaskId && (
+              <motion.div
+                key={latestTaskRun.id}
+                data-testid="task-run-status"
+                data-task-status={latestTaskRun.status}
+                role="status"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: DUR.scene, ease: EASE_SCENE }}
+                className="surface-regular modeT mb-2 flex items-center gap-2 rounded-[20px] border border-[var(--stroke-primary)] px-3 py-2 text-[12.5px]"
+              >
+                <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${taskDotClass(latestTaskRun.status)}`} />
+                <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                  <span className="shrink-0 font-medium text-[var(--text-primary)]">{taskStatusLabel(latestTaskRun.status)}</span>
+                  {taskStepText && (
+                    <span title={taskStepText} className="min-w-0 truncate text-[var(--text-secondary)]">
+                      {taskStepText}
+                    </span>
+                  )}
+                  {!!latestTaskRun.steps?.length && (
+                    <span className="shrink-0 text-[var(--text-tertiary)]">
+                      · {latestTaskRun.steps.length} {latestTaskRun.steps.length === 1 ? 'step' : 'steps'}
+                    </span>
+                  )}
+                </div>
+                {!!latestTaskRun.steps?.length && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    bare
+                    className="!h-8 w-8 !px-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    onClick={() => setInspectedRuns(latestTaskRun.steps || null)}
+                    aria-label="View task steps"
+                    data-testid="task-steps-btn"
+                    icon={<HugeiconsIcon icon={ComputerTerminal01Icon} size={14} />}
+                  />
+                )}
+                {latestTaskRun.status === 'running' && onCancelTaskRun && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    disabled={taskBusyId === latestTaskRun.id}
+                    onClick={() => void handleStopTask(latestTaskRun)}
+                    data-testid="task-stop-btn"
+                  >
+                    Stop
+                  </Button>
+                )}
+                {latestTaskRun.status === 'stopping' && onCancelTaskRun && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    disabled={taskBusyId === latestTaskRun.id}
+                    onClick={() => void handleStopTask(latestTaskRun)}
+                    data-testid="task-check-stop-btn"
+                    title="Ask again whether this task stopped"
+                  >
+                    {taskBusyId === latestTaskRun.id ? 'Checking…' : 'Check stop'}
+                  </Button>
+                )}
+                {latestTaskRun.status === 'stopping' && !onCancelTaskRun && (
+                  <span className="shrink-0 text-[var(--text-secondary)]">Stopping…</span>
+                )}
+                {taskIsResumable && onResumeTaskRun && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    disabled={taskBusyId === latestTaskRun.id}
+                    onClick={() => setResumeTarget(latestTaskRun)}
+                    data-testid="task-resume-btn"
+                  >
+                    Resume
+                  </Button>
+                )}
+                {latestTaskRun.status === 'completed' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    bare
+                    className="!h-8 w-8 !px-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    onClick={() => setDismissedTaskId(latestTaskRun.id)}
+                    aria-label="Dismiss task status"
+                    data-testid="task-dismiss-btn"
+                    icon={<MarkCloseIcon size={13} />}
+                  />
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
           {/* Pending reply / attachments pills */}
-          {(replyTo || attachments.length > 0) && (
+          {(replyTo || attachments.length > 0 || taskMode) && (
             <div className="mb-2 flex flex-wrap items-center gap-2">
               {replyTo && (
-                <div className="glass-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] px-3 py-1 text-[12px] text-[var(--text-primary)]">
-                  <Reply className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <div className="surface-solid flex max-w-full items-center gap-2 rounded-full border border-[var(--stroke-primary)] pl-3 pr-1 py-1 text-[12px] text-[var(--text-primary)]">
+                  <HugeiconsIcon icon={ArrowTurnBackwardIcon} size={13} className="text-[var(--text-secondary)]" />
                   <span className="max-w-[260px] truncate">{replyTo.content}</span>
-                  <button type="button" onClick={() => setReplyTo(null)} className="cursor-pointer opacity-70 hover:opacity-100">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    className="w-8 !px-0"
+                    onClick={() => setReplyTo(null)}
+                    aria-label="Clear reply"
+                    icon={<MarkCloseIcon size={13} />}
+                  />
                 </div>
               )}
               {attachments.map((att) => (
                 <div
                   key={att.id}
-                  className="glass-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] px-3 py-1 text-[12px] text-[var(--text-primary)]"
+                  className="surface-solid flex items-center gap-2 rounded-full border border-[var(--stroke-primary)] pl-3 pr-1 py-1 text-[12px] text-[var(--text-primary)]"
                 >
-                  <Paperclip className="h-3 w-3" />
+                  <HugeiconsIcon icon={File01Icon} size={14} />
                   <span className="max-w-[160px] truncate">{att.name}</span>
-                  <button
+                  <Button
                     type="button"
+                    size="sm"
+                    material="clear"
+                    className="w-8 !px-0"
                     onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
-                    className="cursor-pointer opacity-70 hover:opacity-100"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                    aria-label={`Remove ${att.name}`}
+                    icon={<MarkCloseIcon size={13} />}
+                  />
                 </div>
               ))}
+              {taskMode && (
+                <div
+                  data-testid="task-mode-chip"
+                  className="surface-solid flex max-w-full items-center gap-2 rounded-full border border-[var(--stroke-primary)] pl-3 pr-1 py-1 text-[12px] text-[var(--text-primary)]"
+                >
+                  <MarkClockIcon size={13} />
+                  <span className="truncate">Task — runs in background</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    className="w-8 !px-0"
+                    onClick={() => setTaskMode(false)}
+                    aria-label="Turn off task mode"
+                    icon={<MarkCloseIcon size={13} />}
+                  />
+                </div>
+              )}
             </div>
           )}
-
-          {/* `+` Menu Popover (Hark upward spring reveal) */}
-          <AnimatePresence>
-            {plusOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: 24, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 12, scale: 0.97 }}
-                transition={{ duration: 0.42, ease: [0.2, 0.9, 0.3, 1.08] }}
-                className="absolute right-12 bottom-[58px] z-40 w-52"
-              >
-                <Squircle radius={18} className="glass-solid modeT p-1.5 shadow-xl">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <FilePlus className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Upload file</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      if (fileInputRef.current) {
-                        fileInputRef.current.accept = 'image/*';
-                        fileInputRef.current.click();
-                      }
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <Camera className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Take or add photo</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      onOpenCreatePanel();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <LayoutGrid className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Create Home panel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      onOpenNewProject();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <FolderPlus className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>New project</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlusOpen(false);
-                      onOpenConnectors();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                  >
-                    <Plug className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span>Connectors</span>
-                  </button>
-                </Squircle>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
           <input
             ref={fileInputRef}
             type="file"
@@ -1052,162 +1838,272 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className="hidden"
             onChange={(e) => handleFilesSelected(e.target.files)}
           />
-
-          {/* Main Composer Capsule (height 48px, radius 24px, smooth height + handoff inner glow) */}
+          {/* Main Composer Capsule (40px md action row spaced by gap-2 >= 8px) */}
+          {surprise && <ComposerSurprise name={surprise} />}
           <div
-            className="glass-regular modeT flex min-h-[48px] items-center gap-2 rounded-[24px] border border-[var(--stroke-composer)] px-[16px] py-[7px] transition-[height,box-shadow] duration-300 shadow-lg"
+            className={`flex min-h-[48px] items-center gap-1.5 rounded-[24px] border border-transparent px-2 py-1 ${
+              reduceMotion ? '' : 'transition-[box-shadow] duration-200 [transition-timing-function:var(--ease-scene)]'
+            }`}
             style={{
               backgroundColor: 'var(--composer-bg)',
-              boxShadow: composerFocused || liveRun.active ? 'var(--handoff-inner-glow)' : undefined,
+              boxShadow: liveRun.active ? 'var(--handoff-inner-glow)' : undefined,
             }}
           >
+            <div className="relative min-w-0 flex-1">
+              {!input.trim() && (
+                <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+                  <AnimatePresence initial={false} custom={Boolean(input.trim())}>
+                    <motion.span
+                      key={suggestionIdx}
+                      initial={{ opacity: 0, y: 3, filter: 'blur(4px)' }}
+                      animate={{ opacity: 1, y: 0, filter: 'blur(0px)', transition: { duration: DUR.enter, ease: EASE_ENTER } }}
+                      exit={((typing: boolean) => ({ opacity: 0, y: -3, filter: 'blur(2px)', transition: { duration: typing ? 0.15 : DUR.placeholderOut, ease: typing ? ([0.4, 0, 0.2, 1] as const) : EASE_BUBBLE } })) as never}
+                      className="absolute inset-0 flex items-center pl-2 text-[15px] leading-[19px] tracking-[-0.01em] text-[var(--text-secondary)]"
+                    >
+                      {suggestionIdx === 0 ? placeholder : PLACEHOLDER_SUGGESTIONS[(suggestionIdx - 1) % PLACEHOLDER_SUGGESTIONS.length]}
+                    </motion.span>
+                  </AnimatePresence>
+                </div>
+              )}
             <textarea
               ref={textareaRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setSurprise(e.target.value === '11:11' ? '/wish' : null);
+                setSlashIndex(0);
+                setSlashDismissed(false);
+              }}
               onFocus={() => setComposerFocused(true)}
               onBlur={() => setComposerFocused(false)}
               onKeyDown={(e) => {
+                if (e.key === 'Escape' && surprise) {
+                  e.preventDefault();
+                  setSurprise(null);
+                  return;
+                }
+                if (slashOpen) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSlashIndex((i) => (i + 1) % slashMatches.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSlashDismissed(true);
+                    return;
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    if (isExactLearnCommand(input)) {
+                      void handleSubmit();
+                      return;
+                    }
+                    if (isExactCuaCommand(input)) {
+                      void handleSubmit();
+                      return;
+                    }
+                    selectSlashCommand(slashMatches[slashActive]);
+                    return;
+                  }
+                }
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
-                  handleSubmit();
+                  void handleSubmit();
                 }
               }}
               rows={1}
-              placeholder={placeholder}
+              placeholder={input ? placeholder : ''}
               data-testid="chat-input"
-              className="lark-scroll max-h-[140px] flex-1 resize-none bg-transparent py-0.5 text-[14.5px] leading-[19px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] transition-[height] duration-700 focus:outline-none"
+              className="m-0 block max-h-[140px] w-full resize-none overflow-y-auto bg-transparent pl-2 py-0 text-[15px] leading-[19px] tracking-[-0.01em] caret-[var(--text-primary)] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus:outline-none"
             />
-
-            <div className="flex items-center gap-0.5">
-              <button
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="md"
+                    material="clear"
+                    bare
+                    className="!h-8 w-8 !px-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    aria-label="Add attachment or tool"
+                    data-testid="composer-plus-btn"
+                    icon={<MarkPlusIcon />}
+                  />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" side="top">
+                  <DropdownMenuItem
+                    disabled={Boolean(activeTaskRun)}
+                    onSelect={() => setTaskMode((v) => !v)}
+                    data-testid="composer-task-toggle"
+                    aria-checked={taskMode}
+                    title={activeTaskRun ? 'A task is already running in this chat' : 'Send the next message as a long-running task'}
+                  >
+                    <MarkClockIcon size={16} />
+                    <span>Run as task</span>
+                    {activeTaskRun && <span className="text-[11px] text-[var(--text-tertiary)]">running</span>}
+                    {taskMode && <MarkCheckIcon size={14} className="ml-auto text-[var(--text-secondary)]" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      if (fileInputRef.current) {
+                        fileInputRef.current.accept = '';
+                        fileInputRef.current.click();
+                      }
+                    }}
+                  >
+                    <MarkPlusIcon />
+                    <span>Upload file</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      if (fileInputRef.current) {
+                        fileInputRef.current.accept = 'image/*';
+                        fileInputRef.current.click();
+                      }
+                    }}
+                  >
+                    <MarkCameraIcon />
+                    <span>Take or add photo</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setInput('/');
+                      setSlashDismissed(false);
+                      setSlashIndex(0);
+                      requestAnimationFrame(() => textareaRef.current?.focus());
+                    }}
+                  >
+                    <MarkSparkleIcon />
+                    <span>Commands — type /</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={onOpenCreatePanel}>
+                    <HugeiconsIcon icon={LayoutGridIcon} size={16} strokeWidth={2.5} />
+                    <span>Create Home panel</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={onOpenNewProject}>
+                    <HugeiconsIcon icon={FolderAddIcon} size={16} strokeWidth={2.5} />
+                    <span>New project</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={onOpenConnectors}>
+                    <MarkPlugIcon />
+                    <span>Connectors</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
                 type="button"
-                onClick={() => setPlusOpen((o) => !o)}
-                aria-label="Add attachment or tool"
-                data-testid="composer-plus-btn"
-                className="press-scale hover-wash flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-              >
-                <Plus className={`h-4.5 w-4.5 transition-transform duration-200 ${plusOpen ? 'rotate-45' : ''}`} />
-              </button>
-
-              <AnimatePresence mode="popLayout" initial={false}>
-                {!input.trim() && attachments.length === 0 ? (
-                  <motion.button
-                    key="composer-mic"
-                    type="button"
-                    onClick={toggleDictation}
-                    disabled={transcribing}
-                    aria-label={transcribing ? 'Transcribing audio' : recording ? 'Stop recording' : 'Voice dictation'}
-                    data-testid="composer-mic-btn"
-                    initial={{ opacity: 0, scale: 0.72 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.72 }}
-                    transition={{ duration: 0.16, ease: [0.2, 0.9, 0.3, 1.08] }}
-                    className={`press-scale flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
-                      recording
-                        ? 'bg-rose-500 text-white animate-pulse'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--hover-wash)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {transcribing ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : recording ? (
-                      <MicOff className="h-4 w-4" />
-                    ) : (
-                      <Mic className="h-4 w-4" />
-                    )}
-                  </motion.button>
-                ) : (
-                  <motion.button
-                    key="composer-send"
-                    type="button"
-                    onClick={handleSubmit}
-                    disabled={sending}
-                    aria-label="Send message"
-                    data-testid="composer-send-btn"
-                    initial={{ opacity: 0, scale: 0.72 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.72 }}
-                    transition={{ duration: 0.16, ease: [0.2, 0.9, 0.3, 1.08] }}
-                    className="press-scale flex h-8 w-8 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40"
-                  >
-                    <ArrowUp className="h-4 w-4" />
-                  </motion.button>
-                )}
-              </AnimatePresence>
+                size="md"
+                material={showSend ? 'tinted' : 'clear'}
+                bare={!showSend}
+                className={`chat-composer-action !size-9 !px-0 ${
+                  showSend ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]' :
+                    recording ? 'bg-rose-500 text-white motion-safe:animate-pulse' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+                disabled={showSend ? sending || Boolean(activeTaskRun) : transcribing}
+                aria-busy={sending || undefined}
+                onClick={showSend ? () => void handleSubmit() : toggleDictation}
+                aria-label={showSend
+                  ? sending ? 'Sending…' : activeTaskRun ? 'Send unavailable while a task is running' : taskMode ? 'Send as task' : 'Send'
+                  : transcribing ? 'Transcribing audio' : recording ? 'Stop recording' : 'Voice dictation'}
+                data-testid={showSend ? 'composer-send-btn' : 'composer-mic-btn'}
+                icon={
+                  <span aria-hidden="true" className="grid place-items-center">
+                    <span className={`chat-composer-glyph col-start-1 row-start-1 ${showSend ? 'opacity-0' : 'opacity-100'}`}>
+                      <HugeiconsIcon icon={recording ? MicOff01Icon : Mic01Icon} size={16} strokeWidth={2.5} />
+                    </span>
+                    <span className={`chat-composer-glyph col-start-1 row-start-1 ${showSend ? 'opacity-100' : 'opacity-0'}`}>
+                      <MarkSendIcon />
+                    </span>
+                  </span>
+                }
+              />
             </div>
           </div>
         </div>
       </div>
-
+      {/* Resume-task confirmation: resuming can repeat work that already took effect. */}
+      <Dialog open={Boolean(resumeTarget)} onOpenChange={(next) => !next && setResumeTarget(null)}>
+        <DialogContent className="w-[min(92vw,480px)] !max-w-none" data-testid="task-resume-dialog">
+          <DialogTitle>Resume this task?</DialogTitle>
+          <DialogDescription>
+            Some steps may have already happened outside Mark, and Mark can't always tell what finished.
+            Resuming could repeat an action — for example sending a message or submitting a form.
+            Only resume if repeating that work is safe.
+          </DialogDescription>
+          {resumeTarget?.error && (
+            <div className="mt-3 text-[12.5px] text-[var(--system-red)]">{resumeTarget.error}</div>
+          )}
+          <DialogFooter>
+            <DialogClose variant="quiet">Not now</DialogClose>
+            <Button
+              type="button"
+              size="md"
+              material="tinted"
+              disabled={Boolean(taskBusyId)}
+              aria-busy={taskBusyId === resumeTarget?.id}
+              onClick={() => void confirmResumeTask()}
+              data-testid="task-resume-confirm"
+            >
+              {taskBusyId === resumeTarget?.id ? 'Resuming…' : 'Resume task'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {/* Expanded Agent Activity Workspace Drawer (`expanded-aaw-footprint`) */}
-      <AnimatePresence>
-        {inspectedRuns && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setInspectedRuns(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-md"
-          >
-            <div onClick={(e) => e.stopPropagation()} className="w-full max-w-[540px]" data-testid="expanded-aaw-footprint">
-              <Squircle radius={24} className="glass-solid modeT p-5 shadow-2xl">
-                <div className="flex items-center justify-between border-b border-[var(--stroke-secondary)] pb-3 mb-3">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-[var(--color-info)]" />
-                    <span className="text-[14px] font-semibold text-[var(--text-primary)]">
-                      Lark Agent Activity ({inspectedRuns.length} steps)
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setInspectedRuns(null)}
-                    className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+      <Dialog open={Boolean(inspectedRuns)} onOpenChange={(next) => !next && setInspectedRuns(null)}>
+        <DialogContent
+          className="w-[min(92vw,560px)] !max-w-none max-h-[80dvh] flex flex-col"
+          data-testid="expanded-aaw-footprint"
+        >
+          <div className="flex items-center gap-2">
+            <MarkSparkleIcon size={16} className="text-[var(--color-info)]" />
+            <DialogTitle>
+              Mark Agent Activity ({inspectedRuns?.length || 0} steps)
+            </DialogTitle>
+          </div>
+          <DialogDescription className="sr-only">
+            Detailed tool execution trace for this turn.
+          </DialogDescription>
+          <div className="mt-3 min-h-0 flex-1 space-y-2.5 overflow-y-auto mark-scroll">
+            {(inspectedRuns || []).map((st) => (
+              <div key={st.id} className="rounded-[14px] bg-[var(--cell-bg)] p-3 border border-[var(--stroke-secondary)]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[var(--text-primary)]">{readableStepLabel(st.label, st.tool)}</span>
+                  <span className="text-[11px] font-mono text-[var(--text-secondary)]">
+                    {st.durationMs ? `${st.durationMs}ms` : st.status}
+                  </span>
                 </div>
-                <div className="space-y-2.5 max-h-[60vh] overflow-y-auto lark-scroll">
-                  {inspectedRuns.map((st) => (
-                    <div key={st.id} className="rounded-[14px] bg-[var(--cell-bg)] p-3 border border-[var(--stroke-secondary)]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium text-[var(--text-primary)]">{st.label}</span>
-                        <span className="text-[11px] font-mono text-[var(--text-secondary)]">
-                          {st.durationMs ? `${st.durationMs}ms` : st.status}
-                        </span>
-                      </div>
-                      {st.output && <div className="mt-1 text-[12px] text-[var(--text-secondary)]">{st.output}</div>}
-                    </div>
-                  ))}
-                </div>
-              </Squircle>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
+                {st.output && <div className="mt-1 text-[12px] text-[var(--text-secondary)]">{st.output}</div>}
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <DialogClose variant="quiet">Close</DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {/* Computer-Use Screenshot Lightbox */}
-      <AnimatePresence>
-        {screenshotLightbox && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setScreenshotLightbox(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md cursor-zoom-out"
-          >
-            <motion.img
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.24, ease: [0.2, 0.9, 0.3, 1.08] }}
+      <Dialog open={Boolean(screenshotLightbox)} onOpenChange={(next) => !next && setScreenshotLightbox(null)}>
+        <DialogContent className="w-[min(92vw,960px)] !max-w-none !p-3">
+          <DialogTitle className="sr-only">Computer Use full capture</DialogTitle>
+          <DialogDescription className="sr-only">Full resolution screenshot from agent run</DialogDescription>
+          {screenshotLightbox && (
+            <img
               src={screenshotLightbox}
               alt="Computer Use full capture"
-              className="max-h-[85vh] max-w-[90vw] rounded-2xl shadow-2xl object-contain"
+              className="max-h-[82vh] w-full rounded-2xl object-contain"
             />
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

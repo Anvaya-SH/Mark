@@ -3,16 +3,63 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Lark — The operating system for your life</title>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <title>Mark — The operating system for your life</title>
+    <script>
+      // Pre-paint theme (no flash): mirror the SkyCanvas class contract
+      // (theme-light / theme-dark / dark + dataset.theme + colorScheme).
+      // A stored resolved theme wins; otherwise fall back to the server
+      // default 'dark' (server/db.ts), the same value tokens.css :root
+      // assumes — so first paint matches the dark loading screen.
+      try {
+        var theme = localStorage.getItem('mark.theme');
+        if (theme !== 'light' && theme !== 'dark') theme = 'dark';
+        var root = document.documentElement;
+        root.classList.toggle('theme-light', theme === 'light');
+        root.classList.toggle('theme-dark', theme === 'dark');
+        root.classList.toggle('dark', theme === 'dark');
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
+      } catch (e) {
+        // Private mode / no storage: tokens.css :root (dark) default applies.
+      }
+    </script>
+    <style>
+      /* Painted before any CSS/JS loads: --bg from tokens.css
+         (dark #000000 / light #ffffff), so boot never flashes white.
+         The fallback copy matches App.tsx's loading screen
+         (text-white/70 = rgba(255,255,255,.7)) and stays visible if the
+         JS bundle fails to load instead of leaving a blank screen. */
+      html { background-color: #000; }
+      html.theme-light { background-color: #fff; }
+      .boot-fallback { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255, 255, 255, 0.7); }
+      html.theme-light .boot-fallback { color: rgba(0, 0, 0, 0.7); }
+    </style>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/icons/mark.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter+Tight:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter+Tight:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-fallback" role="status">Loading Mark…</div>
+    </div>
+    <noscript>
+      <div class="boot-fallback">Mark needs JavaScript to run. Enable JavaScript and reload.</div>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

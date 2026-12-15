@@ -1,68 +1,301 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { Toaster, toast } from 'sonner';
+import { Toaster, toast } from '@/components/ui/overlays';
+import { runWithSweep } from './lib/sweep';
 import type {
   AttachmentItem,
   BillingSummary,
   ChatMessage,
   ConnectorItem,
+  ConversationSummaryItem,
+  ConversationSnapshot,
   HomeCardsResponse,
   MemoryItem,
   ProjectItem,
   ResolvedTheme,
   ScheduledTaskItem,
+  TaskRun,
   UserPreferences,
   WalletCardData,
 } from '@shared/types';
+import { MotionConfig } from 'framer-motion';
 import { api } from './lib/api';
+import { loadNotifyPrefs, notifyCompletion } from './lib/notify';
+import { usePerf } from './lib/perf';
+import { DEFAULT_CONVERSATION_ID, readConversationSelection, resolveConversationSelection, saveConversationSelection } from './lib/conversationSelection';
 import { SkyCanvas } from './components/SkyCanvas';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { HomeRail } from './components/HomeRail';
 import { ChatView, type LiveRunState } from './components/ChatView';
-import { ProjectsView, SiteViewer } from './components/ProjectsView';
-import { SearchModal } from './components/SearchModal';
-import { SettingsView, type SettingsSection } from './components/SettingsView';
-import { LiveConversationModal } from './components/LiveConversationModal';
-import { SovereignWorkspaceModal, type WorkspacePaneTab } from './components/SovereignWorkspaceModal';
+import type { SettingsSection } from './components/SettingsView';
+import type { WorkspacePaneTab } from './components/SovereignWorkspaceModal';
+import { LEARN_RECORDING_CANCELLED_EVENT, LEARN_RECORDING_STOPPED_EVENT, type LearnRecordingStoppedDetail } from './components/LearnPanel';
+// Heavy, on-demand views are code-split so first paint parses far less JS
+// (the whole app was one ~1.8 MB chunk). Core chat/rail stay eager.
+const ProjectsView = React.lazy(() => import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView })));
+const SiteViewer = React.lazy(() => import('./components/ProjectsView').then((m) => ({ default: m.SiteViewer })));
+const SearchModal = React.lazy(() => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const LiveConversationModal = React.lazy(() => import('./components/LiveConversationModal').then((m) => ({ default: m.LiveConversationModal })));
+const SovereignWorkspaceModal = React.lazy(() => import('./components/SovereignWorkspaceModal').then((m) => ({ default: m.SovereignWorkspaceModal })));
+function taskRunRank(status: TaskRun['status']): number {
+  return status === 'running' ? 0 : status === 'stopping' ? 1 : 2;
+}
+/** REST results (initial GET, send/cancel/resume POSTs) can land after a newer
+ *  SSE update already applied — e.g. completion beats the start POST home.
+ *  Never regress a run to an older updatedAt, or to a lower status at the
+ *  same instant; keep the richer steps/error/finish fields. */
+function mergeTaskRun(prev: TaskRun, next: TaskRun): TaskRun {
+  const prevT = Date.parse(prev.updatedAt) || 0;
+  const nextT = Date.parse(next.updatedAt) || 0;
+  if (nextT < prevT) return prev;
+  if (nextT === prevT && taskRunRank(next.status) < taskRunRank(prev.status)) return prev;
+  return {
+    ...prev,
+    ...next,
+    steps: (next.steps?.length || 0) >= (prev.steps?.length || 0) ? next.steps : prev.steps,
+    startedAt: next.startedAt || prev.startedAt,
+    finishedAt: next.finishedAt || prev.finishedAt,
+    messageId: next.messageId || prev.messageId,
+    error: next.error || prev.error,
+    resumedFrom: next.resumedFrom || prev.resumedFrom,
+  };
+}
+export type AppRoute =
+  | { tab: 'chat' }
+  | { tab: 'projects'; projectId?: string | null }
+  | { tab: 'site'; siteProjectId: string }
+  | { tab: 'settings'; section: SettingsSection };
 
-const MAIN_CONV_ID = 'conv-main';
+/** URL -> shell route. Pure so Back/Forward (popstate) and first load share one parser. */
+export function parseAppRoute(pathname: string): AppRoute {
+  if (pathname.startsWith('/site/')) return { tab: 'site', siteProjectId: pathname.replace('/site/', '') };
+  if (pathname.startsWith('/project/')) return { tab: 'projects', projectId: pathname.split('/')[2] || null };
+  if (pathname === '/projects/new') return { tab: 'projects', projectId: null };
+  if (pathname.startsWith('/projects')) return { tab: 'projects', projectId: undefined };
+  if (pathname === '/plans') return { tab: 'settings', section: 'plans' };
+  if (pathname.startsWith('/settings')) {
+    if (pathname.includes('scheduled-tasks')) return { tab: 'settings', section: 'scheduled-tasks' };
+    if (pathname.includes('connected-accounts')) return { tab: 'settings', section: 'connected-accounts' };
+    if (pathname.includes('connected-cards')) return { tab: 'settings', section: 'wallet' };
+    if (pathname.includes('theme')) return { tab: 'settings', section: 'theme' };
+    if (pathname.includes('memory')) return { tab: 'settings', section: 'memory' };
+    if (pathname.includes('computer-use')) return { tab: 'settings', section: 'computer-use' };
+    if (pathname.includes('soul')) return { tab: 'settings', section: 'soul' };
+    if (pathname.includes('api-keys')) return { tab: 'settings', section: 'api-keys' };
+    return { tab: 'settings', section: 'hub' };
+  }
+  return { tab: 'chat' };
+}
 
+/** A snapshot generated before a just-sent message landed must not erase it:
+ *  snapshot order stays authoritative, local-only rows (already persisted
+ *  server-side, just missing from the stale snapshot) keep local order after it. */
+export function mergeSnapshotMessages(snapshot: ChatMessage[], local: ChatMessage[]): ChatMessage[] {
+  if (!local.length) return snapshot;
+  const ids = new Set(snapshot.map((m) => m.id));
+  const localOnly = local.filter((m) => !ids.has(m.id));
+  return localOnly.length ? [...snapshot, ...localOnly] : snapshot;
+}
+
+/** Below this visual/layout height ratio the OS keyboard is assumed open. */
+export const SHELL_KEYBOARD_OPEN_RATIO = 0.75;
+/** Returns the explicit shell box while the keyboard covers the layout viewport,
+ *  or null (keep 100dvh) for desktop / URL-bar-only resizes. */
+export function resolveShellViewport(
+  layoutHeight: number,
+  visualHeight: number,
+  offsetTop: number,
+): { heightPx: number; offsetYPx: number } | null {
+  if (!Number.isFinite(layoutHeight) || !Number.isFinite(visualHeight) || layoutHeight <= 0 || visualHeight <= 0) return null;
+  if (visualHeight >= layoutHeight * SHELL_KEYBOARD_OPEN_RATIO) return null;
+  return {
+    heightPx: Math.round(visualHeight),
+    offsetYPx: Number.isFinite(offsetTop) && offsetTop > 0 ? Math.round(offsetTop) : 0,
+  };
+}
+
+export const HIGHLIGHT_CLEAR_MS = 2600;
+/** Server emits run_state(active:false) BEFORE run_error on failure, so the
+ *  agent-response chime waits this long and yields if an error lands. */
+export const RUN_ERROR_NOTIFY_GRACE_MS = 300;
+export const TASK_NOTIFY_SUPPRESS_MS = 8000;
 export function App() {
-  const [homeOpen, setHomeOpen] = useState(true);
+  const perf = usePerf();
+  const [homeOpen, setHomeOpen] = useState(() => window.matchMedia('(min-width: 48rem)').matches);
+  const [shellViewport, setShellViewport] = useState<{ heightPx: number; offsetYPx: number } | null>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => setShellViewport(resolveShellViewport(window.innerHeight, vv.height, vv.offsetTop));
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
+  }, []);
+  const closeHomeDrawer = useCallback(() => {
+    if (!window.matchMedia('(min-width: 48rem)').matches) setHomeOpen(false);
+  }, []);
   const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('hub');
   const [searchOpen, setSearchOpen] = useState(false);
   const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspacePaneTab>('terminal');
-
+  const [learnReview, setLearnReview] = useState<{ steps: import('@shared/types').LearnedWorkflowStep[]; suggestedInstructions?: string; nonce: number } | null>(null);
+  const learnReviewNonceRef = useRef(0);
+  const openBrowserForLearn = useCallback(() => {
+    setWorkspaceTab('browser');
+    setWorkspaceOpen(true);
+  }, []);
+  useEffect(() => {
+    const onStopped = (ev: Event) => {
+      const detail = (ev as CustomEvent<LearnRecordingStoppedDetail>).detail;
+      setWorkspaceOpen(false);
+      learnReviewNonceRef.current++;
+      setLearnReview({
+        steps: detail?.steps || [],
+        suggestedInstructions: detail?.suggestedInstructions || '',
+        nonce: learnReviewNonceRef.current,
+      });
+    };
+    const onCancelled = () => {
+      // Close the workspace only — the composer draft in the active chat is untouched.
+      setWorkspaceOpen(false);
+    };
+    window.addEventListener(LEARN_RECORDING_STOPPED_EVENT, onStopped);
+    window.addEventListener(LEARN_RECORDING_CANCELLED_EVENT, onCancelled);
+    return () => {
+      window.removeEventListener(LEARN_RECORDING_STOPPED_EVENT, onStopped);
+      window.removeEventListener(LEARN_RECORDING_CANCELLED_EVENT, onCancelled);
+    };
+  }, []);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const [billing, setBilling] = useState<BillingSummary | null>(null);
   const [wallet, setWallet] = useState<WalletCardData | null>(null);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const [connectors, setConnectors] = useState<ConnectorItem[]>([]);
   const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskItem[]>([]);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [homeCards, setHomeCards] = useState<HomeCardsResponse | null>(null);
-
-  const [mainMessages, setMainMessages] = useState<ChatMessage[]>([]);
-  const [projectMessages, setProjectMessages] = useState<ChatMessage[]>([]);
+  const [transcript, setTranscript] = useState<Pick<ConversationSnapshot, 'conversationId' | 'messages'> & {
+    /** Rows from the latest snapshot are history and do not play an entrance. */
+    historyLength: number | null;
+  }>({
+    conversationId: '', messages: [], historyLength: null,
+  });
+  const [conversations, setConversations] = useState<ConversationSummaryItem[]>([]);
+  const [activeMainConvId, setActiveMainConvId] = useState<string>(DEFAULT_CONVERSATION_ID);
+  const [selectionReady, setSelectionReady] = useState(false);
+  const [retryingStartup, setRetryingStartup] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [siteProjectId, setSiteProjectId] = useState<string | null>(null);
   const [highlightMsgId, setHighlightMsgId] = useState<string | null>(null);
-
   const [liveRuns, setLiveRuns] = useState<Record<string, LiveRunState>>({});
+  // Long-task runs keyed by conversation so status never leaks across chats/projects.
+  const [taskRunsByConv, setTaskRunsByConv] = useState<Record<string, TaskRun[]>>({});
+  const [taskRunErrorsByConv, setTaskRunErrorsByConv] = useState<Record<string, string>>({});
+  const taskFetchInFlightRef = useRef<Set<string>>(new Set());
+  const taskFetchPendingRef = useRef<Set<string>>(new Set());
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('dark');
   const [creatingPanel, setCreatingPanel] = useState(false);
   const [pendingPanelSkeletons, setPendingPanelSkeletons] = useState<Array<{ id: string; title?: string }>>([]);
-
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
   const activeConversationId =
-    activeTab === 'projects' && activeProject ? activeProject.conversationId : MAIN_CONV_ID;
-
+    activeTab === 'projects' && activeProject ? activeProject.conversationId : activeMainConvId;
+  const activeId = useRef(activeConversationId);
+  const liveRunActiveRef = useRef<Record<string, boolean>>({});
+  const lastTaskNotifyAtRef = useRef(0);
+  const runNotifyTimersRef = useRef<Record<string, number>>({});
+  const highlightTimerRef = useRef<number | undefined>(undefined);
+  const newChatInFlightRef = useRef(false);
+  useEffect(() => () => {
+    Object.values(runNotifyTimersRef.current).forEach((t) => window.clearTimeout(t));
+    if (highlightTimerRef.current !== undefined) window.clearTimeout(highlightTimerRef.current);
+  }, []);
+  activeId.current = activeConversationId;
+  const messages = transcript.conversationId === activeConversationId ? transcript.messages : [];
+  const historyLength = transcript.conversationId === activeConversationId ? transcript.historyLength : null;
+  const messageRevision = useRef(0);
+  const appendMessage = useCallback((msg: ChatMessage) => {
+    // A send can resolve after the user has switched chats or projects.
+    if (msg.conversationId !== activeId.current) return;
+    messageRevision.current++;
+    setTranscript((prev) => {
+      const sameConversation = prev.conversationId === msg.conversationId;
+      const list = sameConversation ? prev.messages : [];
+      if (list.some((m) => m.id === msg.id)) return prev;
+      return {
+        conversationId: msg.conversationId,
+        messages: [...list, msg],
+        historyLength: sameConversation ? prev.historyLength : null,
+      };
+    });
+  }, []);
+  const conversationRequest = useRef(0);
+  const refreshConversations = useCallback(async () => {
+    try {
+      const request = ++conversationRequest.current;
+      const res = await api.listConversations();
+      if (request === conversationRequest.current) setConversations(res.conversations || []);
+      return res.conversations || [];
+    } catch {
+      return null;
+    }
+  }, []);
+  const mergeRuns = useCallback((convId: string, runs: TaskRun[]) => {
+    setTaskRunsByConv((prev) => {
+      const local = prev[convId] || [];
+      const merged = new Map(local.map((r) => [r.id, r]));
+      for (const run of runs) {
+        const old = merged.get(run.id);
+        merged.set(run.id, old ? mergeTaskRun(old, run) : run);
+      }
+      return { ...prev, [convId]: [...merged.values()] };
+    });
+    setTaskRunErrorsByConv((prev) => {
+      if (!prev[convId]) return prev;
+      const next = { ...prev };
+      delete next[convId];
+      return next;
+    });
+  }, []);
+  const upsertTaskRun = useCallback((run: TaskRun) => {
+    if (run?.id && run.conversationId) mergeRuns(run.conversationId, [run]);
+  }, [mergeRuns]);
+  const refreshTaskRuns = useCallback(async (convId: string) => {
+    if (!convId) return;
+    if (taskFetchInFlightRef.current.has(convId)) {
+      // Queue exactly one trailing read: a start/stop landing mid-flight must
+      // not be dropped just because the first read was already running.
+      taskFetchPendingRef.current.add(convId);
+      return;
+    }
+    taskFetchInFlightRef.current.add(convId);
+    try {
+      for (;;) {
+        try {
+          const res = await api.listTaskRuns(convId);
+          mergeRuns(convId, res.runs);
+        } catch {
+          setTaskRunErrorsByConv((prev) => ({ ...prev, [convId]: 'Could not load task status.' }));
+        }
+        if (!taskFetchPendingRef.current.delete(convId)) break;
+      }
+    } finally {
+      taskFetchInFlightRef.current.delete(convId);
+    }
+  }, [mergeRuns]);
+  const bootstrapRequest = useRef(0);
   const refreshBootstrap = useCallback(async () => {
     try {
+      const request = ++bootstrapRequest.current;
       const data = await api.bootstrap();
+      if (request !== bootstrapRequest.current) return data.projects;
       setPreferences(data.preferences);
       setBilling(data.billing);
       setWallet(data.wallet);
@@ -70,54 +303,130 @@ export function App() {
       setConnectors(data.connectors);
       setScheduledTasks(data.scheduledTasks);
       setMemories(data.memories);
+      return data.projects;
     } catch (err) {
       console.error('Bootstrap error:', err);
+      return null;
     }
   }, []);
-
+  const handleToggleConnector = useCallback(
+    async (id: string, connected: boolean) => {
+      try {
+        const { connector, spotify } = await api.toggleConnector(id, connected);
+        await refreshBootstrap();
+        if (spotify?.error) {
+          toast.error(spotify.error);
+          return;
+        }
+        if (connected && !connector.connected) {
+          toast.error(
+            spotify
+              ? 'Could not connect Spotify desktop. Open Spotify desktop on this computer, then try again.'
+              : 'Could not connect account'
+          );
+          return;
+        }
+        toast.success(connected ? 'Connected account' : 'Disconnected');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Could not update account');
+      }
+    },
+    [refreshBootstrap]
+  );
+  const homeRequest = useRef(0);
   const refreshHomeCards = useCallback(async (lat?: number, lon?: number, place?: string) => {
     try {
+      const request = ++homeRequest.current;
       const hc = await api.getHomeCards(lat, lon, place);
-      setHomeCards(hc);
+      if (request === homeRequest.current) setHomeCards(hc);
     } catch (err) {
       console.error('Home cards fetch error:', err);
     }
   }, []);
-
+  const applyAppRoute = useCallback((route: AppRoute) => {
+    if (route.tab === 'site') {
+      setSiteProjectId(route.siteProjectId);
+      setActiveTab('site');
+    } else if (route.tab === 'projects') {
+      if (route.projectId !== undefined) {
+        if (
+          route.projectId !== null &&
+          projectsRef.current.length > 0 &&
+          !projectsRef.current.some((project) => project.id === route.projectId)
+        ) {
+          setActiveProjectId(null);
+          setActiveTab('chat');
+          window.history.replaceState({}, '', '/chat');
+          return;
+        }
+        setActiveProjectId(route.projectId);
+      }
+      setActiveTab('projects');
+    } else if (route.tab === 'settings') {
+      setSettingsSection(route.section);
+      setActiveTab('settings');
+    } else {
+      setActiveTab('chat');
+    }
+  }, []);
   // Initial load + URL route parser
   useEffect(() => {
     const p = window.location.pathname;
-    if (p.startsWith('/site/')) {
-      setSiteProjectId(p.replace('/site/', ''));
-      setActiveTab('site');
-    } else if (p.startsWith('/project/')) {
-      setActiveProjectId(p.split('/')[2] || null);
-      setActiveTab('projects');
-    } else if (p.startsWith('/projects')) {
-      setActiveTab('projects');
-    } else if (p === '/plans') {
-      setActiveTab('settings');
-      setSettingsSection('plans');
-    } else if (p.startsWith('/settings')) {
-      setActiveTab('settings');
-      if (p.includes('scheduled-tasks')) setSettingsSection('scheduled-tasks');
-      else if (p.includes('connected-accounts')) setSettingsSection('connected-accounts');
-      else if (p.includes('connected-cards')) setSettingsSection('wallet');
-      else if (p.includes('theme')) setSettingsSection('theme');
-      else if (p.includes('memory')) setSettingsSection('memory');
-      else if (p.includes('computer-use')) setSettingsSection('computer-use');
-      else if (p.includes('soul')) setSettingsSection('soul');
-      else if (p.includes('api-keys')) setSettingsSection('api-keys');
-      else setSettingsSection('hub');
+    applyAppRoute(parseAppRoute(p));
+    const saved = readConversationSelection();
+    let disposed = false;
+    let retry: number | undefined;
+    const load = async () => {
+      const [loadedProjects, loadedConversations] = await Promise.all([refreshBootstrap(), refreshConversations()]);
+      if (disposed) return;
+      if (!loadedProjects || !loadedConversations) {
+        setRetryingStartup(true);
+        retry = window.setTimeout(load, 3000);
+        return;
+      }
+      const selection = resolveConversationSelection(saved, loadedConversations, loadedProjects);
+      setActiveMainConvId(selection.mainId);
+      const savedProjectId = selection.last.kind === 'project' ? selection.last.projectId : null;
+      if (p === '/' && savedProjectId && loadedProjects?.some((project) => project.id === savedProjectId)) {
+        setActiveProjectId(savedProjectId);
+        setActiveTab('projects');
+        setHomeOpen(false);
+      } else if (p.startsWith('/project/') && loadedProjects && !loadedProjects.some((project) => project.id === p.split('/')[2])) {
+        setActiveProjectId(null);
+        setActiveTab('chat');
+        window.history.replaceState({}, '', '/chat');
+      }
+      setRetryingStartup(false);
+      setSelectionReady(true);
+      void refreshHomeCards();
+    };
+    void load();
+    return () => {
+      disposed = true;
+      window.clearTimeout(retry);
+    };
+  }, [applyAppRoute, refreshBootstrap, refreshHomeCards, refreshConversations]);
+  useEffect(() => {
+    if (!selectionReady) return;
+    if (activeTab === 'chat') {
+      saveConversationSelection({ mainId: activeMainConvId, last: { kind: 'main' } });
+    } else if (activeTab === 'projects' && activeProject) {
+      saveConversationSelection({ mainId: activeMainConvId, last: { kind: 'project', projectId: activeProject.id } });
     }
-
-    refreshBootstrap();
-    refreshHomeCards();
-  }, [refreshBootstrap, refreshHomeCards]);
-
+  }, [selectionReady, activeTab, activeMainConvId, activeProject]);
+  // Back/Forward: pushState navigations must be reversible.
+  useEffect(() => {
+    const onPop = () => applyAppRoute(parseAppRoute(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [applyAppRoute]);
   // Global keyboard shortcut Cmd/Ctrl+K for Search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing || e.altKey) return;
+      // The workspace terminal / live voice modal own the keyboard while open
+      // (Ctrl+K is readline kill-line there) — never layer Search on top.
+      if (workspaceOpen || liveModalOpen) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((s) => !s);
@@ -125,112 +434,260 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
+  }, [workspaceOpen, liveModalOpen]);
   // SSE stream for User Events (home cards, billing, wallet, tasks, memory, projects)
+  // EventSource reconnects dropped sockets itself; HTTP failures can instead
+  // close it permanently. Recreate only closed sources, never duplicate live ones.
+  const [userConnection, reconnectUser] = React.useReducer((n: number) => n + 1, 0);
+  const [chatConnection, reconnectChat] = React.useReducer((n: number) => n + 1, 0);
   const prefsRef = useRef(preferences);
   prefsRef.current = preferences;
-
   useEffect(() => {
     const es = new EventSource('/api/user/events');
+    let reconnecting = userConnection > 0;
+    let retry: number | undefined;
+    es.onerror = () => {
+      reconnecting = true;
+      if (es.readyState === EventSource.CLOSED) retry = window.setTimeout(reconnectUser, 5000);
+    };
+    es.addEventListener('ready', () => {
+      if (!reconnecting) return;
+      reconnecting = false;
+      setPendingPanelSkeletons([]);
+      void refreshBootstrap();
+      void refreshConversations();
+      void refreshHomeCards(prefsRef.current?.lat, prefsRef.current?.lon, prefsRef.current?.location);
+    });
     es.addEventListener('user_event', (ev) => {
       try {
         const parsed = JSON.parse(ev.data) as {
           type: string;
-          tempId?: string;
-          title?: string;
+          payload?: { status?: TaskRun['status']; tempId?: string; title?: string; dreamId?: string };
         };
+        const { tempId, title } = parsed.payload ?? {};
         if (parsed.type === 'home_panel_building') {
-          const id = parsed.tempId || `skel-${Date.now()}`;
+          const id = tempId || `skel-${Date.now()}`;
           setPendingPanelSkeletons((prev) =>
-            prev.some((s) => s.id === id) ? prev : [...prev, { id, title: parsed.title }]
+            prev.some((s) => s.id === id) ? prev : [...prev, { id, title }]
           );
         } else if (
           parsed.type === 'home_panel_updated' ||
           parsed.type === 'home_panel_removed' ||
           parsed.type === 'home_cards_updated'
         ) {
-          if (parsed.tempId) {
-            setPendingPanelSkeletons((prev) => prev.filter((s) => s.id !== parsed.tempId));
-          } else {
-            setPendingPanelSkeletons([]);
+          if (tempId) {
+            setPendingPanelSkeletons((prev) => prev.filter((s) => s.id !== tempId));
           }
           refreshHomeCards(prefsRef.current?.lat, prefsRef.current?.lon, prefsRef.current?.location);
+        } else if (parsed.type === 'conversations_updated') {
+          refreshConversations();
+        } else if (parsed.type === 'memory_updated' && parsed.payload?.dreamId) {
+          notifyCompletion({ kind: 'dream_done', title: 'Dream finished', body: 'Mark worked overnight — your briefing is ready in your next message.' }, { prefs: loadNotifyPrefs() });
+        } else if (parsed.type === 'task_run_finished') {
+          const taskStatus = parsed.payload?.status;
+          lastTaskNotifyAtRef.current = Date.now();
+          if (taskStatus === 'completed') { toast('Task completed.'); notifyCompletion({ kind: 'task_finished', title: 'Task completed', body: 'Mark finished a task.' }, { prefs: loadNotifyPrefs() }); }
+          if (taskStatus === 'failed') { toast.error('Task failed. Open its chat for details.'); notifyCompletion({ kind: 'task_failed', title: 'Task failed', body: 'Open its chat for details.' }, { prefs: loadNotifyPrefs() }); }
+          if (taskStatus === 'interrupted') { toast.error('Task interrupted. Open its chat to review and resume.'); notifyCompletion({ kind: 'task_failed', title: 'Task interrupted', body: 'Open its chat to review and resume.' }, { prefs: loadNotifyPrefs() }); }
         } else {
           refreshBootstrap();
+          refreshConversations();
         }
       } catch {
         // ignore parse noise
       }
     });
-    return () => es.close();
-  }, [refreshBootstrap, refreshHomeCards]);
-
-  // SSE stream for active Conversation
+    return () => {
+      window.clearTimeout(retry);
+      es.close();
+    };
+  }, [userConnection, refreshBootstrap, refreshHomeCards, refreshConversations]);
+  // Missed changes are recovered by one authoritative snapshot. Poll only while
+  // disconnected, and discard in-flight reads as soon as SSE takes over again.
   useEffect(() => {
+    if (!selectionReady) return;
     const convId = activeConversationId;
-    const isMain = convId === MAIN_CONV_ID;
-    const setMsgs = isMain ? setMainMessages : setProjectMessages;
-
     const es = new EventSource(`/api/sync/conversation?conversationId=${encodeURIComponent(convId)}`);
+    let retry: number | undefined;
+    let pollTimer: number | undefined;
+    let poll: AbortController | undefined;
+    const stopPolling = () => {
+      window.clearTimeout(pollTimer);
+      pollTimer = undefined;
+      poll?.abort();
+      poll = undefined;
+    };
+    const applySnapshot = (data: ConversationSnapshot) => {
+      if (data.conversationId && data.conversationId !== convId) return;
+      const history = data.messages || [];
+      setTranscript((prev) =>
+        prev.conversationId !== convId
+          ? { conversationId: convId, messages: history, historyLength: history.length }
+          : { conversationId: convId, messages: mergeSnapshotMessages(history, prev.messages), historyLength: history.length },
+      );
+      setLiveRuns((prev) => ({ ...prev, [convId]: data.liveRun ?? { active: false, narrative: '', steps: [] } }));
+      if (data.taskRuns) mergeRuns(convId, data.taskRuns);
+      else void refreshTaskRuns(convId);
+    };
+    const pollOnce = async () => {
+      const controller = new AbortController();
+      poll = controller;
+      const revision = messageRevision.current;
+      try {
+        const data = await api.pollConversation(convId, controller.signal);
+        if (!controller.signal.aborted && revision === messageRevision.current) applySnapshot(data);
+      } catch {
+        // Offline. Retry reads only; never replay a send.
+      } finally {
+        if (!controller.signal.aborted) pollTimer = window.setTimeout(pollOnce, 5000);
+      }
+    };
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) retry = window.setTimeout(reconnectChat, 10000);
+      if (pollTimer === undefined && !poll) pollTimer = window.setTimeout(pollOnce, 1200);
+    };
     es.addEventListener('snapshot', (ev) => {
-      const data = JSON.parse(ev.data) as { messages: ChatMessage[] };
-      setMsgs(data.messages || []);
+      stopPolling();
+      applySnapshot(JSON.parse(ev.data));
     });
     es.addEventListener('message_added', (ev) => {
-      const msg = JSON.parse(ev.data) as ChatMessage;
-      setMsgs((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      appendMessage(JSON.parse(ev.data));
+      void refreshConversations();
     });
     es.addEventListener('message_updated', (ev) => {
       const msg = JSON.parse(ev.data) as ChatMessage;
-      setMsgs((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
+      if (msg.conversationId !== convId) return;
+      setTranscript((prev) => prev.conversationId !== convId ? prev : {
+        ...prev,
+        messages: prev.messages.map((m) => m.id === msg.id ? msg : m),
+      });
+    });
+    es.addEventListener('run_error', (ev) => {
+      // The server sends run_state(active:false) first; cancel its pending
+      // chime so a failed turn never also plays "Mark replied".
+      const pendingTimer = runNotifyTimersRef.current[convId];
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        delete runNotifyTimersRef.current[convId];
+      }
+      toast.error(JSON.parse(ev.data).message);
     });
     es.addEventListener('run_state', (ev) => {
       const rs = JSON.parse(ev.data) as LiveRunState & { conversationId: string };
-      setLiveRuns((prev) => ({
-        ...prev,
-        [rs.conversationId]: { active: rs.active, narrative: rs.narrative, steps: rs.steps || [] },
-      }));
+      if (rs.conversationId === convId) {
+        setLiveRuns((prev) => ({ ...prev, [convId]: rs }));
+        const wasActive = liveRunActiveRef.current[convId] === true;
+        liveRunActiveRef.current[convId] = rs.active === true;
+        if (rs.active === true && runNotifyTimersRef.current[convId] !== undefined) {
+          window.clearTimeout(runNotifyTimersRef.current[convId]);
+          delete runNotifyTimersRef.current[convId];
+        }
+        if (wasActive && rs.active !== true) {
+          window.clearTimeout(runNotifyTimersRef.current[convId]);
+          runNotifyTimersRef.current[convId] = window.setTimeout(() => {
+            delete runNotifyTimersRef.current[convId];
+            if (Date.now() - lastTaskNotifyAtRef.current > TASK_NOTIFY_SUPPRESS_MS) {
+              notifyCompletion({ kind: 'agent_response', title: 'Mark replied', conversationId: convId }, { prefs: loadNotifyPrefs() });
+            }
+          }, RUN_ERROR_NOTIFY_GRACE_MS);
+        }
+      }
     });
-
-    return () => es.close();
-  }, [activeConversationId]);
-
+    es.addEventListener('task_run_updated', (ev) => {
+      const data = JSON.parse(ev.data) as { run: TaskRun; userMessage?: ChatMessage };
+      if (data.run?.conversationId === convId) upsertTaskRun(data.run);
+      if (data.userMessage) appendMessage(data.userMessage);
+    });
+    return () => {
+      window.clearTimeout(retry);
+      es.close();
+      stopPolling();
+    };
+  }, [selectionReady, chatConnection, activeConversationId, appendMessage, mergeRuns, refreshConversations, refreshTaskRuns, upsertTaskRun]);
   const navigateRoute = (path: string) => {
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
   };
-
   const handleSendToMain = async (
     content: string,
-    opts?: { replyToMessageId?: string; attachments?: AttachmentItem[] }
+    opts?: { replyToMessageId?: string; attachments?: AttachmentItem[]; mode?: 'task'; workflowId?: string }
   ) => {
+    closeHomeDrawer();
+    setActiveTab('chat');
+    navigateRoute('/chat');
+    saveConversationSelection({ mainId: activeMainConvId, last: { kind: 'main' } });
+    try {
+      const res = await api.sendMessage(activeMainConvId, { content, ...opts });
+      if (res.taskRun) upsertTaskRun(res.taskRun);
+      if (res.userMessage) appendMessage(res.userMessage);
+      refreshConversations();
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to send message');
+      return false;
+    }
+  };
+  const handleNewChat = async () => {
+    if (newChatInFlightRef.current) return;
+    newChatInFlightRef.current = true;
+    closeHomeDrawer();
     setActiveTab('chat');
     navigateRoute('/chat');
     try {
-      await api.sendMessage(MAIN_CONV_ID, { content, ...opts });
+      const { conversation } = await api.createConversation('New Chat');
+      setActiveMainConvId(conversation.id);
+      await refreshConversations();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to send message');
+      toast.error(err instanceof Error ? err.message : 'Could not start new chat');
+    } finally {
+      newChatInFlightRef.current = false;
     }
   };
-
+  const handleSelectConversation = (convId: string) => {
+    closeHomeDrawer();
+    setActiveTab('chat');
+    navigateRoute('/chat');
+    setActiveMainConvId(convId);
+  };
   const handleSendToProject = async (
     conversationId: string,
     projectId: string,
     content: string,
-    opts?: { replyToMessageId?: string; attachments?: AttachmentItem[] }
+    opts?: { replyToMessageId?: string; attachments?: AttachmentItem[]; mode?: 'task'; workflowId?: string }
   ) => {
+    saveConversationSelection({ mainId: activeMainConvId, last: { kind: 'project', projectId } });
     try {
-      await api.sendMessage(conversationId, { content, projectId, ...opts });
+      const res = await api.sendMessage(conversationId, { content, projectId, ...opts });
+      if (res.taskRun) upsertTaskRun(res.taskRun);
+      if (res.userMessage) appendMessage(res.userMessage);
+      return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to send message');
+      return false;
     }
   };
-
+  const handleCancelTaskRun = async (convId: string, runId: string) => {
+    const { run } = await api.cancelTaskRun(convId, runId);
+    upsertTaskRun(run);
+    return run;
+  };
+  const handleResumeTaskRun = async (convId: string, runId: string) => {
+    const res = await api.resumeTaskRun(convId, runId);
+    upsertTaskRun(res.run);
+    if (res.userMessage) appendMessage(res.userMessage);
+    return res.run;
+  };
+  const openComputerUseSettings = () => {
+    runWithSweep(() => {
+      setSettingsSection('computer-use');
+      setActiveTab('settings');
+      navigateRoute('/settings/computer-use');
+    });
+  };
   const handleRetryLocation = () => {
     if (!navigator.geolocation) {
-      toast.info('Refreshing atmospheric weather');
+      toast('Refreshing atmospheric weather');
       refreshHomeCards(preferences?.lat, preferences?.lon, preferences?.location);
       return;
     }
@@ -245,24 +702,31 @@ export function App() {
       },
       () => {
         refreshHomeCards(preferences?.lat, preferences?.lon, preferences?.location);
-        toast.info('Using configured location for weather');
+        toast('Using configured location for weather');
       },
       { timeout: 4000 }
     );
   };
-
-  if (!preferences || !billing || !wallet) {
+  const shellStyle = shellViewport
+    ? { height: shellViewport.heightPx, transform: `translateY(${shellViewport.offsetYPx}px)` }
+    : undefined;
+  const lazyViewFallback = (
+    <div className="absolute inset-0 flex items-center justify-center" role="status" aria-live="polite">
+      <span className="text-sm text-[var(--text-secondary)]">Loading…</span>
+    </div>
+  );
+  if (!selectionReady || !preferences || !billing || !wallet) {
     return (
-      <div className="relative h-full w-full bg-[#0d1424] flex items-center justify-center text-white/70 text-sm">
-        Loading Lark…
+      <div style={shellStyle} role="status" aria-live="polite" className="relative h-dvh w-full bg-[#08090a] flex items-center justify-center text-white/70 text-sm mark-panel-reveal">
+        {retryingStartup ? 'Reconnecting to Mark…' : 'Loading Mark…'}
       </div>
     );
   }
-
   return (
-    <div className="relative h-full w-full overflow-hidden">
+    <MotionConfig reducedMotion={perf.reduceMotion ? 'always' : 'user'}>
+    <div data-active-tab={activeTab} style={shellStyle} className="relative h-dvh w-full overflow-hidden">
       <SkyCanvas
-        wallpaperMode={preferences.wallpaperMode || 'ambient'}
+        wallpaperMode={preferences.wallpaperMode}
         grainOverlay={preferences.grainOverlay ?? true}
         themePreference={preferences.theme}
         simHour={preferences.skySimHour}
@@ -272,35 +736,41 @@ export function App() {
         lon={preferences.lon}
         onResolvedThemeChange={setResolvedTheme}
       />
-
-      <Toaster theme={resolvedTheme} position="bottom-right" richColors />
-
+      <Toaster side="bottom" align="end" title="Notifications" />
+      {/* The animated liquid glass runs on the main screen only (top bar, rail, chat). */}
       <TopBar
         homeOpen={homeOpen}
         onToggleHome={() => {
           if (activeTab !== 'chat') {
-            setActiveTab('chat');
-            setHomeOpen(true);
-            navigateRoute('/chat');
+            runWithSweep(() => {
+              setActiveTab('chat');
+              setHomeOpen(true);
+              navigateRoute('/chat');
+            });
           } else {
             setHomeOpen((o) => !o);
           }
         }}
         activeTab={activeTab}
         onSwitchTab={(tab) => {
-          setActiveTab(tab);
-          if (tab === 'chat') {
-            navigateRoute('/chat');
-          } else {
-            setHomeOpen(false);
-            navigateRoute(activeProjectId ? `/project/${activeProjectId}` : '/projects');
-          }
+          runWithSweep(() => {
+            setActiveTab(tab);
+            if (tab === 'chat') {
+              closeHomeDrawer();
+              navigateRoute('/chat');
+            } else {
+              setHomeOpen(false);
+              navigateRoute(activeProjectId ? `/project/${activeProjectId}` : '/projects');
+            }
+          });
         }}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenSettings={() => {
-          setSettingsSection('hub');
-          setActiveTab('settings');
-          navigateRoute('/settings');
+          runWithSweep(() => {
+            setSettingsSection('hub');
+            setActiveTab('settings');
+            navigateRoute('/settings');
+          });
         }}
         onOpenWorkspace={() => {
           setWorkspaceTab('terminal');
@@ -308,42 +778,44 @@ export function App() {
         }}
         avatarText={preferences.avatarText}
         blurredForCreatePanel={creatingPanel}
+        conversations={conversations}
+        activeConversationId={activeMainConvId}
+        onSelectConversation={handleSelectConversation}
+        onNewChat={handleNewChat}
       />
 
-      {/* Page Views with Hark crossfade */}
-      <AnimatePresence mode="wait">
-        {activeTab === 'chat' && (
-          <motion.div
-            key="view-chat"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
-            {/* Home Left Rail (shown cleanly on Chat view) */}
-            <HomeRail
+      {/* Page views enter with the flat scene fade */}
+      {activeTab === 'chat' && (
+        <div key="view-chat" className="absolute inset-0">
+        <HomeRail
           open={homeOpen}
           data={homeCards}
           theme={resolvedTheme}
           onExpandHome={() => setHomeOpen(true)}
+          onCollapseHome={closeHomeDrawer}
           onTriggerCardAction={async (cardId, body) => {
             setActiveTab('chat');
-            await api.triggerHomeCardAction(cardId, body);
-            await refreshHomeCards(preferences.lat, preferences.lon, preferences.location);
+            closeHomeDrawer();
+            try {
+              await api.triggerHomeCardAction(cardId, { ...body, conversationId: activeMainConvId });
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : 'Could not complete the Home action.');
+            } finally {
+              await refreshHomeCards(preferences.lat, preferences.lon, preferences.location);
+            }
           }}
           onDismissCard={async (cardId) => {
             await api.dismissHomeCard(cardId);
             await refreshHomeCards(preferences.lat, preferences.lon, preferences.location);
           }}
-          onCreatePanel={async (prompt) => {
-            await api.createPanel(prompt);
-            await refreshHomeCards(preferences.lat, preferences.lon, preferences.location);
-            toast.success('Panel pinned to Home');
-          }}
-          onSendPromptToChat={(prompt) => handleSendToMain(prompt)}
+          onCreatePanel={async (prompt) => { await handleSendToMain(`Create a Home panel: ${prompt}`); }}
+          onSendPromptToChat={async (prompt) => { await handleSendToMain(prompt); }}
           onRetryLocation={handleRetryLocation}
           onStartConversation={() => setLiveModalOpen(true)}
+          onOpenBrowser={() => {
+            setWorkspaceTab('browser');
+            setWorkspaceOpen(true);
+          }}
           creatingPanel={creatingPanel}
           onCreatingChange={setCreatingPanel}
           pendingPanelSkeletons={pendingPanelSkeletons}
@@ -362,80 +834,95 @@ export function App() {
 
         {/* Chat Stage */}
         <ChatView
-          conversationId={MAIN_CONV_ID}
-          messages={mainMessages}
-          liveRun={liveRuns[MAIN_CONV_ID] || { active: false, narrative: '', steps: [] }}
+          conversationId={activeMainConvId}
+          key={activeMainConvId}
+          messages={messages}
+          historyLength={historyLength}
+          conversations={conversations}
+          onNewChat={handleNewChat}
+          onSelectConversation={handleSelectConversation}
+          liveRun={liveRuns[activeMainConvId] || { active: false, narrative: '', steps: [] }}
+          taskRuns={taskRunsByConv[activeMainConvId] || []}
+          taskRunError={taskRunErrorsByConv[activeMainConvId] || null}
+          onRetryTaskRuns={() => void refreshTaskRuns(activeMainConvId)}
+          onCancelTaskRun={(runId) => handleCancelTaskRun(activeMainConvId, runId)}
+          onResumeTaskRun={(runId) => handleResumeTaskRun(activeMainConvId, runId)}
           homeOpen={homeOpen}
           blurredForCreatePanel={creatingPanel}
           highlightMessageId={highlightMsgId}
           onSendMessage={handleSendToMain}
+          onOpenBrowserForLearn={openBrowserForLearn}
+          learnReview={learnReview}
+          onOpenComputerUseSettings={openComputerUseSettings}
           onSubmitChoices={async (msgId, ans, sum) => {
-            await api.submitChoices(MAIN_CONV_ID, msgId, ans, sum);
+            await api.submitChoices(activeMainConvId, msgId, ans, sum);
           }}
           onToggleActionItem={async (msgId, itemId) => {
-            await api.toggleActionItem(MAIN_CONV_ID, msgId, itemId);
+            await api.toggleActionItem(activeMainConvId, msgId, itemId);
           }}
           onPayOrder={async (msgId) => {
-            const res = await api.payOrder(MAIN_CONV_ID, msgId);
+            const res = await api.payOrder(activeMainConvId, msgId);
             setWallet(res.wallet);
-            toast.success('Order authorized with Lark Card');
+            toast.success('Order authorized with Mark Card');
           }}
           onEndCall={async (msgId) => {
-            await api.endCall(MAIN_CONV_ID, msgId);
-            toast.info('Call ended');
+            await api.endCall(activeMainConvId, msgId);
+            toast('Call ended');
           }}
           onOpenSite={(projectId) => {
-            setSiteProjectId(projectId);
-            setActiveTab('site');
-            navigateRoute(`/site/${projectId}`);
+            runWithSweep(() => {
+              setSiteProjectId(projectId);
+              setActiveTab('site');
+              navigateRoute(`/site/${projectId}`);
+            });
           }}
           onOpenConnectors={() => {
-            setSettingsSection('connected-accounts');
-            setActiveTab('settings');
-            navigateRoute('/settings/connected-accounts');
+            runWithSweep(() => {
+              setSettingsSection('connected-accounts');
+              setActiveTab('settings');
+              navigateRoute('/settings/connected-accounts');
+            });
           }}
           onOpenSettings={() => {
-            setSettingsSection('api-keys');
-            setActiveTab('settings');
-            navigateRoute('/settings/api-keys');
+            runWithSweep(() => {
+              setSettingsSection('api-keys');
+              setActiveTab('settings');
+              navigateRoute('/settings/api-keys');
+            });
           }}
           onOpenCreatePanel={() => {
+            setActiveTab('chat');
+            navigateRoute('/chat');
             setHomeOpen(true);
-            setTimeout(() => document.querySelector<HTMLButtonElement>('[data-testid="create-panel-trigger"]')?.click(), 80);
+            setCreatingPanel(true);
           }}
           onOpenNewProject={() => {
-            setActiveProjectId(null);
-            setActiveTab('projects');
-            navigateRoute('/projects/new');
+            runWithSweep(() => {
+              setActiveProjectId(null);
+              setActiveTab('projects');
+              navigateRoute('/projects/new');
+            });
           }}
           onOpenScheduledTask={() => {
-            setSettingsSection('scheduled-tasks');
-            setActiveTab('settings');
-            navigateRoute('/settings/scheduled-tasks');
+            runWithSweep(() => {
+              setSettingsSection('scheduled-tasks');
+              setActiveTab('settings');
+              navigateRoute('/settings/scheduled-tasks');
+            });
           }}
-          onConnectConnector={async (id) => {
-            await api.toggleConnector(id, true);
-            await refreshBootstrap();
-            toast.success('Account connected');
-          }}
+          onConnectConnector={(id) => handleToggleConnector(id, true)}
         />
-          </motion.div>
-        )}
-
-        {/* Projects Stage */}
-        {activeTab === 'projects' && (
-          <motion.div
-            key="view-projects"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
+        </div>
+      )}
+      {/* Projects Stage */}
+      {activeTab === 'projects' && (
+        <div key="view-projects" className="absolute inset-0 mark-view-in">
+        <React.Suspense fallback={lazyViewFallback}>
         <ProjectsView
           projects={projects}
           activeProjectId={activeProjectId}
-          projectMessages={projectMessages}
+          projectMessages={messages}
+          historyLength={historyLength}
           liveRun={liveRuns[activeConversationId] || { active: false, narrative: '', steps: [] }}
           homeOpen={homeOpen}
           highlightMessageId={highlightMsgId}
@@ -456,6 +943,14 @@ export function App() {
             if (patch.shared) toast.success(`Share link copied (/site/${id})`);
           }}
           onSendProjectMessage={handleSendToProject}
+          onOpenBrowserForLearn={openBrowserForLearn}
+          learnReview={learnReview}
+          onOpenComputerUseSettings={openComputerUseSettings}
+          taskRuns={taskRunsByConv[activeConversationId] || []}
+          taskRunError={taskRunErrorsByConv[activeConversationId] || null}
+          onRetryTaskRuns={() => void refreshTaskRuns(activeConversationId)}
+          onCancelTaskRun={(runId) => handleCancelTaskRun(activeConversationId, runId)}
+          onResumeTaskRun={(runId) => handleResumeTaskRun(activeConversationId, runId)}
           onOpenSite={(projectId) => {
             setSiteProjectId(projectId);
             setActiveTab('site');
@@ -466,7 +961,7 @@ export function App() {
           onPayOrder={async (convId, msgId) => {
             const res = await api.payOrder(convId, msgId);
             setWallet(res.wallet);
-            toast.success('Order authorized with Lark Card');
+            toast.success('Order authorized with Mark Card');
           }}
           onEndCall={async (convId, msgId) => {
             await api.endCall(convId, msgId);
@@ -476,61 +971,54 @@ export function App() {
             setActiveTab('settings');
           }}
           onOpenCreatePanel={() => {
+            setActiveTab('chat');
+            navigateRoute('/chat');
             setHomeOpen(true);
-            setTimeout(() => document.querySelector<HTMLButtonElement>('[data-testid="create-panel-trigger"]')?.click(), 80);
+            setCreatingPanel(true);
           }}
-          onConnectConnector={async (id) => {
-            await api.toggleConnector(id, true);
-            await refreshBootstrap();
-          }}
+          onConnectConnector={(id) => handleToggleConnector(id, true)}
         />
-          </motion.div>
-        )}
-
-        {/* Standalone Page Site Viewer */}
-        {activeTab === 'site' && (
-          <motion.div
-            key="view-site"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
+        </React.Suspense>
+        </div>
+      )}
+      {/* Standalone Page Site Viewer */}
+      {activeTab === 'site' && (
+        <div key="view-site" className="absolute inset-0 mark-view-in">
+        <React.Suspense fallback={lazyViewFallback}>
         <SiteViewer
           project={projects.find((p) => p.id === siteProjectId) || null}
           onBack={() => {
-            if (siteProjectId) setActiveProjectId(siteProjectId);
-            setActiveTab('projects');
-            navigateRoute(siteProjectId ? `/project/${siteProjectId}` : '/projects');
+            runWithSweep(() => {
+              if (siteProjectId) setActiveProjectId(siteProjectId);
+              setActiveTab('projects');
+              navigateRoute(siteProjectId ? `/project/${siteProjectId}` : '/projects');
+            });
           }}
           onAddComment={async (projectId, text) => {
             await api.addProjectComment(projectId, text);
             await refreshBootstrap();
           }}
         />
-          </motion.div>
-        )}
-
-        {/* Settings & Plans Overlay */}
-        {activeTab === 'settings' && (
-          <motion.div
-            key="view-settings"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className="absolute inset-0"
-          >
+        </React.Suspense>
+        </div>
+      )}
+      {/* Settings & Plans Overlay */}
+      {activeTab === 'settings' && (
+        <div key="view-settings" className="absolute inset-0 mark-view-in">
+        <React.Suspense fallback={lazyViewFallback}>
         <SettingsView
           section={settingsSection}
           onNavigate={(sec) => {
-            setSettingsSection(sec);
-            navigateRoute(sec === 'plans' ? '/plans' : sec === 'hub' ? '/settings' : `/settings/${sec}`);
+            runWithSweep(() => {
+              setSettingsSection(sec);
+              navigateRoute(sec === 'plans' ? '/plans' : sec === 'hub' ? '/settings' : `/settings/${sec}`);
+            });
           }}
           onClose={() => {
-            setActiveTab('chat');
-            navigateRoute('/chat');
+            runWithSweep(() => {
+              setActiveTab('chat');
+              navigateRoute('/chat');
+            });
           }}
           preferences={preferences}
           billing={billing}
@@ -547,11 +1035,7 @@ export function App() {
             setBilling(updated);
             toast.success(`Switched to ${updated.planLabel}`);
           }}
-          onToggleConnector={async (id, connected) => {
-            await api.toggleConnector(id, connected);
-            await refreshBootstrap();
-            toast.success(connected ? 'Connected account' : 'Disconnected');
-          }}
+          onToggleConnector={handleToggleConnector}
           onCreateScheduledTask={async (payload) => {
             await api.createScheduledTask(payload);
             await refreshBootstrap();
@@ -561,8 +1045,9 @@ export function App() {
             await refreshBootstrap();
           }}
           onRunScheduledTask={async (id) => {
-            await api.runScheduledTask(id);
+            const { suppressed } = await api.runScheduledTask(id);
             await refreshBootstrap();
+            return suppressed;
           }}
           onUpdateWallet={async (patch) => {
             const updated = await api.updateWallet(patch);
@@ -571,7 +1056,7 @@ export function App() {
           onTopupWallet={async (dollars) => {
             const updated = await api.topupWallet(dollars);
             setWallet(updated);
-            toast.success(`Added $${dollars} to Lark Card`);
+            toast.success(`Added $${dollars} to Mark Card`);
           }}
           onRedeemRewards={async () => {
             const updated = await api.redeemRewards();
@@ -591,23 +1076,25 @@ export function App() {
             await refreshBootstrap();
           }}
         />
-          </motion.div>
-        )}
-      </AnimatePresence>
-
+        </React.Suspense>
+        </div>
+      )}
       {/* Search Modal */}
+      <React.Suspense fallback={null}>
       <SearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onJumpToMessage={(convId, msgId) => {
           setHighlightMsgId(msgId);
-          setTimeout(() => setHighlightMsgId(null), 2600);
+          window.clearTimeout(highlightTimerRef.current);
+          highlightTimerRef.current = window.setTimeout(() => setHighlightMsgId(null), HIGHLIGHT_CLEAR_MS);
           const ownerProj = projects.find((p) => p.conversationId === convId);
           if (ownerProj) {
             setActiveProjectId(ownerProj.id);
             setActiveTab('projects');
             navigateRoute(`/project/${ownerProj.id}/${msgId}`);
           } else {
+            setActiveMainConvId(convId);
             setActiveTab('chat');
             navigateRoute(`/chat/${msgId}`);
           }
@@ -618,8 +1105,9 @@ export function App() {
           navigateRoute(`/project/${projId}`);
         }}
       />
-
+      </React.Suspense>
       {/* Live Voice Conversation Modal (Gemini 4 Live / Push-to-Talk) */}
+      <React.Suspense fallback={null}>
       <LiveConversationModal
         open={liveModalOpen}
         onClose={() => setLiveModalOpen(false)}
@@ -634,8 +1122,9 @@ export function App() {
           refreshBootstrap();
         }}
       />
-
+      </React.Suspense>
       {/* Sovereign Terminal, Zen-Synced Browser & Blind Vault Modal */}
+      <React.Suspense fallback={null}>
       <SovereignWorkspaceModal
         open={workspaceOpen}
         onClose={() => setWorkspaceOpen(false)}
@@ -646,8 +1135,9 @@ export function App() {
           setPreferences(updated);
         }}
       />
+      </React.Suspense>
     </div>
+    </MotionConfig>
   );
 }
-
 export default App;

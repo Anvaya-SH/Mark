@@ -1,4 +1,4 @@
-// Exact Apple continuous rounded corner Bezier math extracted from Hark (E1JR031N.js)
+// Exact Apple continuous rounded corner Bezier math extracted from Mark (E1JR031N.js)
 const COEFF_R = 1.528665;
 const PT_A: [number, number] = [1.08849, 0.868407];
 const PT_B: [number, number] = [0.96, 0.82];
@@ -6,7 +6,10 @@ const PT_C: [number, number] = [0.631494, 0.074911];
 const PT_D: [number, number] = [0.372824, 0.16906];
 
 function fnum(n: number): string {
-  return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, '');
+  if (!Number.isFinite(n)) return '0';
+  if (Number.isInteger(n)) return String(n);
+  const s = n.toFixed(2).replace(/\.?0+$/, '');
+  return s === '-0' ? '0' : s;
 }
 
 function edgeMetrics(span: number, targetR: number): [number, number] {
@@ -25,8 +28,10 @@ function edgeMetrics(span: number, targetR: number): [number, number] {
 }
 
 export function generateSquirclePath(x: number, y: number, w: number, h: number, radius: number): string {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return '';
   if (w <= 0 || h <= 0) return '';
-  const r = Math.min(radius, Math.min(w, h) / 2);
+  if (!Number.isFinite(x + w) || !Number.isFinite(y + h)) return '';
+  const r = Math.min(Number.isNaN(radius) ? 0 : radius, Math.min(w, h) / 2);
   if (r <= 0.5) {
     return `M ${fnum(x)} ${fnum(y)} h ${fnum(w)} v ${fnum(h)} h ${fnum(-w)} Z`;
   }
@@ -70,12 +75,15 @@ export function generateSquirclePath(x: number, y: number, w: number, h: number,
 
 export function generateSquircleRingPath(w: number, h: number, radius: number, strokeWidth = 1): string {
   const outer = generateSquirclePath(0, 0, w, h, radius);
+  if (!outer) return '';
+  const sw = Number.isNaN(strokeWidth) ? 0 : Math.max(0, strokeWidth);
+  if (sw === 0) return outer;
   const inner = generateSquirclePath(
-    strokeWidth,
-    strokeWidth,
-    Math.max(0, w - 2 * strokeWidth),
-    Math.max(0, h - 2 * strokeWidth),
-    Math.max(0, radius - strokeWidth)
+    sw,
+    sw,
+    w - 2 * sw,
+    h - 2 * sw,
+    Math.max(0, (Number.isNaN(radius) ? 0 : radius) - sw)
   );
-  return `${outer} ${inner}`;
+  return inner ? `${outer} ${inner}` : outer;
 }

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
+  <title>Mark Zen Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="row">
+    <strong>Mark Zen Bridge</strong>
+    <span id="status"><span class="dot off"></span>Checking…</span>
+  </div>
+  <button id="syncBtn" type="button">Sync Tabs &amp; Session to Mark</button>
+  <p id="syncResult" class="result" role="status" aria-live="polite"></p>
+  <small>Anvaya.sh · Origin-pinned blind Vault autofill &amp; tab relay enabled when bridge is active.</small>
+  <script src="popup.js"></script>
+</body>
+</html>

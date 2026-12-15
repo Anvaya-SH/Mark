@@ -6,77 +6,97 @@ import type {
   StructuredTablePresentation,
   TablePresentation,
 } from '@shared/types';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  ArrowUpDown,
-  Calendar as CalendarIcon,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Download,
-  FileSpreadsheet,
-  MapPin,
-  Maximize2,
-  Plane,
-  Users,
-} from 'lucide-react';
-import { Squircle } from '../Squircle';
-import { HarkReaderOverlay } from './HarkReaderOverlay';
+  Airplane01Icon,
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  ArrowUpDownIcon,
+  Calendar01Icon,
+  Copy01Icon,
+  File01Icon,
+  Location01Icon,
+  UserGroupIcon,
+} from '@hugeicons/core-free-icons';
+import {
+  MarkCheckIcon,
+  MarkDownloadIcon,
+  MarkExtendIcon,
+} from '../MarkIcons';
+import { Button } from '../ui/Button';
+import { ButtonGroup, ButtonGroupItem } from '../ui/Button';
+import { MarkReaderOverlay } from './MarkReaderOverlay';
+import { DUR, EASE_SCENE } from '../../lib/motion';
 
 export const FlightListCard: React.FC<{ title?: string; flights: FlightLeg[] }> = ({ title, flights }) => {
   const [expanded, setExpanded] = useState(false);
-  const needsFold = flights.length > 3;
+  const items = Array.isArray(flights) ? flights : [];
+  const needsFold = items.length > 3;
+  if (items.length === 0) return null;
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[540px]" data-testid="flight-list-card">
-      {title && (
-        <div className="flex items-center justify-between px-4 pt-3.5 pb-1">
-          <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
-            <Plane className="h-3.5 w-3.5" />
-            <span>{title}</span>
+    <div
+      className="mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel"
+      data-testid="flight-list-card"
+    >
+      {(title || needsFold) && (
+        <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-1">
+          <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+            <HugeiconsIcon icon={Airplane01Icon} className="size-3.5 shrink-0" />
+            <span className="truncate" title={title || 'Flights'}>{title || 'Flights'}</span>
           </div>
           {needsFold && (
-            <button
+            <Button
               type="button"
+              size="sm"
+              material="clear"
+              className="min-h-11 shrink-0"
+              aria-expanded={expanded}
+              aria-label={expanded ? 'Collapse flights' : `Show all ${items.length} flights`}
               onClick={() => setExpanded((e) => !e)}
-              className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
             >
-              {expanded ? 'Collapse' : `All ${flights.length}`}
-            </button>
+              {expanded ? 'Collapse' : `All ${items.length}`}
+            </Button>
           )}
         </div>
       )}
 
-      <div
+      <motion.div
         data-testid="flight-list"
-        className={`flex flex-col gap-1.5 p-3 ${!expanded && needsFold ? 'max-h-[245px] overflow-hidden _19hvse2' : ''}`}
+        initial={false}
+        animate={{ height: !expanded && needsFold ? 245 : 'auto' }}
+        transition={{ duration: DUR.scene, ease: EASE_SCENE }}
+        className={`flex flex-col gap-1.5 overflow-hidden p-3 ${!expanded && needsFold ? '_19hvse2' : ''}`}
       >
-        {flights.map((f, idx) => (
+        {items.map((f, idx) => (
           <div key={idx} className="_19hvse3 px-2 py-2" data-testid="flight-row">
-            <div className="_19hvse4 text-[12px] font-semibold tracking-tight">{f.carrierCode}</div>
-            <div className="_19hvse7">
-              <div className="_19hvse6 flex items-center gap-2 text-[var(--text-primary)]">
-                <span>
+            <div className="_19hvse4 text-[12px] font-semibold tracking-tight">
+              <span className="max-w-[34px] truncate" title={f.carrierCode}>{f.carrierCode}</span>
+            </div>
+            <div className="_19hvse7 min-w-0">
+              <div className="_19hvse6 flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
+                <span className="min-w-0 truncate" title={`${f.departTime} ${f.from}`}>
                   {f.departTime} {f.from}
                 </span>
-                <span className="text-[var(--text-secondary)]">→</span>
-                <span>
+                <span className="shrink-0 text-[var(--text-secondary)]">→</span>
+                <span className="min-w-0 truncate" title={`${f.arriveTime} ${f.to}`}>
                   {f.arriveTime} {f.to}
                 </span>
               </div>
-              <div className="mt-1 text-[12px] text-[var(--text-secondary)]">
+              <div className="mt-1 truncate text-[12px] text-[var(--text-secondary)]" title={`${f.airline} · ${f.flightNumber} · ${f.stops} · ${f.duration}`}>
                 {f.airline} · {f.flightNumber} · {f.stops} · {f.duration}
               </div>
             </div>
-            {f.price && <div className="_19hvse9">{f.price}</div>}
+            {f.price && <div className="_19hvse9 shrink-0">{f.price}</div>}
           </div>
         ))}
-      </div>
-    </Squircle>
+      </motion.div>
+    </div>
   );
 };
 
 type TableCellValue = { text: string; url?: string; align?: 'left' | 'right' };
+const tableCollator = new Intl.Collator(undefined, { numeric: true });
 
 export const TableCard: React.FC<{
   table: TablePresentation | StructuredTablePresentation;
@@ -88,7 +108,6 @@ export const TableCard: React.FC<{
   const [readerOpen, setReaderOpen] = useState(false);
   const [copiedFormat, setCopiedFormat] = useState<'csv' | 'md' | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [fadeMask, setFadeMask] = useState({ left: 0, right: 0 });
 
   const normalized = React.useMemo(() => {
     if ('columns' in table) {
@@ -104,11 +123,12 @@ export const TableCard: React.FC<{
     }
     const headers = table.headers.map((label) => ({ label, align: 'left' as const }));
     const rows: TableCellValue[][] = table.rows.map((row) =>
-      row.map((cell) =>
-        typeof cell === 'string'
-          ? { text: cell, align: 'left' as const }
-          : { text: cell.text, url: cell.url, align: 'left' as const }
-      )
+      table.headers.map((_, index) => {
+        const cell = row[index];
+        return typeof cell === 'string' || cell == null
+          ? { text: cell ?? '', align: 'left' as const }
+          : { text: cell.text, url: cell.url, align: 'left' as const };
+      })
     );
     return { headers, rows };
   }, [table]);
@@ -118,9 +138,7 @@ export const TableCard: React.FC<{
     return [...normalized.rows].sort((a, b) => {
       const va = a[sortCol]?.text || '';
       const vb = b[sortCol]?.text || '';
-      return sortAsc
-        ? va.localeCompare(vb, undefined, { numeric: true })
-        : vb.localeCompare(va, undefined, { numeric: true });
+      return sortAsc ? tableCollator.compare(va, vb) : tableCollator.compare(vb, va);
     });
   }, [normalized.rows, sortCol, sortAsc]);
 
@@ -130,9 +148,8 @@ export const TableCard: React.FC<{
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
     const left = el.scrollLeft > 4 ? Math.min(72, el.scrollLeft * 1.5) : 0;
     const right = maxScroll - el.scrollLeft > 4 ? Math.min(72, (maxScroll - el.scrollLeft) * 1.5) : 0;
-    setFadeMask((prev) =>
-      Math.abs(prev.left - left) < 1 && Math.abs(prev.right - right) < 1 ? prev : { left, right }
-    );
+    el.style.setProperty('--fade-l', `${left}px`);
+    el.style.setProperty('--fade-r', `${right}px`);
   }, []);
 
   useEffect(() => {
@@ -174,13 +191,36 @@ export const TableCard: React.FC<{
   const isFolded = !expanded && needsFold;
   const colTemplate = normalized.headers.map((_, i) => (i === 0 ? 'minmax(112px, max-content)' : 'minmax(144px, max-content)')).join(' ');
 
-  const renderGridTable = (compact: boolean) => (
-    <div
-      className={compact ? 'grid w-max min-w-full gap-x-6' : 'grid w-full gap-x-6'}
-      style={{ gridTemplateColumns: compact ? colTemplate : `repeat(${Math.max(1, normalized.headers.length)}, minmax(120px, 1fr))` }}
-      data-testid={compact ? 'table-grid' : 'table-grid-expanded'}
+  const renderCell = (cell: TableCellValue) => cell.url ? (
+    <a href={cell.url} target="_blank" rel="noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)]">
+      {cell.text}
+    </a>
+  ) : cell.text === '✓' ? (
+    <span className="font-semibold text-[var(--system-green)]" aria-label="Yes">✓</span>
+  ) : cell.text === '✗' ? (
+    <span className="font-semibold text-[var(--text-tertiary)]" aria-label="No">✗</span>
+  ) : cell.text;
+
+  const renderSortButton = (label: string, column: number, wrap = false) => (
+    <Button
+      type="button"
+      size="sm"
+      material="clear"
+      className={wrap ? '!h-auto min-h-11 !max-w-full !whitespace-normal !px-2 text-left' : 'min-h-11'}
+      onClick={() => handleSort(column)}
+      icon={<HugeiconsIcon icon={ArrowUpDownIcon} />}
+      iconPosition="end"
     >
-      {/* Header Row */}
+      <span className={wrap ? '[overflow-wrap:anywhere]' : undefined}>{label}</span>
+    </Button>
+  );
+
+  const renderGridTable = () => (
+    <div
+      className="grid w-max min-w-full gap-x-6"
+      style={{ gridTemplateColumns: colTemplate }}
+      data-testid="table-grid"
+    >
       {normalized.headers.map((h, i) => (
         <div
           key={`th-${i}`}
@@ -189,49 +229,22 @@ export const TableCard: React.FC<{
           }`}
           data-column={i}
         >
-          <button
-            type="button"
-            onClick={() => handleSort(i)}
-            className="group/th inline-flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-          >
-            <span>{h.label}</span>
-            <ArrowUpDown
-              className={`h-3 w-3 transition-opacity ${
-                sortCol === i ? 'opacity-90 text-[var(--text-primary)]' : 'opacity-0 group-hover/th:opacity-55'
-              }`}
-            />
-          </button>
+          {renderSortButton(h.label, i)}
         </div>
       ))}
 
-      {/* Borderless Hark Rows */}
-      {sortedRows.map((row, ri) => (
+      {(isFolded ? sortedRows.slice(0, 7) : sortedRows).map((row, ri) => (
         <React.Fragment key={`row-${ri}`}>
           {row.map((cell, ci) => (
             <div
               key={`cell-${ri}-${ci}`}
               data-column={ci}
               data-kind="text"
-              className={`py-[8px] text-[13.5px] leading-[18.2px] tracking-[-0.01em] ${
+              className={`min-w-0 break-words py-[8px] text-[13.5px] leading-[18.2px] tracking-[-0.01em] ${
                 cell.align === 'right' ? 'text-right tabular-nums' : 'text-left'
               } ${ci === 0 ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'}`}
             >
-              {cell.url ? (
-                <a
-                  href={cell.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)]"
-                >
-                  {cell.text}
-                </a>
-              ) : cell.text === '✓' ? (
-                <span className="font-semibold text-[var(--system-green)]" aria-label="Yes">✓</span>
-              ) : cell.text === '✗' ? (
-                <span className="font-semibold text-[var(--text-tertiary)]" aria-label="No">✗</span>
-              ) : (
-                cell.text
-              )}
+              {renderCell(cell)}
             </div>
           ))}
         </React.Fragment>
@@ -239,16 +252,49 @@ export const TableCard: React.FC<{
     </div>
   );
 
+  const renderExpandedTable = () => (
+    <table className="w-full table-auto border-collapse text-left" data-testid="table-grid-expanded">
+      <thead>
+        <tr>
+          {normalized.headers.map((header, i) => (
+            <th
+              key={i}
+              scope="col"
+              aria-sort={sortCol === i ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+              className={`min-w-[96px] px-2 pt-4 pb-2 align-top text-[12.5px] font-normal text-[var(--text-tertiary)] ${header.align === 'right' ? 'text-right' : 'text-left'}`}
+            >
+              {renderSortButton(header.label, i, true)}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {sortedRows.map((row, ri) => (
+          <tr key={ri}>
+            {row.map((cell, ci) => (
+              <td
+                key={ci}
+                className={`min-w-[96px] px-2 py-2 align-top text-[13.5px] leading-[18.2px] tracking-[-0.01em] [overflow-wrap:anywhere] ${
+                  cell.align === 'right' ? 'text-right tabular-nums' : 'text-left'
+                } ${ci === 0 ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'}`}
+              >
+                {renderCell(cell)}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+
   return (
     <>
-      <Squircle
-        radius={22}
-        className="glass-solid modeT group/card relative mt-1.5 w-full max-w-[512px]"
+      <div
+        className="group/card relative mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel"
         data-testid="table-card"
         data-shape="scroll"
       >
-        {/* Exact Hark 51px header bar */}
-        <div className="flex h-[51px] items-center justify-between border-b border-[var(--stroke-primary)] px-[16px]">
+        <div className="flex min-h-[51px] items-center justify-between gap-2 border-b border-[var(--stroke-primary)] px-4 py-1">
           <div className="flex min-w-0 items-baseline gap-2" data-testid="card-title-stack">
             <span className="truncate text-[14.5px] leading-[19px] font-medium tracking-[-0.014em] text-[var(--text-primary)]">
               {table.title || 'Comparison'}
@@ -257,36 +303,29 @@ export const TableCard: React.FC<{
               <span className="truncate text-[12px] text-[var(--text-secondary)]">{table.subtitle}</span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <ButtonGroup size="sm" material="clear" aria-label="Table actions">
             {needsFold && (
-              <button
-                type="button"
-                onClick={() => setExpanded((e) => !e)}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--hover-wash)] transition-colors duration-150"
-              >
-                {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              <ButtonGroupItem className="min-h-11 min-w-11" aria-expanded={expanded} aria-label={expanded ? 'Show fewer rows' : `Show all ${sortedRows.length} rows`} onClick={() => setExpanded((e) => !e)}>
+                {expanded ? <HugeiconsIcon icon={ArrowUp01Icon} size={14} /> : <HugeiconsIcon icon={ArrowDown01Icon} size={14} />}
                 <span>{expanded ? 'Less' : `${sortedRows.length} rows`}</span>
-              </button>
+              </ButtonGroupItem>
             )}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.92 }}
+            <ButtonGroupItem
+              className="min-h-11 min-w-11"
               onClick={() => setReaderOpen(true)}
               aria-label="Expand table"
               data-testid="table-expand-btn"
-              className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] opacity-70 group-hover/card:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-all duration-150 cursor-pointer"
             >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </motion.button>
-          </div>
+              <MarkExtendIcon size={15} />
+            </ButtonGroupItem>
+          </ButtonGroup>
         </div>
 
-        {/* Clip + Horizontal 72px Feathered Scroll Container */}
         <motion.div
           data-testid="table-clip"
-          animate={{ maxHeight: isFolded ? 276 : 2200 }}
-          transition={{ type: 'spring', stiffness: 168, damping: 23 }}
-          className={`relative ${isFolded ? 'overflow-hidden' : ''}`}
+          animate={{ height: isFolded ? 276 : 'auto' }}
+          transition={{ duration: DUR.scene, ease: EASE_SCENE }}
+          className="relative overflow-hidden"
           style={
             isFolded
               ? {
@@ -300,32 +339,26 @@ export const TableCard: React.FC<{
             ref={scrollRef}
             onScroll={updateEdgeFade}
             data-testid="table-scroll"
-            className={`hark-scroll hark-table-scroll overflow-x-auto px-[16px] ${
+            className={`mark-scroll mark-table-scroll overflow-x-auto px-4 ${
               hasOrnament ? 'pb-[36px]' : 'pb-[18px]'
             }`}
-            style={
-              {
-                '--fade-l': `${fadeMask.left}px`,
-                '--fade-r': `${fadeMask.right}px`,
-              } as React.CSSProperties
-            }
           >
-            {renderGridTable(true)}
+            {renderGridTable()}
           </div>
 
           {isFolded && (
-            <div
+            <button
+              type="button"
               data-feather-blur=""
-              aria-hidden="true"
+              aria-label={`Expand table to show all ${sortedRows.length} rows`}
               onClick={() => setExpanded(true)}
-              className="pointer-events-auto absolute inset-x-0 bottom-0 h-[36px] cursor-pointer"
+              className="absolute inset-x-0 bottom-0 h-11 w-full cursor-pointer"
             />
           )}
         </motion.div>
-      </Squircle>
+      </div>
 
-      {/* Hark Full-Viewport Table Reader Overlay */}
-      <HarkReaderOverlay
+      <MarkReaderOverlay
         open={readerOpen}
         onClose={() => setReaderOpen(false)}
         topLabel={table.title || 'Comparison'}
@@ -333,40 +366,22 @@ export const TableCard: React.FC<{
         maxWidthClass="max-w-[960px]"
         testId="table-reader"
         actions={
-          <>
-            <button
-              type="button"
-              onClick={() => handleCopy('md')}
-              aria-label="Copy Markdown"
-              className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
-            >
-              {copiedFormat === 'md' ? (
-                <Check className="h-3.5 w-3.5 text-[var(--system-green)]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
+          <ButtonGroup size="lg" material="clear" aria-label="Export table">
+            <ButtonGroupItem onClick={() => handleCopy('md')} aria-label="Copy Markdown">
+              {copiedFormat === 'md' ? <MarkCheckIcon size={15} /> : <HugeiconsIcon icon={Copy01Icon} size={15} />}
               <span>{copiedFormat === 'md' ? 'Copied' : 'Markdown'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCopy('csv')}
-              aria-label="Copy CSV"
-              className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
-            >
-              {copiedFormat === 'csv' ? (
-                <Check className="h-3.5 w-3.5 text-[var(--system-green)]" />
-              ) : (
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-              )}
+            </ButtonGroupItem>
+            <ButtonGroupItem onClick={() => handleCopy('csv')} aria-label="Copy CSV">
+              {copiedFormat === 'csv' ? <MarkCheckIcon size={15} /> : <HugeiconsIcon icon={File01Icon} size={15} />}
               <span>{copiedFormat === 'csv' ? 'Copied' : 'CSV'}</span>
-            </button>
-          </>
+            </ButtonGroupItem>
+          </ButtonGroup>
         }
       >
-        <div className="lark-scroll overflow-auto px-7 py-6">
-          {renderGridTable(false)}
+        <div className="mark-scroll min-w-0 overflow-x-auto px-6 pb-6 sm:px-7">
+          {readerOpen ? renderExpandedTable() : null}
         </div>
-      </HarkReaderOverlay>
+      </MarkReaderOverlay>
     </>
   );
 };
@@ -383,9 +398,9 @@ export const CalendarCard: React.FC<{ event: CalendarEventData }> = ({ event }) 
     const ics = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
-      'PRODID:-//Lark OS//Calendar//EN',
+      'PRODID:-//Mark OS//Calendar//EN',
       'BEGIN:VEVENT',
-      `UID:${event.id || Date.now()}@lark.local`,
+      `UID:${event.id || Date.now()}@mark.local`,
       `DTSTAMP:${fmt(new Date())}`,
       `DTSTART:${fmt(start)}`,
       `DTEND:${fmt(end)}`,
@@ -407,27 +422,30 @@ export const CalendarCard: React.FC<{ event: CalendarEventData }> = ({ event }) 
   };
 
   return (
-    <Squircle radius={22} className="glass-solid modeT mt-1.5 w-full max-w-[440px] p-4" data-testid="calendar-card">
+    <div
+      className="mt-1.5 w-full max-w-[440px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
+      data-testid="calendar-card"
+    >
       <div className="flex items-start gap-3.5">
-        <div className="flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-[12px] bg-[var(--fill-tertiary)] border border-[var(--stroke-primary)]">
-          <span className="text-[10px] font-semibold tracking-wider text-rose-400">{month}</span>
+        <div className="flex size-12 shrink-0 flex-col items-center justify-center rounded-[12px] bg-[var(--fill-tertiary)] border border-[var(--stroke-primary)]">
+          <span className="text-[10px] font-semibold tracking-wider text-[var(--system-red)]">{month}</span>
           <span className="text-[18px] font-semibold leading-none text-[var(--text-primary)] tabular-nums">{day}</span>
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{event.title}</div>
-          <div className="mt-1 flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)]">
-            <CalendarIcon className="h-3.5 w-3.5" />
-            <span>{start.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} · {timeRange}</span>
+          <div className="truncate text-[14.5px] font-medium text-[var(--text-primary)]" title={event.title}>{event.title}</div>
+          <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)]">
+            <HugeiconsIcon icon={Calendar01Icon} className="size-3.5 shrink-0" />
+            <span className="truncate">{start.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} · {timeRange}</span>
           </div>
           {event.location && (
             <div className="mt-1 flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)]">
-              <MapPin className="h-3.5 w-3.5 shrink-0" />
+              <HugeiconsIcon icon={Location01Icon} className="size-3.5 shrink-0" />
               <span className="truncate">{event.location}</span>
             </div>
           )}
           {event.attendees && event.attendees.length > 0 && (
             <div className="mt-1 flex items-center gap-1.5 text-[12px] text-[var(--text-tertiary)]">
-              <Users className="h-3.5 w-3.5 shrink-0" />
+              <HugeiconsIcon icon={UserGroupIcon} className="size-3.5 shrink-0" />
               <span className="truncate">{event.attendees.join(', ')}</span>
             </div>
           )}
@@ -435,16 +453,18 @@ export const CalendarCard: React.FC<{ event: CalendarEventData }> = ({ event }) 
       </div>
 
       <div className="mt-3.5 flex justify-end border-t border-[var(--stroke-secondary)] pt-2.5">
-        <button
+        <Button
           type="button"
+          size="sm"
+          material="tinted"
+          className="min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+          icon={<MarkDownloadIcon size={15} />}
           onClick={downloadIcs}
-          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--fill-primary-on)] hover:opacity-90 cursor-pointer"
         >
-          <Download className="h-3.5 w-3.5" />
-          <span>Add to Calendar (.ics)</span>
-        </button>
+          Add to Calendar (.ics)
+        </Button>
       </div>
-    </Squircle>
+    </div>
   );
 };
 
@@ -465,45 +485,35 @@ export const CodeCard: React.FC<{ title?: string; language?: string; source: str
 
   return (
     <>
-      <Squircle radius={22} className="glass-solid modeT group/card mt-1.5 w-full max-w-[512px]" data-testid="code-card">
-        <div className="flex h-[51px] items-center justify-between border-b border-[var(--stroke-secondary)] px-4">
+      <div
+        className="group/card mt-1.5 w-full max-w-[512px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel"
+        data-testid="code-card"
+      >
+        <div className="flex min-h-[51px] items-center justify-between gap-2 border-b border-[var(--stroke-secondary)] px-4 py-1">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[11px] font-mono font-medium uppercase text-[var(--text-secondary)]">
+            <span className="shrink-0 rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[11px] font-mono font-medium uppercase text-[var(--text-secondary)]">
               {language}
             </span>
-            {title && <span className="truncate text-[13.5px] font-medium tracking-[-0.012em] text-[var(--text-primary)]">{title}</span>}
+            {title && <span className="truncate text-[13.5px] font-medium tracking-[-0.012em] text-[var(--text-primary)]" title={title}>{title}</span>}
           </div>
-          <div className="flex items-center gap-1.5">
+          <ButtonGroup size="sm" material="clear" aria-label="Code actions">
             {source.split('\n').length > 14 && (
-              <button
-                type="button"
-                onClick={() => setExpanded((e) => !e)}
-                className="rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--hover-wash)]"
-              >
+              <ButtonGroupItem className="min-h-11 min-w-11" aria-expanded={expanded} onClick={() => setExpanded((e) => !e)}>
                 {expanded ? 'Collapse' : 'Inline'}
-              </button>
+              </ButtonGroupItem>
             )}
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-            >
-              {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+            <ButtonGroupItem className="min-h-11 min-w-11" onClick={handleCopy}>
+              {copied ? <MarkCheckIcon size={14} /> : <HugeiconsIcon icon={Copy01Icon} size={14} />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setReaderOpen(true)}
-              aria-label="Expand code"
-              className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] opacity-70 group-hover/card:opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
+            </ButtonGroupItem>
+            <ButtonGroupItem className="min-h-11 min-w-11" onClick={() => setReaderOpen(true)} aria-label="Expand code">
+              <MarkExtendIcon size={14} />
+            </ButtonGroupItem>
+          </ButtonGroup>
         </div>
         <div className="relative">
           <pre
-            className={`lark-scroll overflow-x-auto p-4 text-[12.5px] leading-[1.58] text-[var(--text-primary)] ${
+            className={`mark-scroll overflow-x-auto p-4 text-[12.5px] leading-[1.58] text-[var(--text-primary)] motion-safe:transition-[max-height] motion-safe:duration-200 [transition-timing-function:var(--ease-scene)] ${
               !expanded ? 'max-h-[300px] overflow-y-auto' : ''
             }`}
             style={{ fontFamily: 'var(--font-mono)' }}
@@ -511,32 +521,33 @@ export const CodeCard: React.FC<{ title?: string; language?: string; source: str
             <code>{source}</code>
           </pre>
         </div>
-      </Squircle>
+      </div>
 
-      <HarkReaderOverlay
+      <MarkReaderOverlay
         open={readerOpen}
         onClose={() => setReaderOpen(false)}
         topLabel={title || `${language.toUpperCase()} Snippet`}
         maxWidthClass="max-w-[860px]"
         testId="code-reader"
         actions={
-          <button
+          <Button
             type="button"
+            size="lg"
+            material="clear"
+            icon={copied ? <MarkCheckIcon size={15} /> : <HugeiconsIcon icon={Copy01Icon} size={15} />}
             onClick={handleCopy}
-            className="glass-regular modeT press-scale hover-wash flex h-[48px] items-center gap-1.5 rounded-full border border-[var(--stroke-primary)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-[var(--system-green)]" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
         }
       >
         <pre
-          className="lark-scroll overflow-auto p-7 text-[13.5px] leading-[1.62] text-[var(--text-primary)]"
+          className="mark-scroll overflow-auto p-7 text-[13.5px] leading-[1.62] text-[var(--text-primary)]"
           style={{ fontFamily: 'var(--font-mono)' }}
         >
           <code>{source}</code>
         </pre>
-      </HarkReaderOverlay>
+      </MarkReaderOverlay>
     </>
   );
 };

@@ -1,8 +1,20 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import type { ProductGridRow } from '@shared/types';
-import { ChevronDown, Image as ImageIcon } from 'lucide-react';
-import { Squircle } from '../Squircle';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  Image01Icon,
+} from '@hugeicons/core-free-icons';
+import { Button } from '../ui/Button';
+import { DUR, EASE_SCENE } from '../../lib/motion';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '../ui/overlays';
 
 interface ProductCardsProps {
   title?: string;
@@ -10,29 +22,43 @@ interface ProductCardsProps {
   layout: 'grid' | 'list';
 }
 
-export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) => {
+export const ProductCards: React.FC<ProductCardsProps> = ({ title, products, layout }) => {
   const [expanded, setExpanded] = useState(false);
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
-  const needsFold = layout === 'list' ? products.length > 4 : products.length > 4;
+  const [lightbox, setLightbox] = useState<{ url: string; name: string } | null>(null);
+  const items = Array.isArray(products) ? products : [];
+  const needsFold = items.length > 4;
+  const hasHeader = Boolean(title) || needsFold;
+  if (items.length === 0) return null;
 
   return (
     <>
-      <Squircle
-        radius={24}
-        className="glass-solid modeT group/card relative mt-1 w-full max-w-[512px]"
+      <div
+        className="group/card relative mt-1 w-full max-w-[512px] rounded-[24px] border border-[var(--stroke-primary)] surface-panel"
         data-testid={layout === 'grid' ? 'product-grid-card' : 'product-list-card'}
       >
-        {needsFold && (
-          <button
-            type="button"
-            onClick={() => setExpanded((e) => !e)}
-            className="press-scale hover-wash absolute top-3 right-3 z-10 inline-flex h-[32px] items-center gap-1 rounded-full bg-[var(--fill-tertiary)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] opacity-0 group-hover/card:opacity-100 hover:text-[var(--text-primary)] transition-opacity cursor-pointer"
-          >
-            <ChevronDown
-              className={`h-3.5 w-3.5 transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
-            />
-            <span>{expanded ? 'Less' : `${products.length}`}</span>
-          </button>
+        {hasHeader && (
+          <div className="flex min-h-[51px] items-center justify-between gap-2 px-4 py-1">
+            <span
+              className="min-w-0 flex-1 truncate text-[14.5px] font-medium tracking-[-0.014em] text-[var(--text-primary)]"
+              title={title}
+            >
+              {title || ''}
+            </span>
+            {needsFold && (
+              <Button
+                type="button"
+                size="sm"
+                material="clear"
+                className="min-h-11 shrink-0"
+                aria-expanded={expanded}
+                aria-label={expanded ? 'Show fewer products' : `Show all ${items.length} products`}
+                icon={expanded ? <HugeiconsIcon icon={ArrowUp01Icon} size={14} /> : <HugeiconsIcon icon={ArrowDown01Icon} size={14} />}
+                onClick={() => setExpanded((e) => !e)}
+              >
+                {expanded ? 'Less' : `${items.length}`}
+              </Button>
+            )}
+          </div>
         )}
 
         {layout === 'list' ? (
@@ -40,15 +66,13 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
             data-testid="product-list"
             data-mail-fold={!expanded && needsFold ? 'collapsed' : 'expanded'}
             initial={false}
-            animate={{
-              maxHeight: !expanded && needsFold ? 410.5 : 2400,
-            }}
-            transition={{ duration: 0.32, ease: [0.2, 0.9, 0.3, 1.08] }}
-            className={`flex flex-col gap-[12px] p-[16px] overflow-hidden ${
-              !expanded && needsFold ? 'dm40lg2' : ''
-            }`}
+            animate={{ height: !expanded && needsFold ? 410.5 : 'auto' }}
+            transition={{ duration: DUR.scene, ease: EASE_SCENE }}
+            className={`flex flex-col gap-[12px] px-[16px] pb-[16px] overflow-hidden ${
+              hasHeader ? 'pt-[12px]' : 'pt-[16px]'
+            } ${!expanded && needsFold ? 'dm40lg2' : ''}`}
           >
-            {products.map((row, idx) => (
+            {items.map((row, idx) => (
               <motion.div
                 key={idx}
                 initial={{ opacity: 0, y: 6 }}
@@ -57,41 +81,67 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
                 className="dm40lg3 group min-h-[77px] rounded-[12px] transition-colors duration-150 hover:bg-[var(--hover-wash)]"
                 data-testid="product-list-row"
               >
-                <button
-                  type="button"
-                  onClick={() => row.photo && setLightboxUrl(row.photo)}
-                  className="shrink-0 block h-[77px] w-[77px] rounded-[12px] overflow-hidden bg-[var(--cell-bg)] cursor-zoom-in"
+                <div
+                  {...(row.photo
+                    ? {
+                        role: 'button' as const,
+                        tabIndex: 0,
+                        onClick: () => setLightbox({ url: row.photo as string, name: row.name }),
+                        onKeyDown: (e: React.KeyboardEvent) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setLightbox({ url: row.photo as string, name: row.name });
+                          }
+                        },
+                        'aria-label': `Preview ${row.name}`,
+                      }
+                    : {})}
+                  className={`shrink-0 block h-[77px] w-[77px] rounded-[12px] overflow-hidden bg-[var(--cell-bg)] ${row.photo ? 'cursor-zoom-in' : ''}`}
                 >
                   {row.photo ? (
                     <img
                       src={row.photo}
                       alt={row.name}
-                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                      className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105"
                       loading="lazy"
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-[var(--text-secondary)]">
-                      <ImageIcon className="h-5 w-5" />
+                      <HugeiconsIcon icon={Image01Icon} size={20} />
                     </div>
                   )}
-                </button>
+                </div>
 
-                <div className="dm40lg5 flex-1">
-                  <a
-                    href={row.href || '#'}
-                    target={row.href ? '_blank' : undefined}
-                    rel="noreferrer"
-                    className="dm40lg6 dm40lg7 rounded-[10px] hover:bg-[var(--hover-wash)] transition-colors block"
-                  >
-                    <div className="text-[14.5px] font-medium leading-[20px] text-[var(--text-primary)] truncate">
-                      {row.name}
-                    </div>
-                    {row.subtitle && (
-                      <div className="mt-[2px] text-[13px] leading-[18.2px] text-[var(--text-secondary)] truncate">
-                        {row.subtitle}
+                <div className="dm40lg5 min-w-0 flex-1">
+                  {row.href ? (
+                    <a
+                      href={row.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={row.name}
+                      className="dm40lg6 dm40lg7 block min-w-0 max-w-full rounded-[10px] hover:bg-[var(--hover-wash)] transition-colors"
+                    >
+                      <div className="truncate text-[14.5px] font-medium leading-[20px] text-[var(--text-primary)]" title={row.name}>
+                        {row.name}
                       </div>
-                    )}
-                  </a>
+                      {row.subtitle && (
+                        <div className="mt-[2px] truncate text-[13px] leading-[18.2px] text-[var(--text-secondary)]" title={row.subtitle}>
+                          {row.subtitle}
+                        </div>
+                      )}
+                    </a>
+                  ) : (
+                    <span className="dm40lg6 dm40lg7 block min-w-0 max-w-full" title={row.name}>
+                      <div className="truncate text-[14.5px] font-medium leading-[20px] text-[var(--text-primary)]" title={row.name}>
+                        {row.name}
+                      </div>
+                      {row.subtitle && (
+                        <div className="mt-[2px] truncate text-[13px] leading-[18.2px] text-[var(--text-secondary)]" title={row.subtitle}>
+                          {row.subtitle}
+                        </div>
+                      )}
+                    </span>
+                  )}
                   {row.price && <div className="dm40lg8 text-[14.5px] leading-[20px]">{row.price}</div>}
                 </div>
               </motion.div>
@@ -102,14 +152,14 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
             data-testid="product-grid"
             data-mail-fold={!expanded && needsFold ? 'collapsed' : 'expanded'}
             initial={false}
-            animate={{
-              maxHeight: !expanded && needsFold ? 410.5 : 2400,
-            }}
-            transition={{ duration: 0.32, ease: [0.2, 0.9, 0.3, 1.08] }}
+            animate={{ height: !expanded && needsFold ? 410.5 : 'auto' }}
+            transition={{ duration: DUR.scene, ease: EASE_SCENE }}
             style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
-            className={`grid gap-[14px] p-[16px] overflow-hidden ${!expanded && needsFold ? 'card-fold-mask' : ''}`}
+            className={`grid gap-[14px] px-[16px] pb-[16px] overflow-hidden ${
+              hasHeader ? 'pt-[12px]' : 'pt-[16px]'
+            } ${!expanded && needsFold ? 'card-fold-mask' : ''}`}
           >
-            {products.map((row, idx) => (
+            {items.map((row, idx) => (
               <motion.div
                 key={idx}
                 initial={{ opacity: 0, y: 6 }}
@@ -118,63 +168,73 @@ export const ProductCards: React.FC<ProductCardsProps> = ({ products, layout }) 
                 className="btz027c group rounded-[12px] p-1 -m-1 transition-colors duration-150 hover:bg-[var(--hover-wash)]"
                 data-testid="product-grid-tile"
               >
-                <button
-                  type="button"
-                  onClick={() => row.photo && setLightboxUrl(row.photo)}
-                  className="btz0273 relative bg-[var(--cell-bg)]"
+                <div
+                  {...(row.photo
+                    ? {
+                        role: 'button' as const,
+                        tabIndex: 0,
+                        onClick: () => setLightbox({ url: row.photo as string, name: row.name }),
+                        onKeyDown: (e: React.KeyboardEvent) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setLightbox({ url: row.photo as string, name: row.name });
+                          }
+                        },
+                        'aria-label': `Preview ${row.name}`,
+                      }
+                    : {})}
+                  className={`btz0273 relative bg-[var(--cell-bg)] ${row.photo ? 'cursor-zoom-in' : ''}`}
                 >
                   {row.photo ? (
                     <img
                       src={row.photo}
                       alt={row.name}
-                      className="btz0277 group-hover:scale-105 transition-transform duration-200"
+                      className="btz0277 motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105"
                       loading="lazy"
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-[var(--text-secondary)]">
-                      <ImageIcon className="h-6 w-6" />
+                      <HugeiconsIcon icon={Image01Icon} size={24} />
                     </div>
                   )}
-                </button>
-                <a
-                  href={row.href || '#'}
-                  target={row.href ? '_blank' : undefined}
-                  rel="noreferrer"
-                  className="flex flex-col gap-0.5 hover:opacity-85 transition-opacity"
-                >
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-[14px] font-medium text-[var(--text-primary)]">{row.name}</span>
-                    {row.price && <span className="shrink-0 text-[14px] font-medium tabular-nums text-[var(--text-primary)]">{row.price}</span>}
-                  </div>
-                  {row.subtitle && <span className="truncate text-[12.5px] text-[var(--text-secondary)]">{row.subtitle}</span>}
-                </a>
+                </div>
+                {row.href ? (
+                  <a
+                    href={row.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex min-w-0 flex-col gap-0.5 transition-opacity hover:opacity-85"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[var(--text-primary)]" title={row.name}>{row.name}</span>
+                      {row.price && <span className="shrink-0 text-[14px] font-medium tabular-nums text-[var(--text-primary)]">{row.price}</span>}
+                    </div>
+                    {row.subtitle && <span className="truncate text-[12.5px] text-[var(--text-secondary)]" title={row.subtitle}>{row.subtitle}</span>}
+                  </a>
+                ) : (
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[var(--text-primary)]" title={row.name}>{row.name}</span>
+                      {row.price && <span className="shrink-0 text-[14px] font-medium tabular-nums text-[var(--text-primary)]">{row.price}</span>}
+                    </div>
+                    {row.subtitle && <span className="truncate text-[12.5px] text-[var(--text-secondary)]" title={row.subtitle}>{row.subtitle}</span>}
+                  </span>
+                )}
               </motion.div>
             ))}
           </motion.div>
         )}
-      </Squircle>
+      </div>
 
-      <AnimatePresence>
-        {lightboxUrl && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setLightboxUrl(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md cursor-zoom-out"
-          >
-            <motion.img
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.24, ease: [0.2, 0.9, 0.3, 1.08] }}
-              src={lightboxUrl}
-              alt=""
-              className="max-h-[85vh] max-w-[90vw] rounded-2xl shadow-2xl object-contain"
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Dialog open={Boolean(lightbox)} onOpenChange={(next) => !next && setLightbox(null)}>
+        <DialogContent className="w-[min(92vw,960px)] !max-w-none !p-3">
+          <DialogTitle className="sr-only">{lightbox?.name || 'Product photo'}</DialogTitle>
+          <DialogDescription className="sr-only">Expanded product image preview</DialogDescription>
+          {lightbox && (
+            <img src={lightbox.url} alt={lightbox.name} className="max-h-[82vh] w-full rounded-2xl object-contain" />
+          )}
+        </DialogContent>
+      </Dialog>
     </>
   );
 };

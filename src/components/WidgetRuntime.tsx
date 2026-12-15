@@ -1,12 +1,50 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
-import { transform } from 'sucrase';
+import { motion, useReducedMotion } from 'framer-motion';
+import { DUR, EASE_SCENE } from '../lib/motion';
+import { usePerf } from '../lib/perf';
+// Sucrase (~1.5 MB) is only needed when a widget actually compiles, so it is
+// loaded on demand instead of shipping in the initial bundle.
+type SucraseTransform = (code: string, options: Record<string, unknown>) => { code: string };
+let sucrasePromise: Promise<SucraseTransform> | null = null;
+function loadSucraseTransform(): Promise<SucraseTransform> {
+  if (!sucrasePromise) {
+    sucrasePromise = import('sucrase').then((m) => m.transform as unknown as SucraseTransform);
+  }
+  return sucrasePromise;
+}
 import widgetStylesJson from '@shared/widget-styles.json';
 import type { ResolvedTheme, WidgetPresentation } from '@shared/types';
-import { Maximize2, Minimize2, Sparkles, GitBranch, Flame, ShoppingBag, Globe } from 'lucide-react';
-import { Squircle } from './Squircle';
+import { panelIconPath, validPanelPath } from '@shared/panelIcon';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  FlameIcon,
+  GitBranchIcon,
+  Globe02Icon,
+  Maximize01Icon,
+  Minimize01Icon,
+  ShoppingBag01Icon,
+} from '@hugeicons/core-free-icons';
+import { MarkCloseIcon } from './MarkIcons';
+import { Button } from './ui/Button';
+import { ButtonGroup, ButtonGroupItem } from './ui/Button';
+import { Switch } from './ui/fields';
 
-const HARK_EASE = [0.2, 0.9, 0.3, 1.08] as const;
+const MARK_EASE = [0.2, 0.9, 0.3, 1.08] as const;
+
+/** Measured fold geometry: 360px clipped body with a 36px feather (DataCards). */
+export const WIDGET_FOLD_HEIGHT_PX = 360;
+export const WIDGET_FOLD_FEATHER_PX = 36;
+/** Skeleton min-height (px) reserved while Sucrase compiles, so loading never collapses to a title-only strip. */
+export const WIDGET_SKELETON_MIN_HEIGHT_PX = 96;
+const WIDGET_ERROR_DETAIL_MAX = 300;
+
+/** One-line, capped error detail so compile/runtime failures surface honestly without dumping a stack into the card. */
+function widgetErrorDetail(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (text.length <= WIDGET_ERROR_DETAIL_MAX) return text;
+  return text.slice(0, WIDGET_ERROR_DETAIL_MAX - 1) + '\u2026';
+}
 
 type StyleMap = Record<string, Record<string, unknown>>;
 
@@ -53,7 +91,6 @@ function adaptRnStyle(input: unknown): React.CSSProperties {
       out[k] = v;
     }
   }
-  // Ensure RN-style flex column defaults when flexDirection is unset and display is not specified
   if (out.display === undefined && (out.gap !== undefined || out.alignItems !== undefined || out.justifyContent !== undefined)) {
     out.display = 'flex';
     if (out.flexDirection === undefined) out.flexDirection = 'column';
@@ -101,36 +138,21 @@ WidgetImage.displayName = 'WidgetImage';
 const WidgetPressable = React.forwardRef<
   HTMLButtonElement,
   { style?: unknown; onPress?: () => void; onClick?: () => void; disabled?: boolean; children?: React.ReactNode }
->(({ style, onPress, onClick, disabled, children, ...rest }, ref) => {
-  const [hovered, setHovered] = useState(false);
-  return (
-    <motion.button
-      ref={ref}
-      type="button"
-      disabled={disabled}
-      whileTap={disabled ? undefined : { scale: 0.97 }}
-      transition={{ duration: 0.14, ease: HARK_EASE }}
-      onClick={() => (onPress || onClick)?.()}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        border: 'none',
-        background: 'transparent',
-        padding: 0,
-        textAlign: 'left',
-        cursor: disabled ? 'default' : 'pointer',
-        opacity: hovered && !disabled ? 0.92 : 1,
-        transition: 'opacity 140ms ease, background-color 140ms ease',
-        ...adaptRnStyle(style),
-      }}
-      {...(rest as Record<string, unknown>)}
-    >
-      {children}
-    </motion.button>
-  );
-});
+>(({ style, onPress, onClick, disabled, children, ...rest }, ref) => (
+  <Button
+    ref={ref as React.Ref<HTMLButtonElement>}
+    type="button"
+    size="sm"
+    material="clear"
+    disabled={disabled}
+    onClick={() => (onPress || onClick)?.()}
+    className="text-left"
+    style={adaptRnStyle(style)}
+    {...(rest as Record<string, unknown>)}
+  >
+    {children}
+  </Button>
+));
 WidgetPressable.displayName = 'WidgetPressable';
 
 const WidgetScrollView = React.forwardRef<
@@ -139,7 +161,7 @@ const WidgetScrollView = React.forwardRef<
 >(({ style, horizontal, contentContainerStyle, children, ...rest }, ref) => (
   <div
     ref={ref}
-    className="lark-scroll"
+    className="mark-scroll"
     style={{
       overflowX: horizontal ? 'auto' : 'hidden',
       overflowY: horizontal ? 'hidden' : 'auto',
@@ -185,7 +207,12 @@ const ReactNative = {
   Pressable: WidgetPressable,
   ScrollView: WidgetScrollView,
   Switch: ({ value, onValueChange }: { value?: boolean; onValueChange?: (v: boolean) => void }) => (
-    <input type="checkbox" checked={Boolean(value)} onChange={(e) => onValueChange?.(e.target.checked)} />
+    <Switch
+      checked={Boolean(value)}
+      onChange={(next) => onValueChange?.(next)}
+      size="sm"
+      aria-label="Toggle setting"
+    />
   ),
   ActivityIndicator: () => <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />,
   StyleSheet: {
@@ -194,17 +221,20 @@ const ReactNative = {
   },
 };
 
-function compileWidgetComponent(tsxBody: string): React.ComponentType<Record<string, unknown>> {
+function compileWidgetComponent(
+  tsxBody: string,
+  transformFn: SucraseTransform
+): React.ComponentType<Record<string, unknown>> {
   const source = `
-    function LarkRemoteWidget(props) {
+    function MarkRemoteWidget(props) {
       const { onAction, environment, contentHorizontalPadding, widgetStyle, widgetState, setWidgetState } = props;
       return (
         ${tsxBody}
       );
     }
   `;
-  const compiled = transform(source, {
-    filePath: 'LarkRemoteWidget.tsx',
+  const compiled = transformFn(source, {
+    filePath: 'MarkRemoteWidget.tsx',
     jsxRuntime: 'classic',
     production: true,
     transforms: ['typescript', 'jsx'],
@@ -222,7 +252,7 @@ function compileWidgetComponent(tsxBody: string): React.ComponentType<Record<str
   };
   const keys = Object.keys(scope);
   const vals = Object.values(scope);
-  const fn = new Function(...keys, `"use strict";\n${compiled}\nreturn LarkRemoteWidget;`);
+  const fn = new Function(...keys, `"use strict";\n${compiled}\nreturn MarkRemoteWidget;`);
   const Comp = fn(...vals);
   if (typeof Comp !== 'function') {
     throw new Error('Widget TSX did not return a component');
@@ -230,7 +260,7 @@ function compileWidgetComponent(tsxBody: string): React.ComponentType<Record<str
   return Comp as React.ComponentType<Record<string, unknown>>;
 }
 
-class WidgetErrorBoundary extends React.Component<
+export class WidgetErrorBoundary extends React.Component<
   { fallbackTitle: string; fallbackText: string; children: React.ReactNode },
   { error: Error | null }
 > {
@@ -240,10 +270,16 @@ class WidgetErrorBoundary extends React.Component<
   }
   render() {
     if (this.state.error) {
+      const detail = widgetErrorDetail(this.state.error);
       return (
-        <div className="p-3 text-xs text-[var(--text-secondary)]">
+        <div role="alert" data-testid="widget-runtime-error" className="min-w-0 p-3 text-xs text-[var(--text-secondary)]">
           <div className="font-medium text-[var(--text-primary)]">{this.props.fallbackTitle}</div>
-          <div className="mt-1 opacity-80">{this.props.fallbackText}</div>
+          {this.props.fallbackText && <div className="mt-1 break-words opacity-80">{this.props.fallbackText}</div>}
+          {detail && (
+            <div data-testid="widget-error-detail" className="mt-1 break-words font-mono text-[11px] leading-[16px]">
+              {detail}
+            </div>
+          )}
         </div>
       );
     }
@@ -262,12 +298,25 @@ function relativeTimeLabel(iso: string): string {
   return `${d}d ago`;
 }
 
-function AttributionIcon({ attr }: { attr: { brand?: string; symbol?: string } }) {
-  if (attr.brand === 'GitHub') return <GitBranch className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
-  if (attr.brand === 'Amazon') return <ShoppingBag className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
-  if (attr.symbol === 'flame') return <Flame className="h-3.5 w-3.5 text-orange-400" />;
-  if (attr.brand) return <Globe className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
-  return <Sparkles className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
+function AttributionIcon({ attr, title, path }: {
+  attr: { brand?: string; symbol?: string };
+  title: string;
+  path?: string;
+}) {
+  const drawing = validPanelPath(path);
+  if (drawing || (!attr.brand && attr.symbol !== 'flame')) {
+    return (
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
+        className="text-[var(--text-primary)]">
+        <path d={drawing ?? panelIconPath(title, attr.symbol)} />
+      </svg>
+    );
+  }
+  if (attr.brand === 'GitHub') return <HugeiconsIcon icon={GitBranchIcon} className="size-3.5 text-[var(--text-secondary)]" />;
+  if (attr.brand === 'Amazon') return <HugeiconsIcon icon={ShoppingBag01Icon} className="size-3.5 text-[var(--text-secondary)]" />;
+  if (attr.symbol === 'flame') return <HugeiconsIcon icon={FlameIcon} className="size-3.5 text-orange-400" />;
+  return <HugeiconsIcon icon={Globe02Icon} className="size-3.5 text-[var(--text-secondary)]" />;
 }
 
 interface WidgetCardProps {
@@ -280,6 +329,8 @@ interface WidgetCardProps {
     payload?: { prompt?: string; url?: string; cardId?: string; state?: Record<string, unknown> }
   ) => void;
   onDismiss?: (id: string) => void;
+  /** Whether the panel header shows a dismiss (×) button. Defaults to true when onDismiss is provided. */
+  dismissible?: boolean;
 }
 
 export const WidgetCard: React.FC<WidgetCardProps> = ({
@@ -288,12 +339,18 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   updatedAt,
   theme,
   onAction,
+  onDismiss,
+  dismissible = true,
 }) => {
+  const perf = usePerf();
+  const prefersReducedMotion = useReducedMotion();
+  const reduceMotion = perf.reduceMotion || Boolean(prefersReducedMotion);
   const [expanded, setExpanded] = useState(Boolean(presentation.openAtStart));
   const [hovered, setHovered] = useState(false);
   const [needsFold, setNeedsFold] = useState(false);
   const [localState, setLocalState] = useState<Record<string, unknown>>(() => presentation.widgetState || {});
   const bodyRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (presentation.widgetState) {
@@ -316,18 +373,35 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
     [id, onAction]
   );
 
-  const Compiled = useMemo(() => {
-    try {
-      return compileWidgetComponent(presentation.body);
-    } catch (err) {
-      return () => (
-        <div className="p-3 text-xs text-[var(--text-secondary)]">
-          <div className="font-medium text-[var(--text-primary)]">{presentation.fallback.title}</div>
-          <div className="mt-1">{presentation.fallback.text}</div>
-        </div>
-      );
+  const [Compiled, setCompiled] = useState<React.ComponentType<Record<string, unknown>> | null>(null);
+  const [compileError, setCompileError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Clear the previous widget first: a stale body must never mask a new body that fails to compile.
+    setCompiled(null);
+    setCompileError(null);
+    if (!presentation.body?.trim()) {
+      setCompileError('Widget body is empty');
+      return;
     }
-  }, [presentation.body, presentation.fallback]);
+    loadSucraseTransform()
+      .then((transformFn) => {
+        if (cancelled) return;
+        try {
+          const Comp = compileWidgetComponent(presentation.body, transformFn);
+          if (!cancelled) setCompiled(() => Comp);
+        } catch (err) {
+          if (!cancelled) setCompileError(widgetErrorDetail(err) || 'Widget failed to compile');
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setCompileError(widgetErrorDetail(err) || 'Widget compiler failed to load');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [presentation.body]);
 
   const styleLookup = useMemo(() => {
     const palette = theme === 'light' ? STYLES_MAP.light : STYLES_MAP.dark;
@@ -335,14 +409,30 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   }, [theme]);
 
   useEffect(() => {
+    if (presentation.foldExempt) {
+      setNeedsFold(false);
+      return;
+    }
     const el = bodyRef.current;
-    if (!el || presentation.foldExempt) return;
-    const check = () => setNeedsFold(el.scrollHeight > 360);
+    const inner = contentRef.current;
+    if (!el) return;
+    // scrollHeight stays the unconstrained content height even while the wrapper is clamped to the fold,
+    // and observing the inner content catches height changes (images, state) that never resize the clamped wrapper.
+    const check = () => setNeedsFold((el.scrollHeight || inner?.scrollHeight || 0) > WIDGET_FOLD_HEIGHT_PX);
     check();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', check);
+      return () => window.removeEventListener('resize', check);
+    }
     const ro = new ResizeObserver(check);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [presentation.body, presentation.foldExempt, localState]);
+    if (inner) ro.observe(inner);
+    window.addEventListener('resize', check);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', check);
+    };
+  }, [presentation.body, presentation.foldExempt, Compiled, compileError, localState]);
 
   const environment = useMemo(
     () => ({
@@ -359,25 +449,24 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
   return (
     <motion.div
       layout
-      initial={{ opacity: 0, scale: 0.98, y: 6 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      transition={{ duration: 0.26, ease: HARK_EASE, layout: { type: 'spring', stiffness: 168, damping: 23 } }}
+      initial={{ opacity: 0, scale: 0.99, y: 6, filter: 'blur(4px)' }}
+      animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
+      transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1], layout: { type: 'spring', stiffness: 168, damping: 23 } }}
       className="w-full"
     >
-      <Squircle
-        radius={22}
-        className="group/card glass-regular modeT w-full transition-colors duration-150"
+      <div
+        className="group/card w-full rounded-[24px] surface-panel transition-colors duration-150"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         data-testid={`widget-card-${id}`}
         data-folded={isFolded ? 'true' : 'false'}
       >
         {/* Top header */}
-        <div className="flex items-center justify-between px-4 pt-3.5 pb-1.5">
+        <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-1.5">
           <div className="flex items-center gap-2 min-w-0">
-            {presentation.header.attributions?.map((attr, idx) => (
-              <span key={idx} className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
-                <AttributionIcon attr={attr} />
+            {(presentation.header.attributions?.length ? presentation.header.attributions : [{}]).map((attr, idx) => (
+              <span key={idx} className="inline-flex size-5 items-center justify-center rounded-full bg-[var(--fill-tertiary)]">
+                <AttributionIcon attr={attr} title={presentation.header.title || id} path={idx === 0 ? presentation.header.iconPath : undefined} />
               </span>
             ))}
             {presentation.header.title && (
@@ -386,91 +475,136 @@ export const WidgetCard: React.FC<WidgetCardProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {needsFold && (
-              <motion.button
+              <Button
                 type="button"
-                whileTap={{ scale: 0.92 }}
+                size="sm"
+                material="clear"
+                className="w-8 !px-0"
                 onClick={() => setExpanded((e) => !e)}
-                aria-label={expanded ? 'Collapse' : 'Expand'}
+                aria-label={expanded ? 'Collapse panel' : 'Expand panel'}
                 data-testid={`widget-expand-${id}`}
-                className={`inline-flex h-[28px] w-[28px] items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-opacity duration-[180ms] cursor-pointer ${
-                  hovered
-                    ? 'opacity-100 pointer-events-auto'
-                    : 'opacity-0 pointer-events-none group-hover/card:opacity-100 group-hover/card:pointer-events-auto group-focus-within/card:opacity-100 group-focus-within/card:pointer-events-auto'
-                }`}
-              >
-                {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              </motion.button>
+                icon={<HugeiconsIcon icon={expanded ? Minimize01Icon : Maximize01Icon} />}
+              />
             )}
-            {(!needsFold || !hovered) && (
-              <span className="text-[11px] text-[var(--text-secondary)]">{relativeTimeLabel(updatedAt)}</span>
+            <span className="text-[11px] text-[var(--text-secondary)]">{relativeTimeLabel(updatedAt)}</span>
+            {onDismiss && dismissible && (
+              <Button
+                type="button"
+                size="sm"
+                material="clear"
+                className="w-8 !px-0"
+                onClick={() => onDismiss(id)}
+                aria-label="Dismiss panel"
+                data-testid={`widget-dismiss-${id}`}
+                icon={<MarkCloseIcon size={14} />}
+              />
             )}
           </div>
         </div>
 
-        {/* Widget TSX Body with Hark 36px feathered fade mask + [data-feather-blur] */}
+        {/* Widget TSX Body with feathered fold: height animates on the 200ms scene clock, not a spring. */}
         <motion.div
           ref={bodyRef}
-          layout
-          animate={{ maxHeight: isFolded ? 360 : 2400 }}
-          transition={{ type: 'spring', stiffness: 168, damping: 23 }}
-          className={`relative px-4 pb-3.5 ${isFolded ? 'overflow-hidden' : ''}`}
+          initial={false}
+          animate={{ height: isFolded ? WIDGET_FOLD_HEIGHT_PX : 'auto' }}
+          transition={reduceMotion ? { duration: 0 } : { duration: DUR.scene, ease: EASE_SCENE }}
+          className="relative min-w-0 max-w-full overflow-hidden px-4 pb-3.5"
+          aria-busy={!Compiled && !compileError ? true : undefined}
           style={{
             '--peek': hovered ? 0.76 : 1,
-            maskImage: isFolded
-              ? 'linear-gradient(to bottom, black 0, black calc(100% - 36px * var(--peek, 1)), rgba(0,0,0,0) 100%)'
-              : undefined,
-            WebkitMaskImage: isFolded
-              ? 'linear-gradient(to bottom, black 0, black calc(100% - 36px * var(--peek, 1)), rgba(0,0,0,0) 100%)'
-              : undefined,
+            maskImage: isFolded ? 'linear-gradient(to bottom, black 0, black calc(100% - ' + WIDGET_FOLD_FEATHER_PX + 'px * var(--peek, 1)), rgba(0,0,0,0) 100%)' : undefined,
+            WebkitMaskImage: isFolded ? 'linear-gradient(to bottom, black 0, black calc(100% - ' + WIDGET_FOLD_FEATHER_PX + 'px * var(--peek, 1)), rgba(0,0,0,0) 100%)' : undefined,
           } as React.CSSProperties}
         >
-          <WidgetErrorBoundary fallbackTitle={presentation.fallback.title} fallbackText={presentation.fallback.text}>
-            <Compiled
-              onAction={onAction}
-              environment={environment}
-              contentHorizontalPadding={16}
-              widgetStyle={styleLookup}
-              widgetState={localState}
-              setWidgetState={handleSetWidgetState}
-            />
-          </WidgetErrorBoundary>
+          <div ref={contentRef} className="min-w-0 max-w-full">
+            <WidgetErrorBoundary fallbackTitle={presentation.fallback.title} fallbackText={presentation.fallback.text}>
+              {Compiled ? (
+                <Compiled
+                  onAction={onAction}
+                  environment={environment}
+                  contentHorizontalPadding={16}
+                  widgetStyle={styleLookup}
+                  widgetState={localState}
+                  setWidgetState={handleSetWidgetState}
+                />
+              ) : compileError ? (
+                <div role="alert" data-testid={`widget-error-${id}`} className="min-w-0 p-3 text-xs text-[var(--text-secondary)]">
+                  <div className="font-medium text-[var(--text-primary)]">{presentation.fallback.title}</div>
+                  <div className="mt-1 break-words">{presentation.fallback.text}</div>
+                  <div data-testid={`widget-compile-error-${id}`} className="mt-1 break-words font-mono text-[11px] leading-[16px]">
+                    {compileError}
+                  </div>
+                </div>
+              ) : (
+                <div role="status" data-testid={`widget-skeleton-${id}`} aria-label="Loading widget" className="space-y-2 p-3" style={{ minHeight: WIDGET_SKELETON_MIN_HEIGHT_PX }}>
+                  <div className="mark-shimmer-surface relative h-4 w-3/4 overflow-hidden rounded-md bg-[var(--panel-skeleton-fill)]" />
+                  <div className="mark-shimmer-surface relative h-12 w-full overflow-hidden rounded-[12px] bg-[var(--panel-skeleton-fill)]" />
+                </div>
+              )}
+            </WidgetErrorBoundary>
+          </div>
 
           {isFolded && (
-            <>
-              <div
-                data-feather-blur=""
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[36px] backdrop-blur-[1.5px] transition-opacity duration-200 opacity-100"
-              />
-              <button
-                type="button"
-                onClick={() => setExpanded(true)}
-                aria-label="Expand panel"
-                className="absolute inset-x-0 bottom-0 h-[36px] w-full cursor-pointer bg-transparent"
-              />
-            </>
+            <div
+              data-feather-blur=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[36px]"
+              style={{
+                // Low tier drops backdrop blur entirely (perf.ts reduceTransparency); otherwise the shared --fx-glass feather token, 1.5px fallback.
+                backdropFilter: perf.reduceTransparency ? 'none' : 'var(--fx-glass-feather-blur, blur(1.5px))',
+                WebkitBackdropFilter: perf.reduceTransparency ? 'none' : 'var(--fx-glass-feather-blur, blur(1.5px))',
+              } as React.CSSProperties}
+            />
           )}
         </motion.div>
 
         {/* Footer actions */}
-        {presentation.actions && presentation.actions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--stroke-secondary)] px-4 py-2.5">
-            {presentation.actions.map((act) => (
-              <motion.button
-                key={act.id}
+        {(isFolded || (presentation.actions && presentation.actions.length > 0)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--stroke-secondary)] px-4 py-2.5">
+            {presentation.actions && presentation.actions.length > 1 ? (
+              <ButtonGroup size="sm" material="clear" aria-label="Panel actions">
+                {presentation.actions.map((act) => (
+                  <ButtonGroupItem
+                    key={act.id}
+                    onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
+                  >
+                    {act.label}
+                  </ButtonGroupItem>
+                ))}
+              </ButtonGroup>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {presentation.actions?.map((act) => (
+                  <Button
+                    key={act.id}
+                    type="button"
+                    size="sm"
+                    material="clear"
+                    onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
+                  >
+                    {act.label}
+                  </Button>
+                ))}
+              </div>
+            )}
+
+            {isFolded && (
+              <Button
                 type="button"
-                whileTap={{ scale: 0.97 }}
-                onClick={() => onAction(act.url ? 'open_url' : 'prompt', { prompt: act.prompt, url: act.url })}
-                className="rounded-lg bg-[var(--fill-tertiary)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer transition-colors duration-150"
+                size="sm"
+                material="clear"
+                icon={<HugeiconsIcon icon={Maximize01Icon} />}
+                onClick={() => setExpanded(true)}
+                aria-label="Expand panel content"
               >
-                {act.label}
-              </motion.button>
-            ))}
+                Expand
+              </Button>
+            )}
           </div>
         )}
-      </Squircle>
+      </div>
     </motion.div>
   );
 };

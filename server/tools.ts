@@ -52,7 +52,7 @@ export async function unfurlUrl(rawUrl: string): Promise<LinkUnfurl> {
     const res = await fetch(parsed.toString(), {
       signal: controller.signal,
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; LarkBot/1.0)',
+        'User-Agent': 'Mozilla/5.0 (compatible; MarkBot/1.0)',
         Accept: 'text/html,application/xhtml+xml',
       },
     });
@@ -187,7 +187,7 @@ export async function fetchGitHubRepo(ownerRepo: string): Promise<{ name: string
     const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(`https://api.github.com/repos/${cleaned}`, {
       signal: controller.signal,
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LarkBot/1.0' },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MarkBot/1.0' },
     });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -210,7 +210,7 @@ export async function searchWebSummary(query: string): Promise<{ heading: string
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
     const url = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(query.trim())}`;
-    const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'LarkBot/1.0' } });
+    const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'MarkBot/1.0' } });
     clearTimeout(timer);
     if (res.ok) {
       const j = await res.json();
@@ -253,7 +253,7 @@ export function validateWidgetTsx(body: string): { ok: true; compiled: string } 
   const trimmed = body.trim();
   if (!trimmed) return { ok: false, error: 'Widget TSX must not be empty' };
   const wrapped = `
-function LarkRemoteWidget(props) {
+function MarkRemoteWidget(props) {
   const { onAction, environment, contentHorizontalPadding, widgetStyle, widgetState, setWidgetState } = props;
   return (
     ${trimmed}
@@ -262,7 +262,7 @@ function LarkRemoteWidget(props) {
 `;
   try {
     const out = transform(wrapped, {
-      filePath: 'LarkRemoteWidget.tsx',
+      filePath: 'MarkRemoteWidget.tsx',
       jsxRuntime: 'classic',
       production: true,
       transforms: ['typescript', 'jsx'],

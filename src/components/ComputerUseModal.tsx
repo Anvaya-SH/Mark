@@ -1,12 +1,20 @@
-import React from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { AlertTriangle, ShieldAlert, ShieldCheck, X } from 'lucide-react';
-import { Squircle } from './Squircle';
+import React, { useEffect, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { Alert02Icon, Shield01Icon, Shield02Icon } from '@hugeicons/core-free-icons';
+import { Button } from './ui/Button';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from './ui/overlays';
 
 interface HostControlConfirmModalProps {
   open: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
 }
 
 export const HostControlConfirmModal: React.FC<HostControlConfirmModalProps> = ({
@@ -14,90 +22,108 @@ export const HostControlConfirmModal: React.FC<HostControlConfirmModalProps> = (
   onCancel,
   onConfirm,
 }) => {
+  const [confirming, setConfirming] = useState(false);
+
+  // Fresh state each time the dialog opens; a second click while the
+  // enable request is in flight must not re-fire the confirmation.
+  useEffect(() => {
+    if (open) setConfirming(false);
+  }, [open]);
+
+  // Restore focus to whatever opened the dialog (shared DialogContent
+  // neither focuses nor restores — see the out-of-slice report).
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      if (previous && document.contains(previous)) previous.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  const handleConfirm = async () => {
+    if (confirming) return;
+    setConfirming(true);
+    try {
+      await onConfirm();
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  // Keep Tab cycling inside this high-privilege panel until the shared
+  // dialog primitive traps focus itself.
+  const trapTab = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Tab') return;
+    const focusables = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => el.getClientRects().length > 0);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-md p-4"
-          data-testid="host-control-confirm-modal"
-          onClick={onCancel}
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px]"
+    <Dialog alert open={open} onOpenChange={(next) => { if (!next && !confirming) onCancel(); }}>
+      <DialogContent
+        className="w-[min(92vw,440px)] !max-w-none"
+        data-testid="host-control-confirm-modal"
+        aria-label="Enable Full Host Computer Control"
+        aria-describedby="host-control-warning host-control-audit-note"
+        onKeyDown={trapTab}
+      >
+        <div className="flex items-center gap-3">
+          <div aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-600 dark:text-amber-400">
+            <HugeiconsIcon icon={Shield01Icon} className="size-5" />
+          </div>
+          <div>
+            <DialogTitle>Enable Full Host Computer Control?</DialogTitle>
+            <DialogDescription>
+              High-privilege desktop automation permission — gated, audited, and revocable
+            </DialogDescription>
+          </div>
+        </div>
+
+        <div id="host-control-warning" className="mt-4 rounded-2xl border border-amber-500/25 bg-amber-500/10 p-3.5 text-[13px] leading-relaxed text-[var(--text-primary)]">
+          <div className="flex items-start gap-2">
+            <span aria-hidden="true" className="mt-0.5 inline-flex shrink-0 text-amber-600 dark:text-amber-400">
+              <HugeiconsIcon icon={Alert02Icon} className="size-4" />
+            </span>
+            <span>
+              When enabled, Mark may <strong>see your screen</strong> and — only in windows it positively identifies as its own — <strong>focus, click and type</strong>. Elsewhere computer use stays read-only: Host Control does not give unrestricted control of other apps, your personal browser, or Full Access shell and file powers.
+            </span>
+          </div>
+        </div>
+
+        <p id="host-control-audit-note" className="mt-3 text-[12px] text-[var(--text-secondary)]">
+          Every computer-use action is recorded in the local audit log (action and outcome only), and you can revoke access or trigger Emergency Stop at any time.
+        </p>
+        <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+          The agent browser is unchanged: it uses its own isolated profile, separate from your personal browser, and pauses for CAPTCHAs and verification for you to complete — Mark never solves them.
+        </p>
+
+        <DialogFooter>
+          <DialogClose variant="quiet" autoFocus disabled={confirming} onClick={onCancel} data-testid="host-control-cancel-btn">
+            Keep Off
+          </DialogClose>
+          <Button
+            type="button"
+            size="md"
+            material="tinted"
+            className="bg-amber-500 text-black font-semibold"
+            icon={<HugeiconsIcon icon={Shield02Icon} />}
+            disabled={confirming}
+            onClick={() => void handleConfirm()}
+            data-testid="host-control-confirm-btn"
           >
-            <Squircle radius={24} className="glass-solid modeT p-6 shadow-2xl">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
-                    <ShieldAlert className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-[16px] font-semibold text-[var(--text-primary)]">
-                      Enable Full Host Computer Control?
-                    </h3>
-                    <p className="text-[12px] text-[var(--text-secondary)]">
-                      High-privilege desktop automation permission
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onCancel}
-                  aria-label="Close confirmation"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="mt-4 rounded-2xl border border-amber-500/25 bg-amber-500/10 p-3.5 text-[13px] leading-relaxed text-[var(--text-primary)]">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                  <span>
-                    When enabled, Lark will be able to <strong>see your screen</strong> (<code className="font-mono text-[12px]">grim</code>),{' '}
-                    <strong>focus windows</strong> (<code className="font-mono text-[12px]">hyprctl</code>),{' '}
-                    <strong>click &amp; type</strong> (<code className="font-mono text-[12px]">ydotool</code>/<code className="font-mono text-[12px]">wtype</code>),
-                    and <strong>run apps</strong> across your whole computer.
-                  </span>
-                </div>
-              </div>
-
-              <p className="mt-3 text-[12px] text-[var(--text-secondary)]">
-                Every action is recorded in the local audit log, and you can revoke access or trigger Emergency Stop at any time.
-              </p>
-
-              <div className="mt-5 flex items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={onCancel}
-                  data-testid="host-control-cancel-btn"
-                  className="rounded-full bg-[var(--fill-tertiary)] px-4 py-2 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] cursor-pointer"
-                >
-                  Keep Off
-                </button>
-                <button
-                  type="button"
-                  onClick={onConfirm}
-                  data-testid="host-control-confirm-btn"
-                  className="inline-flex items-center gap-1.5 rounded-full bg-amber-500 px-4 py-2 text-[13px] font-semibold text-black hover:opacity-90 cursor-pointer"
-                >
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>Allow Host Control</span>
-                </button>
-              </div>
-            </Squircle>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+            {confirming ? 'Enabling…' : 'Allow Host Control'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 };

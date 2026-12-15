@@ -1,28 +1,34 @@
 import React, { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { sceneTransition, overlayInTransition, overlayOutTransition } from '../lib/motion';
+import { usePerf } from '../lib/perf';
 import type {
   HomeCard,
   HomeCardsResponse,
   ProactivityCardPayload,
   ResolvedTheme,
 } from '@shared/types';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  Cloud,
-  CloudFog,
-  CloudRain,
-  Sun,
-  GitBranch,
-  Plus,
-  X,
-  RefreshCw,
-  ArrowUp,
-  Sparkles,
-  Loader2,
-  Check,
-  AudioLines,
-} from 'lucide-react';
-import { Squircle } from './Squircle';
+  CloudIcon,
+  GitBranchIcon,
+  Mic01Icon,
+  RainIcon,
+  Sun01Icon,
+} from '@hugeicons/core-free-icons';
+import {
+  MarkCheckIcon,
+  MarkCloseIcon,
+  MarkPlusIcon,
+  MarkRefreshIcon,
+  MarkSendIcon,
+  MarkSparkleIcon,
+} from './MarkIcons';
+import { Button } from './ui/Button';
+import { Input } from './ui/fields';
 import { WidgetCard } from './WidgetRuntime';
+import { AgentBrowserView } from './AgentBrowserView';
+import { api } from '../lib/api';
 
 interface HomeRailProps {
   open: boolean;
@@ -34,7 +40,9 @@ interface HomeRailProps {
   onSendPromptToChat: (prompt: string) => void;
   onRetryLocation: () => void;
   onExpandHome: () => void;
+  onCollapseHome: () => void;
   onStartConversation?: () => void;
+  onOpenBrowser?: () => void;
   creatingPanel?: boolean;
   onCreatingChange?: (creating: boolean) => void;
   pendingPanelSkeletons?: Array<{ id: string; title?: string }>;
@@ -46,7 +54,7 @@ interface HomeRailProps {
   ) => void;
 }
 
-const HARK_PANEL_EXAMPLES = [
+const MARK_PANEL_EXAMPLES = [
   { text: 'Time my commute' },
   { text: 'Track my package' },
   { text: 'Track my workouts' },
@@ -54,21 +62,12 @@ const HARK_PANEL_EXAMPLES = [
 ];
 
 function WeatherGlyph({ code }: { code: number }) {
-  if (code >= 61 && code <= 82) return <CloudRain className="h-[18px] w-[18px] text-[var(--text-secondary)]" />;
-  if (code === 45 || code === 48) return <CloudFog className="h-[18px] w-[18px] text-[var(--text-secondary)]" />;
-  if (code <= 1) return <Sun className="h-[18px] w-[18px] text-[var(--text-secondary)]" />;
-  return <Cloud className="h-[18px] w-[18px] text-[var(--text-secondary)]" />;
+  if (code >= 61 && code <= 82) return <HugeiconsIcon icon={RainIcon} className="size-[18px] text-[var(--text-secondary)]" />;
+  if (code <= 1) return <HugeiconsIcon icon={Sun01Icon} size={18} className="text-[var(--text-secondary)]" />;
+  return <HugeiconsIcon icon={CloudIcon} className="size-[18px] text-[var(--text-secondary)]" />;
 }
 
-const LarkCrescentMark: React.FC = () => (
-  <span className="mx-1.5 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shadow-xs align-text-bottom">
-    <svg viewBox="0 0 16 16" className="h-3 w-3 fill-current" aria-hidden="true">
-      <path d="M9.8 2.2a5.8 5.8 0 1 0 4 9.9 4.9 4.9 0 0 1-4-9.9z" />
-    </svg>
-  </span>
-);
-
-const LiveClockCollapsed: React.FC<{ onClick: () => void }> = ({ onClick }) => {
+const LiveClockCollapsed: React.FC<{ onClick: () => void; reduced: boolean }> = ({ onClick, reduced }) => {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 10000);
@@ -81,34 +80,39 @@ const LiveClockCollapsed: React.FC<{ onClick: () => void }> = ({ onClick }) => {
 
   return (
     <motion.div
-      initial={{ opacity: 0, x: -16, filter: 'blur(6px)' }}
-      animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-      exit={{ opacity: 0, x: -12, filter: 'blur(4px)' }}
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-      className="pointer-events-none fixed inset-y-0 left-0 z-20 hidden md:flex flex-col justify-center items-start pl-[36px] lg:pl-[64px] select-none"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={reduced ? { duration: 0 } : sceneTransition()}
+      className="pointer-events-none fixed inset-y-0 left-0 z-20 hidden min-[960px]:flex flex-col justify-center items-start pl-[36px] min-[1100px]:pl-[64px] select-none"
     >
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={onClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onClick();
+          }
+        }}
         data-testid="home-collapsed-clock"
-        title="Open Home"
-        className="pointer-events-auto cursor-pointer bg-transparent border-0 p-0 text-left whitespace-nowrap transition-opacity duration-200 hover:opacity-75 active:scale-[0.99]"
+        aria-label="Open Home"
+        className="pointer-events-auto cursor-pointer text-left whitespace-nowrap text-[var(--text-90)] transition-[opacity,color] duration-150 hover:opacity-75 motion-reduce:transition-none"
       >
-        <div className="text-[38px] lg:text-[48px] font-normal leading-none tracking-[-0.02em] tabular-nums text-[var(--text-90)] transition-colors duration-1000">
+        <div className="text-[44px] lg:text-[48px] font-normal leading-[1] tracking-[-0.02em] tabular-nums">
           {weekday}
         </div>
-        <div className="text-[38px] lg:text-[48px] font-normal leading-none tracking-[-0.02em] tabular-nums text-[var(--text-90)] transition-colors duration-1000">
+        <div className="text-[44px] lg:text-[48px] font-normal leading-[1] tracking-[-0.02em] tabular-nums">
           {monthDay}
         </div>
-        <div className="text-[38px] lg:text-[48px] font-normal leading-none tracking-[-0.02em] tabular-nums text-[var(--text-90)] transition-colors duration-1000">
+        <div className="text-[44px] lg:text-[48px] font-normal leading-[1] tracking-[-0.02em] tabular-nums">
           {timeStr}
         </div>
-      </button>
+      </div>
     </motion.div>
   );
 };
-
-const HARK_EASE = [0.2, 0.9, 0.3, 1.08] as const;
 
 export const HomeRail: React.FC<HomeRailProps> = ({
   open,
@@ -120,13 +124,25 @@ export const HomeRail: React.FC<HomeRailProps> = ({
   onSendPromptToChat,
   onRetryLocation,
   onExpandHome,
+  onCollapseHome,
   onStartConversation,
+  onOpenBrowser,
   creatingPanel: controlledCreating,
   onCreatingChange,
   pendingPanelSkeletons = [],
   onCancelSkeleton,
   onWidgetAction,
 }) => {
+  const prefersReduced = useReducedMotion();
+  const reduced = usePerf().reduceMotion || Boolean(prefersReduced);
+  // Keep panels alive through the slide, then release widget effects offscreen.
+  const [panelsMounted, setPanelsMounted] = useState(open);
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    if (open || reduced) setPanelsMounted(open);
+    if (!open) setScrolled(false);
+  }, [open, reduced]);
+
   const [internalCreating, setInternalCreating] = useState(false);
   const creating = controlledCreating !== undefined ? controlledCreating : internalCreating;
   const setCreating = (next: boolean) => {
@@ -137,9 +153,37 @@ export const HomeRail: React.FC<HomeRailProps> = ({
   const [panelPrompt, setPanelPrompt] = useState('');
   const [panelBusy, setPanelBusy] = useState(false);
   const [exampleIdx, setExampleIdx] = useState(0);
-  const [exampleSpinCount, setExampleSpinCount] = useState(0);
   const [weatherRefreshing, setWeatherRefreshing] = useState(false);
   const [optimisticWorking, setOptimisticWorking] = useState<Record<string, boolean>>({});
+  const [agentBrowserActive, setAgentBrowserActive] = useState(false);
+  const [agentBrowserMode, setAgentBrowserMode] = useState<string | null>(null);
+
+  // While the agent (or user) is driving the agent browser, show its mini preview here in Home.
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    let pending = false;
+    const load = () => {
+      if (document.hidden || pending) return;
+      pending = true;
+      api.getAgentBrowserStatus()
+        .then((s) => {
+          if (!alive) return;
+          setAgentBrowserActive(Boolean(s.active));
+          setAgentBrowserMode(s.mode ?? null);
+        })
+        .catch(() => {})
+        .finally(() => { pending = false; });
+    };
+    load();
+    const id = setInterval(load, 3000);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      alive = false;
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [open]);
 
   const proactivityCards = (data?.cards || []).filter((c) => c.kind === 'proactivity_card');
   const widgetCards = (data?.cards || []).filter((c) => c.kind === 'widget' && c.presentation);
@@ -147,7 +191,7 @@ export const HomeRail: React.FC<HomeRailProps> = ({
   const examples =
     data?.createExamples?.examples && data.createExamples.examples.length > 0
       ? data.createExamples.examples
-      : HARK_PANEL_EXAMPLES;
+      : MARK_PANEL_EXAMPLES;
   const activeExample = examples[exampleIdx % examples.length];
 
   useEffect(() => {
@@ -157,16 +201,17 @@ export const HomeRail: React.FC<HomeRailProps> = ({
   }, [weather, weatherRefreshing]);
 
   useEffect(() => {
-    if (!creating) return;
+    if (!creating && !open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setCreating(false);
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (creating) setCreating(false);
+      else if (!document.querySelector('[role="dialog"], [role="menu"]')) {
+        onCollapseHome();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [creating]);
+  }, [creating, open, onCollapseHome]);
 
   const handleRetryLocation = () => {
     setWeatherRefreshing(true);
@@ -186,380 +231,268 @@ export const HomeRail: React.FC<HomeRailProps> = ({
     }
   };
 
-  const weatherPanelIdx = proactivityCards.length;
-  const skeletonBaseIdx = weatherPanelIdx + (weather ? 1 : 0);
-  const widgetBaseIdx = skeletonBaseIdx + pendingPanelSkeletons.length;
-  const createPanelIdx = widgetBaseIdx + widgetCards.length;
-
   return (
     <AnimatePresence initial={false} mode="sync">
-      {!open ? (
-        <LiveClockCollapsed key="collapsed-clock" onClick={onExpandHome} />
-      ) : (
-        <motion.aside
-          key="home-rail"
-          data-testid="home-rail"
-          initial={{ opacity: 0, x: -18 }}
-          animate={{
-            opacity: 1,
-            x: 0,
-            transition: { duration: 0.22, ease: HARK_EASE },
-          }}
-          exit={{
-            opacity: 0,
-            x: -16,
-            transition: { duration: 0.16, ease: [0.4, 0, 1, 1] },
-          }}
-          className="lark-scroll pointer-events-auto fixed top-0 bottom-0 left-0 z-20 w-[340px] lg:w-[360px] xl:w-[420px] max-w-[90vw] overflow-y-auto px-[16px] pt-[84px] pb-8 border-r border-[var(--stroke-primary)] bg-[var(--rail-scrim)] backdrop-blur-[18px]"
-        >
-          <div className="flex flex-col gap-[12px]">
-            {/* Proactivity Action Cards (width 388px on xl, 24px squircle, 94px min-height) */}
-            <AnimatePresence initial={false}>
-              {proactivityCards.map((card, idx) => {
-                const p = card.payload as ProactivityCardPayload;
-                if (!p) return null;
-                const isWorking = card.taskState === 'working' || Boolean(optimisticWorking[card.id]);
-                const isDone = !isWorking && card.taskState === 'done';
-                const verb = isWorking
-                  ? p.working?.action || (p.action === 'Fix' ? 'Fixing' : 'Working')
-                  : isDone
-                    ? p.done?.action || 'Done'
-                    : p.action;
-                const sentence = isWorking
-                  ? p.working?.sentence || p.sentence
-                  : isDone
-                    ? p.done?.sentence || p.sentence
-                    : p.sentence;
-                const primaryBtn = p.buttons?.[0];
-                const hasLarkMark = /lark/i.test(sentence);
+      {open && (
+        <motion.div
+          key="home-backdrop"
+          aria-hidden="true"
+          className="fixed inset-0 z-10 bg-[var(--rail-scrim)] md:hidden"
+          onClick={onCollapseHome}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={reduced ? { duration: 0 } : sceneTransition()}
+        />
+      )}
+      {!open && (
+        <LiveClockCollapsed key="collapsed-clock" reduced={reduced} onClick={onExpandHome} />
+      )}
+      <div
+        key="home-header-backdrop"
+        aria-hidden="true"
+        className={`home-header-backdrop home-scene lite-blur pointer-events-none fixed left-0 top-0 z-30 h-[123px] w-full sm:h-[67px] md:w-[340px] lg:w-[360px] xl:w-[420px] ${open && scrolled ? 'opacity-100' : 'opacity-0'}`}
+      />
+      <aside
+        key="home-rail"
+        aria-label="Home"
+        data-testid={open ? 'home-rail' : undefined}
+        inert={!open || creating}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 12)}
+        onTransitionEnd={(e) => {
+          if (!open && e.target === e.currentTarget && e.propertyName === 'translate') setPanelsMounted(false);
+        }}
+        className={`home-scene mark-scroll fixed inset-y-0 left-0 z-20 w-[340px] lg:w-[360px] xl:w-[420px] max-w-[90vw] overflow-y-auto overscroll-contain px-4 pt-[136px] pb-8 sm:pt-[84px] transition-[translate] duration-200 [transition-timing-function:var(--ease-scene)] ${open ? 'translate-x-0' : '-translate-x-full'}`}
+      >
+        {(open || panelsMounted) && (
+          <div className="flex flex-col gap-3">
+            {/* Proactivity Action Cards (flat panel containers with premium action controls) */}
+            {proactivityCards.map((card) => {
+              const p = card.payload as ProactivityCardPayload;
+              if (!p) return null;
+              const isWorking = card.taskState === 'working' || Boolean(optimisticWorking[card.id]);
+              const isDone = !isWorking && card.taskState === 'done';
+              const primaryBtn = p.buttons?.[0];
+              const task = primaryBtn?.type === 'task' ? primaryBtn : undefined;
+              const state = isWorking ? p.working ?? task?.working : isDone ? p.done ?? task?.done : undefined;
+              const verb = state?.action || (isWorking ? 'Working' : isDone ? 'Done' : p.action);
+              const sentence = state?.sentence || p.sentence;
 
-                return (
-                  <motion.div
-                    key={card.id}
-                    layout
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{
-                      opacity: 1,
-                      y: 0,
-                      transition: {
-                        duration: 0.24,
-                        ease: HARK_EASE,
-                        delay: idx * 0.035,
-                        layout: { duration: 0.24, ease: [0.16, 1, 0.3, 1] },
-                      },
-                    }}
-                    exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.16 } }}
-                    className="group relative"
-                  >
-                    <Squircle
-                      radius={24}
-                      className={`glass-regular modeT pr-[16px] pl-[22px] hover:bg-[var(--hover-wash)] transition-all duration-[180ms] flex items-center ${
-                        isWorking ? 'min-h-[66px] pt-[12px] pb-[13px]' : 'min-h-[94px] pt-[17px] pb-[19px]'
-                      }`}
+              const runCardAction = async () => {
+                if (!primaryBtn || isWorking) return;
+                if (primaryBtn.type === 'open_url') {
+                  window.open(primaryBtn.url, '_blank', 'noopener');
+                  return;
+                }
+                setOptimisticWorking((prev) => ({ ...prev, [card.id]: true }));
+                try {
+                  if (primaryBtn.type === 'prompt') {
+                    await onTriggerCardAction(card.id, { prompt: primaryBtn.prompt });
+                  } else {
+                    await onTriggerCardAction(card.id, { task: primaryBtn.task });
+                  }
+                } finally {
+                  setOptimisticWorking((prev) => {
+                    const next = { ...prev };
+                    delete next[card.id];
+                    return next;
+                  });
+                }
+              };
+
+              return (
+                <div
+                  key={card.id}
+                  data-testid={`proactivity-card-${card.id}`}
+                  className="surface-panel rounded-[24px] p-4"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Button
+                      size="sm"
+                      material={isDone ? 'tinted' : 'clear'}
+                      className={`min-h-11 max-w-[45%] !px-3 ${isDone ? '' : 'bg-[var(--text-10)] hover:bg-[var(--text-15)]'}`}
+                      disabled={!primaryBtn || isWorking}
+                      aria-busy={isWorking}
+                      icon={isDone ? <MarkCheckIcon size={14} /> : undefined}
+                      onClick={runCardAction}
                     >
-                      {card.placement?.dismissible && (
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.9 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDismissCard(card.id);
-                          }}
-                          aria-label="Dismiss card"
-                          className="absolute top-3 right-3 hidden h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 group-hover:flex cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </motion.button>
-                      )}
-
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.97 }}
-                        transition={{ duration: 0.14, ease: HARK_EASE }}
-                        onClick={() => {
-                          if (!primaryBtn || isWorking) return;
-                          if (primaryBtn.type === 'open_url') {
-                            window.open(primaryBtn.url, '_blank', 'noopener');
-                          } else {
-                            setOptimisticWorking((prev) => ({ ...prev, [card.id]: true }));
-                            const pAction =
-                              primaryBtn.type === 'prompt'
-                                ? onTriggerCardAction(card.id, { prompt: primaryBtn.prompt })
-                                : onTriggerCardAction(card.id, { task: primaryBtn.task });
-                            Promise.resolve(pAction).finally(() => {
-                              setOptimisticWorking((prev) => {
-                                const next = { ...prev };
-                                delete next[card.id];
-                                return next;
-                              });
-                            });
-                          }
-                        }}
-                        className="w-full text-left cursor-pointer"
-                        data-testid={`proactivity-card-${card.id}`}
-                      >
-                        <div className="text-[14px] leading-[1.45] text-[var(--text-primary)]">
-                          <span
-                            className="mr-2 -ml-1.5 inline-flex min-w-[34px] h-[31px] items-center justify-center gap-1 rounded-[8px] px-2.5 text-[13.5px] font-medium text-[var(--text-primary)] border border-[var(--stroke-primary)] align-baseline transition-all duration-[60ms] group-hover:brightness-110"
-                            style={{ backgroundColor: theme === 'light' ? 'rgba(255, 255, 255, 0.92)' : 'var(--badge-bg)' }}
-                          >
-                            {isWorking && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                            {isDone && <Check className="h-3.5 w-3.5 text-emerald-400" />}
-                            {verb}
-                          </span>
-                          {hasLarkMark ? (
-                            <>
-                              <span>me the</span>
-                              <LarkCrescentMark />
-                              <span>{sentence.replace(/^me the\s*/i, '')}</span>
-                            </>
+                      <span className="truncate">{verb}</span>
+                    </Button>
+                    <div className="min-w-0 flex-1 pt-1.5 text-[15px] leading-5 [overflow-wrap:anywhere]">
+                      {sentence}
+                      {p.reason && (
+                        <div className="mt-2 flex items-center gap-1.5 text-[13px] leading-[18px] text-[var(--text-60)]">
+                          {p.brand?.name === 'GitHub' ? (
+                            <HugeiconsIcon icon={GitBranchIcon} size={14} className="shrink-0" />
                           ) : (
-                            <span>{sentence}</span>
+                            <MarkSparkleIcon size={14} className="shrink-0" />
                           )}
+                          <span className="line-clamp-2" title={p.reason}>{p.reason}</span>
                         </div>
-
-                        {p.reason && (
-                          <div className="mt-2 flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
-                            {p.brand?.name === 'GitHub' ? (
-                              <GitBranch className="h-3.5 w-3.5 opacity-75" />
-                            ) : (
-                              <Sparkles className="h-3.5 w-3.5 opacity-75" />
-                            )}
-                            <span className="truncate">{p.reason}</span>
-                          </div>
-                        )}
-                      </motion.button>
-                    </Squircle>
-                  </motion.div>
-                );
-              })}
-            </AnimatePresence>
-
-            {/* Weather Card (height 212-218px, radius 24px, tiles ~68px height) */}
-            {weather && (
-              <motion.div
-                layout
-                initial={{ opacity: 0, y: 8 }}
-                animate={{
-                  opacity: 1,
-                  y: 0,
-                  transition: { duration: 0.24, ease: HARK_EASE, delay: weatherPanelIdx * 0.035 },
-                }}
-                transition={{ layout: { duration: 0.26, ease: HARK_EASE } }}
-              >
-                <Squircle radius={24} className="glass-regular modeT min-h-[218px] p-[16px]" data-testid="home-weather-card">
-                  <div className="mb-[14px] flex h-[20px] items-center gap-2">
-                    <WeatherGlyph code={weather.code} />
-                    <span className="text-[14px] font-medium text-[var(--text-primary)]">{weather.place}</span>
-                  </div>
-
-                  <div className="relative grid grid-cols-3 gap-[6px]">
-                    <div className="h-[68px] rounded-[12px] bg-[var(--cell-bg)] px-[12px] py-[8px] flex flex-col justify-between hover:bg-[var(--hover-wash)] transition-colors duration-150">
-                      <div className="text-[12px] text-[var(--text-secondary)] truncate">{weather.condition}</div>
-                      <div className="text-[20px] font-medium tracking-tight text-[var(--text-primary)] tabular-nums leading-tight">
-                        {weather.tempC}°C
-                      </div>
+                      )}
                     </div>
-                    <div className="h-[68px] rounded-[12px] bg-[var(--cell-bg)] px-[12px] py-[8px] flex flex-col justify-between hover:bg-[var(--hover-wash)] transition-colors duration-150">
-                      <div className="text-[12px] text-[var(--text-secondary)] truncate">Feels like</div>
-                      <div className="text-[20px] font-medium tracking-tight text-[var(--text-primary)] tabular-nums leading-tight">
-                        {weather.feelsLikeC}°
-                      </div>
-                    </div>
-                    <div className="h-[68px] rounded-[12px] bg-[var(--cell-bg)] px-[12px] py-[8px] flex flex-col justify-between hover:bg-[var(--hover-wash)] transition-colors duration-150">
-                      <div className="text-[12px] text-[var(--text-secondary)] truncate">Sunset</div>
-                      <div className="text-[17px] font-medium text-[var(--text-primary)] tabular-nums whitespace-nowrap leading-tight pb-0.5">
-                        {weather.sunsetTime}
-                      </div>
-                    </div>
-                    {weatherRefreshing && (
-                      <div
-                        aria-hidden="true"
-                        className="hark-shimmer-pulse pointer-events-none absolute inset-0 rounded-[12px]"
-                        style={{ backgroundColor: 'var(--text-20)' }}
+                    {card.placement?.dismissible && (
+                      <Button
+                        bare
+                        size="sm"
+                        className="-mr-1 min-h-11 min-w-11 !px-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        onClick={() => onDismissCard(card.id)}
+                        aria-label="Dismiss card"
+                        icon={<MarkCloseIcon size={14} />}
                       />
                     )}
                   </div>
+                </div>
+              );
+            })}
 
-                  <div className="mt-[14px] text-[12px] text-[var(--text-secondary)]">
-                    {weather.isApproximate ? 'Based on approximate location.' : 'Updated from live weather feed.'}
+            {weather && (
+              <section className="surface-panel rounded-[24px] p-4" aria-label="Weather" data-testid="home-weather-card">
+                <div className="flex items-center gap-3">
+                  <div className="text-[36px] leading-none tracking-tight tabular-nums">
+                    {weather.tempC}°<span className="text-[20px]">C</span>
                   </div>
-
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.97 }}
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[15px] font-medium" title={weather.place}>{weather.place}</div>
+                    <div className="flex items-center gap-1.5 text-[13px] text-[var(--text-60)]">
+                      <WeatherGlyph code={weather.code} />
+                      <span className="truncate" title={weather.condition}>{weather.condition}</span>
+                    </div>
+                  </div>
+                  <Button
+                    bare
+                    size="sm"
+                    className="-mr-1 min-h-11 min-w-11 !px-0 text-[var(--text-60)] hover:text-[var(--text-primary)]"
+                    icon={<MarkRefreshIcon size={14} />}
+                    aria-label="Refresh location"
+                    title="Refresh location"
+                    disabled={weatherRefreshing}
+                    aria-busy={weatherRefreshing}
                     onClick={handleRetryLocation}
                     data-testid="weather-retry-btn"
-                    className="mt-[12px] flex h-[34px] w-full items-center justify-center gap-1.5 rounded-[8px] bg-[var(--fill-tertiary)] border border-[var(--stroke-primary)] text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors duration-150 cursor-pointer"
-                  >
-                    <motion.span
-                      animate={weatherRefreshing ? { rotate: 360 } : { rotate: 0 }}
-                      transition={
-                        weatherRefreshing
-                          ? { duration: 0.9, repeat: Infinity, ease: 'linear' }
-                          : { duration: 0.2 }
-                      }
-                      className="inline-flex items-center justify-center"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5 opacity-75" />
-                    </motion.span>
-                    <span>{weather.isApproximate ? 'Try again' : 'Refresh location'}</span>
-                  </motion.button>
-                </Squircle>
-              </motion.div>
+                  />
+                </div>
+                <div className={`mt-4 flex flex-wrap gap-x-5 gap-y-1 text-[13px] tabular-nums text-[var(--text-60)] ${weatherRefreshing ? 'mark-shimmer-pulse' : ''}`}>
+                  <span>Feels like <span className="text-[var(--text-primary)]">{weather.feelsLikeC}°</span></span>
+                  <span>Sunset <span className="text-[var(--text-primary)]">{weather.sunsetTime}</span></span>
+                </div>
+                {weather.isApproximate && (
+                  <div className="mt-1 text-[12px] text-[var(--text-secondary)]">Approximate location</div>
+                )}
+              </section>
             )}
 
-            {/* Pending Home Panel Skeletons (right below Weather) */}
-            <AnimatePresence initial={false}>
-              {pendingPanelSkeletons.map((skel, sIdx) => (
-                <motion.div
-                  key={skel.id}
-                  layout
-                  initial={{ opacity: 0, y: 8, scale: 0.98 }}
-                  animate={{
-                    opacity: 1,
-                    y: 0,
-                    scale: 1,
-                    transition: { duration: 0.26, ease: HARK_EASE, delay: sIdx * 0.04 },
-                  }}
-                  exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }}
-                  className="group relative"
-                >
-                  <Squircle
-                    radius={22}
-                    data-testid="home-skeleton-panel"
-                    aria-label="Your new panel is being built."
-                    className="glass-regular modeT h-[160px] w-full p-4 flex flex-col justify-between"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-secondary)]" />
-                        <span className="text-[13px] font-medium text-[var(--text-secondary)]">
-                          {skel.title || 'Building panel…'}
-                        </span>
-                      </div>
-                      {onCancelSkeleton && (
-                        <button
-                          type="button"
-                          onClick={() => onCancelSkeleton(skel.id)}
-                          aria-label="Cancel panel build"
-                          className="hidden group-hover:flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                    <div className="space-y-2.5">
-                      <div className="hark-shimmer-pulse h-4 w-3/4 rounded-md bg-[var(--fill-tertiary)]" />
-                      <div className="hark-shimmer-pulse h-12 w-full rounded-[12px] bg-[var(--cell-bg)]" />
-                      <div className="hark-shimmer-pulse h-3 w-1/2 rounded-md bg-[var(--fill-tertiary)]" />
-                    </div>
-                  </Squircle>
-                </motion.div>
-              ))}
-            </AnimatePresence>
+            {/* Pending Home Panel Skeletons */}
+            {pendingPanelSkeletons.map((skel) => (
+              <div
+                key={skel.id}
+                data-testid="home-skeleton-panel"
+                aria-label="Your new panel is being built."
+                className="group relative rounded-[24px] surface-panel p-4 flex flex-col justify-between gap-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[var(--text-secondary)]">
+                    {skel.title || 'Building panel…'}
+                  </span>
+                  {onCancelSkeleton && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      bare
+                      className="min-h-11 min-w-11 !px-0"
+                      onClick={() => onCancelSkeleton(skel.id)}
+                      aria-label="Cancel panel build"
+                      icon={<MarkCloseIcon size={14} />}
+                    />
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <div className="mark-shimmer-surface relative overflow-hidden h-4 w-3/4 rounded-md bg-[var(--panel-skeleton-fill)]" />
+                  <div className="mark-shimmer-surface relative overflow-hidden h-12 w-full rounded-[12px] bg-[var(--panel-skeleton-fill)]" />
+                </div>
+              </div>
+            ))}
 
             {/* Custom Generative UI TSX Widget Panels */}
-            {widgetCards.map((card: HomeCard, wIdx) =>
+            {widgetCards.map((card: HomeCard) =>
               card.presentation ? (
-                <motion.div
+                <WidgetCard
                   key={card.id}
-                  layout
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{
-                    opacity: 1,
-                    y: 0,
-                    transition: { duration: 0.24, ease: HARK_EASE, delay: (widgetBaseIdx + wIdx) * 0.035 },
+                  id={card.id}
+                  presentation={card.presentation}
+                  updatedAt={card.updatedAt}
+                  theme={theme}
+                  onAction={(kind, payload) => {
+                    if (kind === 'widget_state') {
+                      onWidgetAction?.(card.id, kind, payload);
+                    } else if (kind === 'open_url' && payload?.url) {
+                      window.open(payload.url, '_blank', 'noopener');
+                    } else if (payload?.prompt) {
+                      onSendPromptToChat(payload.prompt);
+                    } else {
+                      onWidgetAction?.(card.id, kind, payload);
+                    }
                   }}
-                >
-                  <WidgetCard
-                    id={card.id}
-                    presentation={card.presentation}
-                    updatedAt={card.updatedAt}
-                    theme={theme}
-                    onAction={(kind, payload) => {
-                      if (kind === 'widget_state') {
-                        onWidgetAction?.(card.id, kind, payload);
-                      } else if (kind === 'open_url' && payload?.url) {
-                        window.open(payload.url, '_blank', 'noopener');
-                      } else if (payload?.prompt) {
-                        onSendPromptToChat(payload.prompt);
-                      } else {
-                        onWidgetAction?.(card.id, kind, payload);
-                      }
-                    }}
-                    onDismiss={onDismissCard}
-                  />
-                </motion.div>
+                  onDismiss={onDismissCard}
+                  dismissible={card.placement?.dismissible ?? true}
+                />
               ) : null
             )}
 
+            {/* Live agent-browser mini preview (only while the browser is in use) */}
+            {agentBrowserActive && (
+              <AgentBrowserView compact
+                onOpenFull={onOpenBrowser}
+                browserEngine={agentBrowserMode ? (agentBrowserMode === 'mark-firefox' ? 'mark' : 'chromium-cdp') : undefined}
+              />
+            )}
+
             {/* Start a Conversation (Gemini 4 Live) Card */}
-            <motion.div
-              layout
-              initial={{ opacity: 0, y: 8 }}
-              animate={{
-                opacity: 1,
-                y: 0,
-                transition: { duration: 0.24, ease: HARK_EASE, delay: createPanelIdx * 0.035 },
-              }}
-            >
-              <Squircle radius={24} className="glass-regular modeT">
-                <motion.button
+            <div className="surface-panel rounded-[24px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[15px] font-medium text-[var(--text-primary)]">
+                    Voice chat
+                  </div>
+                  <div className="text-[13px] text-[var(--text-60)]">
+                    Gemini 4 Live
+                  </div>
+                </div>
+                <Button
                   type="button"
-                  whileTap={{ scale: 0.97 }}
+                  size="md"
+                  material="tinted"
+                  className="min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
+                  icon={<HugeiconsIcon icon={Mic01Icon} size={16} strokeWidth={2.5} />}
                   onClick={() => onStartConversation?.()}
                   data-testid="start-conversation-card"
-                  className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left hover:bg-[var(--hover-wash)] transition-colors duration-150 cursor-pointer"
                 >
-                  <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--fill-tertiary)] border border-[var(--stroke-secondary)]">
-                    <motion.span
-                      aria-hidden="true"
-                      animate={{ scale: [1, 1.28, 1], opacity: [0.35, 0.08, 0.35] }}
-                      transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
-                      className="absolute inset-0 rounded-full bg-[var(--text-primary)]"
-                    />
-                    <AudioLines className="relative h-4.5 w-4.5 text-[var(--text-primary)]" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[14px] font-medium text-[var(--text-primary)]">Start a Conversation</div>
-                    <div className="text-[12px] text-[var(--text-secondary)]">Talk in real time · Gemini 4 Live</div>
-                  </div>
-                </motion.button>
-              </Squircle>
-            </motion.div>
+                  Talk
+                </Button>
+              </div>
+            </div>
 
-            {/* + Create a new panel (exact height 48px, radius 24px, dims to opacity 0.35 while creating) */}
-            <motion.div
-              layout
-              initial={{ opacity: 0, y: 8 }}
-              animate={{
-                opacity: creating ? 0.35 : 1,
-                y: 0,
-                transition: { duration: 0.24, ease: HARK_EASE, delay: (createPanelIdx + 1) * 0.035 },
-              }}
+            {/* + Create a new panel */}
+            <Button
+              type="button"
+              size="lg"
+              material="clear"
+              className="w-full bg-[var(--regular-bg)] hover:bg-[var(--regular-solid-bg)]"
+              disabled={creating}
+              iconPosition="start"
+              icon={<MarkPlusIcon size={16} />}
+              onClick={() => setCreating(true)}
+              data-testid="create-panel-trigger"
             >
-              <Squircle radius={24} className="glass-regular modeT">
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.985 }}
-                  onClick={() => setCreating(true)}
-                  data-testid="create-panel-trigger"
-                  className="flex h-[48px] w-full items-center justify-center gap-2 px-4 text-[14px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors duration-150 cursor-pointer"
-                >
-                  <Plus className="h-[16px] w-[16px] opacity-85" />
-                  <span>Create a new panel</span>
-                </motion.button>
-              </Squircle>
-            </motion.div>
+              Create a new panel
+            </Button>
           </div>
-        </motion.aside>
-      )}
+        )}
+      </aside>
 
-      {/* Hark-style centered bottom capsule bar over the right Chat stage */}
+      {/* Centered bottom bar for creating a new panel */}
       {creating && (
         <React.Fragment key="create-panel-stage">
-          {/* Click-away dismiss layer over the right Chat stage */}
           <div
             onClick={() => setCreating(false)}
             aria-hidden="true"
@@ -568,78 +501,67 @@ export const HomeRail: React.FC<HomeRailProps> = ({
           <motion.div
             data-testid="create-panel-editor"
             initial={{ y: 'calc(100% + 48px)', opacity: 0 }}
-            animate={{
-              y: 0,
-              opacity: 1,
-              transition: { duration: 0.52, ease: [0.2, 0.9, 0.25, 1.1] },
-            }}
-            exit={{
-              y: 'calc(100% + 48px)',
-              opacity: 0,
-              transition: { duration: 0.38, ease: [0.5, 0, 0.9, 0.4] },
-            }}
-            className="pointer-events-none fixed bottom-0 left-0 md:left-[340px] lg:left-[360px] xl:left-[420px] right-0 z-40 flex flex-col items-center px-6 pb-8"
+            animate={{ y: 0, opacity: 1 }}
+            transition={reduced ? { duration: 0 } : overlayInTransition()}
+            exit={{ y: 'calc(100% + 48px)', opacity: 0, transition: reduced ? { duration: 0 } : overlayOutTransition }}
+            className="pointer-events-none fixed bottom-0 left-0 md:left-[340px] lg:left-[360px] xl:left-[420px] right-0 z-40 flex flex-col items-center px-4 pb-6"
           >
-            <div className="pointer-events-auto mb-3 glass-regular modeT rounded-full border border-[var(--stroke-primary)] px-3.5 py-1 text-[13px] font-medium text-[var(--text-primary)] tracking-tight shadow-sm">
+            <div className="pointer-events-auto mb-3 rounded-full surface-panel px-3.5 py-1 text-[13px] font-medium">
               Create a new panel
             </div>
 
-            <div className="pointer-events-auto flex w-full max-w-[560px] items-center justify-center gap-2.5">
-              {/* [↻] 50x50 multi-turn spin button cycling -360deg per click */}
-              <motion.button
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSubmitPanel(panelPrompt);
+              }}
+              className="pointer-events-auto flex w-full max-w-[512px] items-center gap-2"
+            >
+              <Button
                 type="button"
-                animate={{ rotate: exampleSpinCount * -360 }}
-                transition={{ type: 'spring', stiffness: 260, damping: 16 }}
-                whileTap={{ scale: 0.93 }}
+                size="lg"
+                material="clear"
+                className="w-12 !px-0 shrink-0"
                 onClick={() => {
                   const nextIdx = exampleIdx + 1;
                   setExampleIdx(nextIdx);
-                  setExampleSpinCount((c) => c + 1);
                   const nextEx = examples[nextIdx % examples.length];
                   if (nextEx) setPanelPrompt(nextEx.text);
                 }}
                 aria-label="Cycle example panel prompt"
                 data-testid="create-panel-cycle-example"
-                className="glass-solid modeT flex h-[50px] w-[50px] shrink-0 items-center justify-center rounded-full border border-[var(--stroke-primary)] text-[var(--text-primary)] hover:bg-[var(--hover-wash)] transition-colors duration-150 cursor-pointer shadow-lg"
-              >
-                <RefreshCw className="h-[18px] w-[18px]" />
-              </motion.button>
+                icon={<MarkRefreshIcon size={15} />}
+              />
 
-              {/* Capsule input pill */}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleSubmitPanel(panelPrompt);
+              <Input
+                size="lg"
+                autoFocus
+                className="min-w-0 flex-1"
+                start={<MarkSparkleIcon size={15} />}
+                value={panelPrompt}
+                onValueChange={(next) => setPanelPrompt(next)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setCreating(false);
+                  }
                 }}
-                className="glass-solid modeT flex h-[50px] flex-1 items-center gap-2.5 rounded-full border border-[var(--stroke-primary)] pl-4 pr-2 shadow-xl"
-              >
-                <Sparkles className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                <input
-                  type="text"
-                  autoFocus
-                  value={panelPrompt}
-                  onChange={(e) => setPanelPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setCreating(false);
-                    }
-                  }}
-                  placeholder={activeExample ? activeExample.text : 'What should this panel show?'}
-                  data-testid="create-panel-input"
-                  className="w-full bg-transparent text-[14.5px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none"
-                />
-                <motion.button
-                  type="submit"
-                  whileTap={{ scale: 0.92 }}
-                  disabled={panelBusy || !panelPrompt.trim()}
-                  data-testid="create-panel-submit"
-                  className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[var(--fill-primary)] text-[var(--fill-primary-on)] disabled:opacity-35 cursor-pointer transition-opacity duration-150"
-                >
-                  {panelBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-                </motion.button>
-              </form>
-            </div>
+                placeholder={activeExample ? activeExample.text : 'What should this panel show?'}
+                aria-label="New panel prompt"
+                data-testid="create-panel-input"
+              />
+
+              <Button
+                type="submit"
+                size="lg"
+                material="tinted"
+                className="w-12 !px-0 shrink-0 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                disabled={panelBusy || !panelPrompt.trim()}
+                data-testid="create-panel-submit"
+                aria-label="Create panel"
+                icon={<MarkSendIcon size={16} />}
+              />
+            </form>
           </motion.div>
         </React.Fragment>
       )}

@@ -6,14 +6,14 @@ import path from 'node:path';
 import type { VaultSecretItem } from '../shared/types.ts';
 
 const ENC_PREFIX = 'enc:v1:';
-const KEYCHAIN_SERVICE = 'lark-vault-kek';
+const KEYCHAIN_SERVICE = 'mark-vault-kek';
 const KEYCHAIN_ACCOUNT = 'default';
 let ephemeralTestKey: Buffer | null = null;
 
-function resolveLarkHomeDir(): string {
-  return process.env.LARK_HOME?.trim()
-    ? path.resolve(process.env.LARK_HOME.trim())
-    : path.join(os.homedir(), '.lark');
+function resolveMarkHomeDir(): string {
+  return process.env.MARK_HOME?.trim()
+    ? path.resolve(process.env.MARK_HOME.trim())
+    : path.join(os.homedir(), '.mark');
 }
 
 function secretToolExists(): boolean {
@@ -41,11 +41,11 @@ export function getVaultKeyStorageInfo(): {
   storage: 'env' | 'keychain' | 'file';
   secretToolAvailable: boolean;
 } {
-  if (process.env.LARK_VAULT_KEY?.trim()) {
+  if (process.env.MARK_VAULT_KEY?.trim()) {
     return { storage: 'env', secretToolAvailable: secretToolExists() };
   }
-  const keyRefFile = path.join(resolveLarkHomeDir(), 'vault.keyref');
-  if (fs.existsSync(keyRefFile) && readKeyFromSecretTool()) {
+  const keyRefFile = path.join(resolveMarkHomeDir(), 'vault.keyref');
+  if (fs.existsSync(keyRefFile)) {
     return { storage: 'keychain', secretToolAvailable: secretToolExists() };
   }
   return { storage: 'file', secretToolAvailable: secretToolExists() };
@@ -55,73 +55,135 @@ export function migrateVaultKeyToKeychain(): { ok: boolean; storage: string; err
   if (!secretToolExists()) {
     return { ok: false, storage: 'file', error: 'secret-tool binary not installed' };
   }
-  const key = getMasterKey();
+  let key: Buffer;
+  try {
+    key = getMasterKey();
+  } catch {
+    return { ok: false, storage: 'file', error: 'Keychain migration failed' };
+  }
   const hex = key.toString('hex');
   key.fill(0);
   try {
     execFileSync(
       '/usr/bin/secret-tool',
-      ['store', '--label=Lark Security Vault KEK', 'service', KEYCHAIN_SERVICE, 'account', KEYCHAIN_ACCOUNT],
+      ['store', '--label=Mark Security Vault KEK', 'service', KEYCHAIN_SERVICE, 'account', KEYCHAIN_ACCOUNT],
       { input: hex, encoding: 'utf8', timeout: 4000 },
     );
-    const larkDir = resolveLarkHomeDir();
-    fs.mkdirSync(larkDir, { recursive: true, mode: 0o700 });
+    const markDir = resolveMarkHomeDir();
+    fs.mkdirSync(markDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(
-      path.join(larkDir, 'vault.keyref'),
+      path.join(markDir, 'vault.keyref'),
       JSON.stringify({ storage: 'keychain', service: KEYCHAIN_SERVICE, account: KEYCHAIN_ACCOUNT }) + '\n',
       { mode: 0o600 },
     );
-    const keyFile = path.join(larkDir, 'vault.key');
+    const keyFile = path.join(markDir, 'vault.key');
     if (fs.existsSync(keyFile)) {
       fs.writeFileSync(keyFile, Buffer.alloc(64, 0));
       fs.unlinkSync(keyFile);
     }
     return { ok: true, storage: 'keychain' };
-  } catch (err) {
-    return { ok: false, storage: 'file', error: err instanceof Error ? err.message : String(err) };
+  } catch {
+    // Never echo the underlying error: it may carry command or path detail.
+    return { ok: false, storage: 'file', error: 'Keychain migration failed' };
   }
 }
 
+const ENV_KDF_SALT = 'mark-vault-env-passphrase-v1';
+const HEX_64_RE = /^[0-9a-fA-F]{64}$/;
+
+/** Legacy env-key derivation (single unsalted SHA-256). Decrypt-only fallback. */
+function legacyEnvKey(envKey: string): Buffer {
+  return crypto.createHash('sha256').update(envKey, 'utf8').digest();
+}
+
+/**
+ * Primary env-passphrase derivation: memory-hard scrypt. The salt is a fixed
+ * application label, so the cost factor is the brute-force defense; a bare
+ * SHA-256 of a human passphrase was trivially dictionary-attackable.
+ */
+function deriveEnvKey(envKey: string): Buffer {
+  return crypto.scryptSync(envKey, ENV_KDF_SALT, 32, {
+    N: 32768,
+    r: 8,
+    p: 1,
+    maxmem: 128 * 1024 * 1024,
+  });
+}
+
+function readKeyFile(keyFile: string): Buffer {
+  const hex = fs.readFileSync(keyFile, 'utf8').trim();
+  if (!HEX_64_RE.test(hex)) {
+    throw new Error('Vault key file is malformed');
+  }
+  try {
+    fs.chmodSync(keyFile, 0o600);
+  } catch {
+    // Best effort only; the key bytes were already validated above.
+  }
+  return Buffer.from(hex, 'hex');
+}
+
+/**
+ * Primary master key for encryption. Fail closed on damaged key material:
+ * a malformed key file, or a keyref whose keychain entry is unavailable,
+ * must never silently fall through to minting a divergent replacement key
+ * (which would orphan every existing ciphertext).
+ */
 function getMasterKey(): Buffer {
-  const envKey = process.env.LARK_VAULT_KEY?.trim();
+  const envKey = process.env.MARK_VAULT_KEY?.trim();
   if (envKey) {
-    if (/^[0-9a-fA-F]{64}$/.test(envKey)) {
+    if (HEX_64_RE.test(envKey)) {
       return Buffer.from(envKey, 'hex');
     }
-    return crypto.createHash('sha256').update(envKey, 'utf8').digest();
+    return deriveEnvKey(envKey);
   }
 
-  if (process.env.LARK_DB_PATH === ':memory:' || process.env.VITEST) {
+  if (process.env.MARK_DB_PATH === ':memory:' || process.env.VITEST) {
     if (!ephemeralTestKey) {
       ephemeralTestKey = crypto.randomBytes(32);
     }
     return Buffer.from(ephemeralTestKey);
   }
 
-  const larkDir = resolveLarkHomeDir();
-  const keyRefFile = path.join(larkDir, 'vault.keyref');
+  const markDir = resolveMarkHomeDir();
+  const keyRefFile = path.join(markDir, 'vault.keyref');
   if (fs.existsSync(keyRefFile)) {
     const kc = readKeyFromSecretTool();
     if (kc) return kc;
+    throw new Error('Vault keychain key unavailable');
   }
 
-  const keyFile = path.join(larkDir, 'vault.key');
-
-  try {
-    if (fs.existsSync(keyFile)) {
-      const hex = fs.readFileSync(keyFile, 'utf8').trim();
-      if (/^[0-9a-fA-F]{64}$/.test(hex)) {
-        return Buffer.from(hex, 'hex');
-      }
-    }
-  } catch {
-    // Regenerate below if unreadable
+  const keyFile = path.join(markDir, 'vault.key');
+  if (fs.existsSync(keyFile)) {
+    return readKeyFile(keyFile);
   }
 
-  fs.mkdirSync(larkDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(markDir, { recursive: true, mode: 0o700 });
   const raw = crypto.randomBytes(32);
-  fs.writeFileSync(keyFile, raw.toString('hex') + '\n', { mode: 0o600 });
-  return raw;
+  try {
+    fs.writeFileSync(keyFile, raw.toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
+    return raw;
+  } catch (err) {
+    // Lost a creation race: adopt the winner's key instead of overwriting it.
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      raw.fill(0);
+      return readKeyFile(keyFile);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Keys to try for decryption, primary first. Pre-upgrade ciphertexts written
+ * under a non-hex MARK_VAULT_KEY passphrase used bare SHA-256; those remain
+ * readable via the legacy fallback while all new writes use scrypt.
+ */
+function getDecryptKeys(): Buffer[] {
+  const envKey = process.env.MARK_VAULT_KEY?.trim();
+  if (envKey && !HEX_64_RE.test(envKey)) {
+    return [deriveEnvKey(envKey), legacyEnvKey(envKey)];
+  }
+  return [getMasterKey()];
 }
 
 export function isEncryptedVaultValue(value: string): boolean {
@@ -152,20 +214,28 @@ export function decryptVaultSecret(stored: string): string {
     throw new Error('Malformed encrypted vault payload');
   }
   const [ivB64, tagB64, cipherB64] = parts;
-  const key = getMasterKey();
-  let plain = Buffer.alloc(0);
-  try {
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
-    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-    plain = Buffer.concat([
-      decipher.update(Buffer.from(cipherB64, 'base64')),
-      decipher.final(),
-    ]);
-    return plain.toString('utf8');
-  } finally {
-    key.fill(0);
-    if (plain.length > 0) plain.fill(0);
+  const iv = Buffer.from(ivB64, 'base64');
+  const tag = Buffer.from(tagB64, 'base64');
+  if (iv.length !== 12 || tag.length !== 16) {
+    throw new Error('Malformed encrypted vault payload');
   }
+  const cipherBuf = Buffer.from(cipherB64, 'base64');
+  for (const key of getDecryptKeys()) {
+    let plain = Buffer.alloc(0);
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      plain = Buffer.concat([decipher.update(cipherBuf), decipher.final()]);
+      return plain.toString('utf8');
+    } catch {
+      // Wrong candidate key or tampered data: try the next candidate, if any.
+    } finally {
+      key.fill(0);
+      if (plain.length > 0) plain.fill(0);
+    }
+  }
+  // Generic message only: never surface OpenSSL detail or any payload bytes.
+  throw new Error('Unable to decrypt vault secret');
 }
 
 export function maskSecretValue(value: string, kind: VaultSecretItem['kind']): string {
@@ -173,12 +243,16 @@ export function maskSecretValue(value: string, kind: VaultSecretItem['kind']): s
   if (!trimmed) return '••••';
   if (kind === 'payment_card') {
     const digits = trimmed.replace(/\D/g, '');
-    const last4 = digits.slice(-4) || trimmed.slice(-4);
-    return `•••• •••• •••• ${last4}`;
+    // Last-4 only for card-length numbers; shorter digit strings would be
+    // mostly revealed by a last-4 preview.
+    if (digits.length < 8) return '•••• •••• •••• ••••';
+    return `•••• •••• •••• ${digits.slice(-4)}`;
   }
   if (kind === 'login') return '••••••••••••';
-  if (trimmed.length <= 6) return '••••••';
-  return `${trimmed.slice(0, 3)}••••${trimmed.slice(-3)}`;
+  // Never preview short secrets: first3+last3 on a 7-char secret revealed
+  // all but one character. Long secrets show at most the conventional last 4.
+  if (trimmed.length <= 12) return '••••••••••••';
+  return `••••••••${trimmed.slice(-4)}`;
 }
 
 export function maskLoginId(loginId: string): string {
@@ -188,10 +262,11 @@ export function maskLoginId(loginId: string): string {
   if (at > 0) {
     const local = trimmed.slice(0, at);
     const domain = trimmed.slice(at + 1);
-    const prefix = local.slice(0, Math.min(2, local.length));
+    // A 1-2 char local part would be fully revealed by a 2-char prefix.
+    const prefix = local.length <= 2 ? '' : local.slice(0, 2);
     return `${prefix}••••@${domain}`;
   }
-  if (trimmed.length <= 3) return '•••';
+  if (trimmed.length <= 6) return '••••••';
   return `${trimmed.slice(0, 2)}••••${trimmed.slice(-1)}`;
 }
 
@@ -234,7 +309,12 @@ export function parseTotpInput(raw: string): {
 } {
   const trimmed = raw.trim();
   if (trimmed.toLowerCase().startsWith('otpauth://')) {
-    const url = new URL(trimmed);
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      throw new Error('Invalid otpauth URL');
+    }
     if (url.hostname.toLowerCase() !== 'totp') {
       throw new Error('Only otpauth://totp links are supported');
     }
@@ -244,7 +324,9 @@ export function parseTotpInput(raw: string): {
     const algoRaw = (url.searchParams.get('algorithm') || 'SHA1').toLowerCase().replace('-', '');
     const algo = algoRaw === 'sha256' || algoRaw === 'sha512' ? algoRaw : 'sha1';
     decodeBase32(secret).fill(0);
-    return { secret, digits: [6, 7, 8].includes(digits) ? digits : 6, period: period > 0 ? period : 30, algo };
+    const safePeriod =
+      Number.isFinite(period) && period > 0 ? Math.min(3600, Math.max(1, Math.trunc(period))) : 30;
+    return { secret, digits: [6, 7, 8].includes(digits) ? digits : 6, period: safePeriod, algo };
   }
   decodeBase32(trimmed).fill(0);
   return { secret: trimmed.replace(/\s+/g, '').toUpperCase(), digits: 6, period: 30, algo: 'sha1' };
@@ -252,11 +334,12 @@ export function parseTotpInput(raw: string): {
 
 /** Generate an RFC 6238 TOTP code strictly in memory and zeroize the key buffer immediately. */
 export function generateTotpCode(seedOrUri: string, nowMs = Date.now()): string {
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const spec = parseTotpInput(seedOrUri);
   const keyBuf = decodeBase32(spec.secret);
   const counterBuf = Buffer.alloc(8);
   try {
-    const counter = Math.floor(nowMs / 1000 / spec.period);
+    const counter = Math.floor(effectiveNowMs / 1000 / spec.period);
     counterBuf.writeBigUInt64BE(BigInt(counter), 0);
     const hmac = crypto.createHmac(spec.algo, keyBuf).update(counterBuf).digest();
     const offset = hmac[hmac.length - 1] & 0x0f;

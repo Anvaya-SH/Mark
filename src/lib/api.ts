@@ -1,4 +1,7 @@
 import type {
+  AgentBrowserInput,
+  AgentBrowserPreview,
+  AgentBrowserStatus,
   ApprovalRequestItem,
   BillingSummary,
   BrowserActionPayload,
@@ -10,6 +13,8 @@ import type {
   ComputerUseLogEntry,
   ComputerUseStatus,
   ConnectorItem,
+  ConversationSummaryItem,
+  ConversationSnapshot,
   DailyMemoryExtractResult,
   FsListDirsResponse,
   HandoffBatchRequest,
@@ -17,7 +22,11 @@ import type {
   HandoffRunEntry,
   HomeCard,
   HomeCardsResponse,
-  LarkCoreStatus,
+  MarkCoreStatus,
+  LearnedWorkflow,
+  LearnedWorkflowSource,
+  LearnedWorkflowStep,
+  LearnRecordingState,
   LinkUnfurl,
   LiveSessionConfig,
   LiveVoiceTurnResult,
@@ -27,13 +36,16 @@ import type {
   MicroVmStatus,
   ProjectItem,
   ScheduledTaskItem,
+  SendMessageMode,
   SpecialtyItem,
+  TaskRun,
   TranscribeAudioResult,
   UserPreferences,
   VaultSecretItem,
   WalletCardData,
   ZenBridgeStatus,
 } from '@shared/types';
+import { normalizeWallpaperMode } from '@shared/wallpaper';
 
 export interface TerminalSessionItem {
   id: string;
@@ -49,20 +61,283 @@ export interface TerminalSessionItem {
   buffer: string;
 }
 
-async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-    ...init,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(text || `HTTP ${res.status}`);
+export interface CuaStatus {
+  ok: boolean;
+  platform: string;
+  actions: string[];
+  hostControlAllowed: boolean;
+  aborted: boolean;
+  error?: string;
+}
+
+export interface SpotifyStatus {
+  available: boolean;
+  connected: boolean;
+  error?: string;
+}
+
+export interface ListWorkflowsParams {
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CreateWorkflowPayload {
+  name: string;
+  description?: string;
+  aliases?: string[];
+  source: LearnedWorkflowSource;
+  instructions: string;
+  steps?: LearnedWorkflowStep[];
+}
+
+export type UpdateWorkflowPayload = Partial<Omit<CreateWorkflowPayload, 'name' | 'source'>> & {
+  name?: string;
+  source?: LearnedWorkflowSource;
+};
+
+export interface StopLearnRecordingResult {
+  state: LearnRecordingState;
+  steps: LearnedWorkflowStep[];
+  suggestedInstructions: string;
+}
+
+export type ApiErrorCode = 'http' | 'network' | 'timeout' | 'invalid_response';
+
+/** UI-safe error: message never carries raw HTML, stack traces, or proxy pages. */
+export class ApiError extends Error {
+  readonly status?: number;
+  readonly code: ApiErrorCode;
+  readonly retryable: boolean;
+  constructor(message: string, options: { status?: number; code: ApiErrorCode; retryable?: boolean }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = options.status;
+    this.code = options.code;
+    this.retryable = options.retryable ?? false;
   }
-  return res.json() as Promise<T>;
+}
+
+const DEFAULT_READ_TIMEOUT_MS = 15000;
+const PREVIEW_TIMEOUT_MS = 30000;
+const UPLOAD_TIMEOUT_MS = 300000;
+const MAX_GET_ATTEMPTS = 3;
+const RETRY_BASE_DELAY_MS = 250;
+const RETRY_MAX_DELAY_MS = 2000;
+const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504]);
+const MAX_SERVER_MESSAGE_LEN = 240;
+const STACK_LIKE =
+  /(^|\n)\s*at\s+\S+|\sat\s+[\w$.]+\s*\(|Traceback \(most recent call last\)|node_modules|\b(?:server|src|backend)\/[\w./-]+\.(?:ts|tsx|js|mjs):\d+/;
+
+interface JsonFetchInit extends RequestInit {
+  timeoutMs?: number;
+}
+
+function makeAbortError(): Error {
+  const err = new Error('The request was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function sanitizeServerMessage(raw: unknown): string | undefined {
+  let value: unknown = raw;
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    value = (value as { message?: unknown }).message;
+  }
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text || text.length > MAX_SERVER_MESSAGE_LEN) return undefined;
+  if (text.includes('<') || STACK_LIKE.test(text)) return undefined;
+  return text.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, MAX_SERVER_MESSAGE_LEN);
+}
+
+async function responseError(res: Response): Promise<ApiError> {
+  const fallback = `Request failed (HTTP ${res.status}).`;
+  let message: string | undefined;
+  try {
+    const text = typeof res.text === 'function' ? (await res.text().catch(() => '')).trim() : '';
+    if (text) {
+      try {
+        const body = JSON.parse(text) as unknown;
+        if (body && typeof body === 'object' && !Array.isArray(body)) {
+          const record = body as Record<string, unknown>;
+          message = sanitizeServerMessage(record.error) ?? sanitizeServerMessage(record.message);
+        } else {
+          message = sanitizeServerMessage(body);
+        }
+      } catch {
+        message = sanitizeServerMessage(text);
+      }
+    }
+  } catch {
+    // Fall through to the generic message below.
+  }
+  return new ApiError(message ?? fallback, {
+    status: res.status,
+    code: 'http',
+    retryable: RETRYABLE_HTTP_STATUS.has(res.status),
+  });
+}
+
+function retryAfterMs(res: Response): number | undefined {
+  const raw = res.headers?.get?.('retry-after')?.trim();
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+  return Math.min(seconds * 1000, RETRY_MAX_DELAY_MS);
+}
+
+function backoffMs(attempt: number): number {
+  return Math.min(RETRY_BASE_DELAY_MS * 2 ** attempt, RETRY_MAX_DELAY_MS);
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? makeAbortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchOnce(url: string, init: JsonFetchInit, timeoutMs: number | undefined): Promise<Response> {
+  const callerSignal = init.signal ?? undefined;
+  if (callerSignal?.aborted) throw callerSignal.reason ?? makeAbortError();
+  const { timeoutMs: _timeoutMs, signal: _signal, ...rest } = init;
+  let controller: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let onCallerAbort: (() => void) | undefined;
+  if (timeoutMs != null || callerSignal) {
+    controller = new AbortController();
+    if (callerSignal) {
+      onCallerAbort = () => controller?.abort(callerSignal.reason);
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    if (timeoutMs != null) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller?.abort();
+      }, timeoutMs);
+    }
+  }
+  try {
+    return await fetch(url, { ...rest, signal: controller?.signal });
+  } catch (err) {
+    if (callerSignal?.aborted) throw err;
+    if (timedOut) {
+      throw new ApiError('Request timed out. Please try again.', { code: 'timeout', retryable: false });
+    }
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    throw new ApiError('Could not reach the server. Check your connection and try again.', {
+      code: 'network',
+      retryable: true,
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (callerSignal && onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
+  }
+}
+
+async function parseSuccessBody<T>(res: Response): Promise<T> {
+  if (res.status === 204) return undefined as T;
+  if (typeof res.text === 'function') {
+    const text = await res.text().catch(() => '');
+    if (!text.trim()) return undefined as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new ApiError('Received an unexpected response from the server.', {
+        status: res.status,
+        code: 'invalid_response',
+      });
+    }
+  }
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError('Received an unexpected response from the server.', {
+      status: res.status,
+      code: 'invalid_response',
+    });
+  }
+}
+
+function buildJsonHeaders(init?: JsonFetchInit): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const src = init?.headers;
+  if (src instanceof Headers) src.forEach((value, key) => { headers[key] = value; });
+  else if (Array.isArray(src)) for (const [key, value] of src) headers[key] = value;
+  else if (src) Object.assign(headers, src);
+  const hasContentType = Object.keys(headers).some((k) => k.toLowerCase() === 'content-type');
+  if (!hasContentType && !(init?.body instanceof FormData)) headers['Content-Type'] = 'application/json';
+  return headers;
+}
+
+async function jsonFetch<T>(url: string, init?: JsonFetchInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const timeoutMs = init?.timeoutMs ?? (isGet ? DEFAULT_READ_TIMEOUT_MS : undefined);
+  const callerSignal = init?.signal ?? undefined;
+  const headers = buildJsonHeaders(init);
+  const maxAttempts = isGet ? MAX_GET_ATTEMPTS : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (callerSignal?.aborted) throw callerSignal.reason ?? makeAbortError();
+    let res: Response;
+    try {
+      res = await fetchOnce(url, { ...init, headers }, timeoutMs);
+    } catch (err) {
+      // Retry idempotent GETs only (network failures); never replay a mutation,
+      // a caller abort, or a timeout that already waited for the full budget.
+      if (isGet && err instanceof ApiError && err.code === 'network' && attempt < maxAttempts - 1) {
+        await abortableSleep(backoffMs(attempt), callerSignal);
+        continue;
+      }
+      throw err;
+    }
+    if (!res.ok) {
+      const retryAfter = retryAfterMs(res);
+      const err = await responseError(res);
+      if (isGet && err.retryable && attempt < maxAttempts - 1) {
+        await abortableSleep(retryAfter ?? backoffMs(attempt), callerSignal);
+        continue;
+      }
+      throw err;
+    }
+    return parseSuccessBody<T>(res);
+  }
+  throw new ApiError('Request failed.', { code: 'network' });
+}
+
+async function formFetch<T>(url: string, body: FormData): Promise<T> {
+  const res = await fetchOnce(url, { method: 'POST', body }, UPLOAD_TIMEOUT_MS);
+  if (!res.ok) throw await responseError(res);
+  return parseSuccessBody<T>(res);
+}
+
+// Home, chat and the workspace can request the same expensive screenshot.
+// Share only overlapping reads; never retain a completed frame or merge launches.
+let previewInFlight: Promise<AgentBrowserPreview> | undefined;
+
+function normalizeBackdrop(preferences: UserPreferences): UserPreferences {
+  if (!preferences || typeof preferences !== 'object') return preferences;
+  return {
+    ...preferences,
+    wallpaperMode: normalizeWallpaperMode(preferences.wallpaperMode, preferences.theme),
+  };
 }
 
 export const api = {
-  bootstrap: () =>
+  bootstrap: (signal?: AbortSignal) =>
     jsonFetch<{
       preferences: UserPreferences;
       billing: BillingSummary;
@@ -71,19 +346,111 @@ export const api = {
       connectors: ConnectorItem[];
       scheduledTasks: ScheduledTaskItem[];
       memories: MemoryItem[];
-    }>('/api/bootstrap'),
+    }>('/api/bootstrap', { signal, timeoutMs: 15000 })
+      .then(data => ({ ...data, preferences: normalizeBackdrop(data.preferences) })),
 
-  getMessages: (conversationId: string) =>
-    jsonFetch<{ messages: ChatMessage[] }>(`/api/conversations/${encodeURIComponent(conversationId)}/messages`),
+  pollConversation: (id: string, signal?: AbortSignal) =>
+    jsonFetch<ConversationSnapshot>(`/api/sync/poll?conversationId=${encodeURIComponent(id)}`, {
+      signal,
+      timeoutMs: 10000,
+    }),
+
+  getMessages: (conversationId: string, signal?: AbortSignal) =>
+    jsonFetch<{ messages: ChatMessage[] }>(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, { signal }),
+
+  listConversations: (signal?: AbortSignal) =>
+    jsonFetch<{ conversations: ConversationSummaryItem[] }>('/api/conversations', { signal, timeoutMs: 15000 }),
+
+  createConversation: (title?: string) =>
+    jsonFetch<{ conversation: ConversationSummaryItem }>('/api/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+
+  recallSessions: (opts: { query?: string; conversationId?: string; dateHint?: string; excludeConversationId?: string; limit?: number }) =>
+    jsonFetch<{
+      ok: boolean;
+      count: number;
+      sessions: Array<{
+        conversationId: string;
+        title: string;
+        precis: string;
+        bullets?: string[];
+        updatedAt: string;
+        matchedMessages: Array<{ id: string; role: string; content: string; createdAt: string }>;
+      }>;
+    }>('/api/conversations/recall', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+
+  getConversationPrecis: (conversationId: string) =>
+    jsonFetch<{ ok: boolean; precis: ConversationSummaryItem & { bullets: string[]; topics: string[]; entities: string[]; openThreads: string[] } }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/precis`
+    ),
+
+  getMemoryProfile: () =>
+    jsonFetch<{ ok: boolean; lines: string[] }>('/api/memory/profile'),
+
+  consolidateMemory: () =>
+    jsonFetch<{ ok: boolean; scanned: number; mergedCount: number; decayedCount: number }>('/api/memory/consolidate', {
+      method: 'POST',
+    }),
+
+  getDreamLast: () =>
+    jsonFetch<{ run: { id: string; ranAt: string; applied?: { memories: number; panels: number; followups: number; briefing: number } } | null }>('/api/memory/dream/last'),
+
+  runDreamNow: () =>
+    jsonFetch<{ summary: string; consolidatedCount: number; candidatesCreated: number; briefingEnqueued?: number }>('/api/memory/dream', {
+      method: 'POST',
+    }),
+
+  getAutonomySettings: () =>
+    jsonFetch<{ settings: { dream: { enabled: boolean }; backgroundBudgetCredits: number } }>('/api/autonomy/settings'),
+
+  updateAutonomySettings: (dream: { enabled?: boolean }) =>
+    jsonFetch<{ settings: { dream: { enabled: boolean } } }>('/api/autonomy/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ dream }),
+    }),
+
+  getNotifications: (limit = 30) =>
+    jsonFetch<{ notifications: unknown[]; unread: number }>(`/api/notifications?limit=${limit}`),
+
+  markNotificationsRead: () => jsonFetch<{ updated: number }>('/api/notifications/read', { method: 'POST' }),
+
+  searchMemory: (query: string, limit = 8) =>
+    jsonFetch<{
+      ok: boolean;
+      query: string;
+      memories: Array<{ id: string; content: string; kind?: string; scope: string; importance: number; score: number }>;
+    }>(`/api/memory/relevant?q=${encodeURIComponent(query)}&limit=${limit}`),
 
   sendMessage: (
     conversationId: string,
-    payload: { content: string; replyToMessageId?: string; attachments?: ChatMessage['attachments']; projectId?: string }
+    payload: { content: string; replyToMessageId?: string; attachments?: ChatMessage['attachments']; projectId?: string; mode?: SendMessageMode; workflowId?: string },
+    signal?: AbortSignal
   ) =>
-    jsonFetch<{ userMessage: ChatMessage }>(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    jsonFetch<{ userMessage: ChatMessage; taskRun?: TaskRun }>(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     }),
+
+  listTaskRuns: (conversationId: string, signal?: AbortSignal) =>
+    jsonFetch<{ runs: TaskRun[] }>(`/api/conversations/${encodeURIComponent(conversationId)}/task-runs`, { signal }),
+
+  cancelTaskRun: (conversationId: string, runId: string) =>
+    jsonFetch<{ run: TaskRun }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/task-runs/${encodeURIComponent(runId)}/cancel`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  resumeTaskRun: (conversationId: string, runId: string) =>
+    jsonFetch<{ run: TaskRun; userMessage?: ChatMessage }>(
+      `/api/conversations/${encodeURIComponent(conversationId)}/task-runs/${encodeURIComponent(runId)}/resume`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
 
   submitChoices: (convId: string, msgId: string, answers: Record<number, string[]>, summaryText: string) =>
     jsonFetch<{ ok: boolean }>(`/api/conversations/${encodeURIComponent(convId)}/choices/${encodeURIComponent(msgId)}`, {
@@ -109,17 +476,17 @@ export const api = {
       { method: 'POST', body: JSON.stringify({}) }
     ),
 
-  getHomeCards: (lat?: number, lon?: number, place?: string) => {
+  getHomeCards: (lat?: number, lon?: number, place?: string, signal?: AbortSignal) => {
     const qs = new URLSearchParams({ widgetRuntimeVersion: '3.1.0' });
     if (lat != null && lon != null) {
       qs.set('lat', String(lat));
       qs.set('lon', String(lon));
     }
     if (place) qs.set('place', place);
-    return jsonFetch<HomeCardsResponse>(`/api/home/cards?${qs.toString()}`);
+    return jsonFetch<HomeCardsResponse>(`/api/home/cards?${qs.toString()}`, { signal });
   },
 
-  triggerHomeCardAction: (id: string, body: { prompt?: string; task?: string }) =>
+  triggerHomeCardAction: (id: string, body: { prompt?: string; task?: string; conversationId?: string }) =>
     jsonFetch<{ ok: boolean }>(`/api/home/cards/${encodeURIComponent(id)}/action`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -134,17 +501,17 @@ export const api = {
       body: JSON.stringify({ prompt }),
     }),
 
-  search: (q: string) =>
+  search: (q: string, signal?: AbortSignal) =>
     jsonFetch<{
       topHit: { kind: 'link' | 'message'; title: string; subtitle?: string; url?: string; image?: string; messageId: string } | null;
       links: { title: string; subtitle?: string; url: string; domain: string; image?: string; messageId: string; conversationId: string }[];
       messages: ChatMessage[];
       projects: ProjectItem[];
-    }>(`/api/search?q=${encodeURIComponent(q)}`),
+    }>(`/api/search?q=${encodeURIComponent(q)}`, { signal }),
 
-  getProjects: () => jsonFetch<{ projects: ProjectItem[] }>('/api/projects'),
-  getProject: (id: string) =>
-    jsonFetch<{ project: ProjectItem; messages: ChatMessage[] }>(`/api/projects/${encodeURIComponent(id)}`),
+  getProjects: (signal?: AbortSignal) => jsonFetch<{ projects: ProjectItem[] }>('/api/projects', { signal }),
+  getProject: (id: string, signal?: AbortSignal) =>
+    jsonFetch<{ project: ProjectItem; messages: ChatMessage[] }>(`/api/projects/${encodeURIComponent(id)}`, { signal }),
   createProject: (payload: { title?: string; initialPrompt?: string; rootPath?: string }) =>
     jsonFetch<{ project: ProjectItem }>('/api/projects', { method: 'POST', body: JSON.stringify(payload) }),
   updateProject: (id: string, patch: Partial<ProjectItem>) =>
@@ -164,13 +531,12 @@ export const api = {
   uploadFile: async (file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    const res = await fetch('/api/files/upload', { method: 'POST', body: fd });
-    if (!res.ok) throw new Error('Upload failed');
-    return res.json() as Promise<NonNullable<ChatMessage['attachments']>[number]>;
+    return formFetch<NonNullable<ChatMessage['attachments']>[number]>('/api/files/upload', fd);
   },
 
   updatePreferences: (patch: Partial<UserPreferences>) =>
-    jsonFetch<UserPreferences>('/api/preferences', { method: 'PATCH', body: JSON.stringify(patch) }),
+    jsonFetch<UserPreferences>('/api/preferences', { method: 'PATCH', body: JSON.stringify(patch) })
+      .then(normalizeBackdrop),
 
   updateBilling: (patch: Partial<BillingSummary>) =>
     jsonFetch<BillingSummary>('/api/billing', { method: 'PATCH', body: JSON.stringify(patch) }),
@@ -192,15 +558,29 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   runScheduledTask: (id: string) =>
-    jsonFetch<{ task: ScheduledTaskItem; message: ChatMessage }>(
+    jsonFetch<{ task: ScheduledTaskItem; suppressed: boolean; message?: ChatMessage }>(
       `/api/scheduled-tasks/${encodeURIComponent(id)}/run`,
       { method: 'POST', body: JSON.stringify({}) }
     ),
 
   toggleConnector: (id: string, connected: boolean, accountLabel?: string) =>
-    jsonFetch<{ connector: ConnectorItem }>(`/api/connectors/${encodeURIComponent(id)}/toggle`, {
+    jsonFetch<{ connector: ConnectorItem; spotify?: SpotifyStatus }>(`/api/connectors/${encodeURIComponent(id)}/toggle`, {
       method: 'POST',
       body: JSON.stringify({ connected, accountLabel }),
+    }),
+
+  getSpotifyStatus: () => jsonFetch<SpotifyStatus>('/api/spotify/status'),
+
+  connectSpotify: () =>
+    jsonFetch<SpotifyStatus>('/api/spotify/connect', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  disconnectSpotify: () =>
+    jsonFetch<SpotifyStatus>('/api/spotify/disconnect', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 
   createMemory: (content: string, scope: MemoryItem['scope'] = 'personal') =>
@@ -229,7 +609,7 @@ export const api = {
       body: JSON.stringify({ parentPath, name }),
     }),
 
-  getLarkEngineStatus: () => jsonFetch<LarkCoreStatus>('/api/lark-core/status'),
+  getMarkEngineStatus: () => jsonFetch<MarkCoreStatus>('/api/mark-core/status'),
 
   getMicroVmStatus: () => jsonFetch<MicroVmStatus>('/api/microvm/status'),
 
@@ -277,7 +657,40 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  markBrowserTab: (action: 'create' | 'select' | 'close', tabId?: string) =>
+    jsonFetch<{ ok: boolean }>('/api/agent-browser/tabs', {
+      method: 'POST', body: JSON.stringify({ action, tabId }),
+    }),
+
+  resumeMarkBrowser: (tabId: string) =>
+    jsonFetch<{ ok: boolean }>('/api/agent-browser/resume', {
+      method: 'POST', body: JSON.stringify({ tabId }),
+    }),
+
+  getAgentBrowserStatus: () => jsonFetch<AgentBrowserStatus>('/api/browser/status'),
+
+  getAgentBrowserPreview: (launch = false) => {
+    if (launch) return jsonFetch<AgentBrowserPreview>('/api/browser/preview?launch=1', { timeoutMs: PREVIEW_TIMEOUT_MS });
+    previewInFlight ??= jsonFetch<AgentBrowserPreview>('/api/browser/preview', { timeoutMs: PREVIEW_TIMEOUT_MS })
+      .finally(() => { previewInFlight = undefined; });
+    return previewInFlight;
+  },
+
+  agentBrowserGoto: (url: string, source: 'agent' | 'user' = 'user') =>
+    jsonFetch<{ ok: boolean; url?: string; error?: string }>('/api/browser/goto', {
+      method: 'POST',
+      body: JSON.stringify({ url, source }),
+    }),
+
+  agentBrowserInput: (input: AgentBrowserInput & { source?: 'agent' | 'user' }) =>
+    jsonFetch<{ ok: boolean; error?: string }>('/api/browser/input', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
   getComputerUseStatus: () => jsonFetch<ComputerUseStatus>('/api/computer-use/status'),
+
+  getCuaStatus: () => jsonFetch<CuaStatus>('/api/cua/status'),
 
   runComputerUseAction: (payload: ComputerUseActionPayload) =>
     jsonFetch<ComputerUseActionResult>('/api/computer-use/action', {
@@ -293,12 +706,7 @@ export const api = {
   transcribeAudio: async (audioBlob: Blob, filename = 'recording.webm'): Promise<TranscribeAudioResult> => {
     const fd = new FormData();
     fd.append('audio', audioBlob, filename);
-    const res = await fetch('/api/transcribe', { method: 'POST', body: fd });
-    if (!res.ok) {
-      const text = await res.text().catch(() => res.statusText);
-      throw new Error(text || `HTTP ${res.status}`);
-    }
-    return res.json() as Promise<TranscribeAudioResult>;
+    return formFetch<TranscribeAudioResult>('/api/transcribe', fd);
   },
 
   getLiveSessionConfig: () => jsonFetch<LiveSessionConfig>('/api/live/config'),
@@ -461,6 +869,57 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  listWorkflows: (params?: ListWorkflowsParams) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit != null) qs.set('limit', String(params.limit));
+    if (params?.offset != null) qs.set('offset', String(params.offset));
+    const suffix = qs.toString();
+    return jsonFetch<{ workflows: LearnedWorkflow[]; total: number }>(suffix ? '/api/workflows?' + suffix : '/api/workflows');
+  },
+
+  createWorkflow: (payload: CreateWorkflowPayload) =>
+    jsonFetch<{ workflow: LearnedWorkflow }>('/api/workflows', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateWorkflow: (id: string, payload: UpdateWorkflowPayload) =>
+    jsonFetch<{ workflow: LearnedWorkflow }>('/api/workflows/' + encodeURIComponent(id), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteWorkflow: (id: string) =>
+    jsonFetch<{ deleted: boolean }>('/api/workflows/' + encodeURIComponent(id), { method: 'DELETE' }),
+
+  startLearnRecording: () =>
+    jsonFetch<{ state: LearnRecordingState }>('/api/learn/recording/start', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  getLearnRecordingStatus: () =>
+    jsonFetch<{ state: LearnRecordingState }>('/api/learn/recording/status'),
+
+  stopLearnRecording: () =>
+    jsonFetch<StopLearnRecordingResult>('/api/learn/recording/stop', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  cancelLearnRecording: () =>
+    jsonFetch<{ state: LearnRecordingState }>('/api/learn/recording/cancel', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  addLearnRecordingNote: (note: string) =>
+    jsonFetch<{ state: LearnRecordingState }>('/api/learn/recording/note', {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+
   getSpecialties: () => jsonFetch<{ specialties: SpecialtyItem[] }>('/api/specialties'),
 
   saveSpecialty: (payload: {
@@ -516,5 +975,33 @@ export const api = {
     jsonFetch<{ ok: boolean; connected: boolean }>('/api/auth/antigravity/logout', {
       method: 'POST',
       body: JSON.stringify({}),
+    }),
+
+  getCustomProviderStatus: () =>
+    jsonFetch<{
+      ok: boolean;
+      activeProvider: string;
+      name: string;
+      slug: string;
+      baseUrl: string;
+      model: string;
+      keyEnv: string;
+      keyConfigured: boolean;
+      keySource: string;
+    }>('/api/custom-provider/status'),
+
+  testCustomProvider: (message?: string) =>
+    jsonFetch<{
+      ok: boolean;
+      provider: string;
+      slug: string;
+      baseUrl: string;
+      model: string;
+      modelUsed: string;
+      keySource: string;
+      reply: string;
+    }>('/api/custom-provider/test', {
+      method: 'POST',
+      body: JSON.stringify({ message: message || 'Reply with exactly: Mark custom provider OK' }),
     }),
 };
