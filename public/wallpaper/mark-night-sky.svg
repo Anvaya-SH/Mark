@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#080e20"/>
+      <stop offset=".65" stop-color="#172641"/>
+      <stop offset="1" stop-color="#2b3b55"/>
+    </linearGradient>
+    <radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="77%" cy="26%" r="110">
+      <stop stop-color="#91aad8" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#91aad8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cloud" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-color="#8196b6" stop-opacity="0"/>
+      <stop offset=".38" stop-color="#8196b6" stop-opacity=".17"/>
+      <stop offset="1" stop-color="#142038" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="stars" width="284" height="253" patternUnits="userSpaceOnUse" patternTransform="rotate(-7)">
+      <path d="M19 34h1M56 21h1M83 49h1M131 16h1M173 31h1M212 44h1M248 22h1M273 63h1
+               M14 94h1M39 71h1M69 119h1M106 78h1M145 102h1M183 69h1M226 86h1M262 113h1
+               M25 143h1M51 169h1M87 145h1M121 154h1M151 132h1M176 173h1M215 140h1M251 162h1
+               M16 202h1M58 213h1M93 184h1M119 225h1M153 190h1M192 214h1M225 200h1M263 221h1
+               M33 243h1M73 239h1M102 250h1M163 239h1M209 244h1M240 237h1M275 249h1"
+            fill="none" stroke="#c1cde3" stroke-opacity=".45" stroke-width=".85" stroke-linecap="round"/>
+      <g fill="#e8eef9" fill-opacity=".77">
+        <circle cx="54" cy="103" r="1"/>
+        <circle cx="236" cy="68" r="1.1"/>
+        <circle cx="111" cy="192" r=".9"/>
+        <circle cx="197" cy="118" r="1.2"/>
+        <circle cx="144" cy="54" r=".85"/>
+        <circle cx="246" cy="181" r=".8"/>
+      </g>
+    </pattern>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#sky)"/>
+  <rect width="100%" height="100%" fill="url(#stars)"/>
+  <rect width="100%" height="100%" fill="url(#halo)"/>
+  <svg width="100%" height="100%" viewBox="0 0 1440 900" preserveAspectRatio="none">
+    <path d="M-90 530C82 469 148 368 391 440S740 486 1040 412 1321 403 1523 356v181c-166 55-288 34-427 68S847 683 553 609 159 600-90 667Z" fill="url(#cloud)"/>
+    <path d="M-82 686C104 609 272 686 467 661s301-107 557-46 358 34 497 4v183c-190 25-329 30-540-7s-358-2-500 41-401 41-563-2Z" fill="url(#cloud)"/>
+  </svg>
+</svg>

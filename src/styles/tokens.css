@@ -35,28 +35,28 @@
   --color-attention: #ff4d00;
   --color-loved: #f68ee6;
   --text-primary: rgb(247, 248, 250);
-  --text-secondary: rgba(245, 246, 250, 0.78);
-  --text-tertiary: rgba(245, 246, 250, 0.58);
+  --text-secondary: rgba(245, 245, 247, 0.5);
+  --text-tertiary: rgba(245, 245, 247, 0.3);
   --text-primary-on: rgb(18, 20, 26);
   --text-secondary-on: rgba(18, 20, 26, 0.68);
   --fill-primary: rgb(247, 248, 250);
   --fill-primary-on: rgb(18, 20, 26);
   --fill-secondary: rgba(245, 246, 250, 0.68);
-  --fill-tertiary: rgba(245, 246, 250, 0.11);
-  --hover-wash: rgba(245, 246, 250, 0.09);
+  --fill-tertiary: rgba(245, 245, 247, 0.06);
+  --hover-wash: rgba(245, 245, 247, 0.05);
   --hover-wash-primary-on: rgba(18, 20, 26, 0.1);
   --accent-fill-paper: rgba(245, 246, 250, 0.15);
   --system-green: rgb(22, 198, 128);
   --system-red: rgb(245, 96, 102);
   --system-orange: rgb(255, 102, 36);
-  --bubble-user-bg: rgba(18, 20, 28, 0.8);
-  --bubble-agent-bg: rgba(18, 20, 28, 0.88);
+  --bubble-user-bg: rgba(29, 29, 31, 0.38);
+  --bubble-agent-bg: rgba(29, 29, 31, 0.7);
   --bubble-tuck-bg: rgba(18, 20, 28, 0.95);
-  --composer-bg: rgba(16, 18, 26, 0.84);
+  --composer-bg: rgba(29, 29, 31, 0.62);
   --thin-bg: rgba(18, 20, 28, 0.78);
-  --accent-glass-bg: rgba(48, 52, 64, 0.72);
   --thin-bg-on: rgba(255, 255, 255, 0.72);
-  --cell-bg: rgba(255, 255, 255, 0.08);
+  --cell-bg: rgba(255, 255, 255, 0.05);
+  --panel-skeleton-fill: rgba(255, 255, 255, 0.05);
   --connector-cell-bg: rgba(22, 24, 32, 0.62);
   --regular-bg: rgba(18, 20, 28, 0.8);
   --regular-solid-bg: rgba(20, 22, 30, 0.95);
@@ -68,8 +68,10 @@
   --stroke-secondary: rgba(255, 255, 255, 0.09);
   --stroke-primary-on: rgba(18, 20, 26, 0.14);
   --stroke-composer: rgba(255, 255, 255, 0.18);
-  --glass-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.1), 0 10px 30px rgba(0, 0, 0, 0.34);
   --handoff-inner-glow: inset 0 0 0 1px rgba(255, 255, 255, 0.2), 0 0 24px rgba(161, 208, 255, 0.16);
+  --focus-ring: rgba(255, 255, 255, 0.9);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.38);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.5);
   color-scheme: dark;
 }
 
@@ -102,11 +104,11 @@
   --color-success: #0b8449;
   --color-error: #c53030;
   --color-warning: #9c4200;
-  --color-attention: #e64500;
+  --color-attention: #c83700;
   --color-loved: #c423ad;
   --text-primary: rgb(18, 20, 26);
-  --text-secondary: rgba(18, 22, 32, 0.74);
-  --text-tertiary: rgba(18, 22, 32, 0.56);
+  --text-secondary: rgba(18, 22, 32, 0.62);
+  --text-tertiary: rgba(18, 22, 32, 0.4);
   --text-primary-on: rgb(250, 250, 252);
   --text-secondary-on: rgba(250, 250, 252, 0.76);
   --fill-primary: rgb(18, 20, 26);
@@ -115,22 +117,22 @@
   --fill-tertiary: rgba(18, 22, 32, 0.085);
   --stroke-primary: rgba(18, 22, 32, 0.14);
   --stroke-secondary: rgba(18, 22, 32, 0.09);
-  --stroke-composer: rgba(18, 22, 32, 0.16);
-  --stroke-primary-on: rgba(255, 255, 255, 0.16);
+  --stroke-composer: rgba(18, 22, 32, 0.18);
+  --stroke-primary-on: rgba(255, 255, 255, 0.14);
   --hover-wash: rgba(18, 22, 32, 0.07);
   --hover-wash-primary-on: rgba(250, 250, 252, 0.16);
   --accent-fill-paper: rgb(242, 244, 248);
-  --system-green: rgb(0, 145, 88);
+  --system-green: rgb(0, 125, 75);
   --system-red: rgb(206, 38, 44);
-  --system-orange: rgb(230, 68, 0);
-  --bubble-user-bg: rgba(255, 255, 255, 0.86);
-  --bubble-agent-bg: rgba(255, 255, 255, 0.96);
+  --system-orange: rgb(200, 55, 0);
+  --bubble-user-bg: rgba(255, 255, 255, 0.62);
+  --bubble-agent-bg: rgba(255, 255, 255, 0.84);
   --bubble-tuck-bg: rgba(255, 255, 255, 0.98);
-  --composer-bg: rgba(252, 250, 246, 0.88);
+  --composer-bg: rgba(252, 250, 246, 0.72);
   --thin-bg: rgba(252, 250, 246, 0.82);
-  --accent-glass-bg: rgba(255, 255, 255, 0.78);
   --thin-bg-on: rgba(18, 20, 26, 0.78);
   --cell-bg: rgba(235, 239, 246, 0.8);
+  --panel-skeleton-fill: rgba(18, 20, 26, 0.06);
   --connector-cell-bg: rgba(255, 255, 255, 0.88);
   --regular-bg: rgba(252, 250, 246, 0.84);
   --regular-solid-bg: rgba(255, 255, 255, 0.96);
@@ -138,16 +140,27 @@
   --badge-bg: rgba(255, 255, 255, 0.88);
   --rail-scrim: rgba(248, 245, 238, 0.44);
   --text-backdrop-shadow: 0 1px 12px rgba(252, 248, 240, 0.88);
-  --glass-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.82), 0 8px 32px rgba(18, 22, 32, 0.14);
   --handoff-inner-glow: inset 0 0 0 1px rgba(18, 22, 32, 0.14), 0 0 24px rgba(0, 80, 197, 0.12);
+  --focus-ring: rgba(18, 22, 32, 0.9);
+  --scrollbar-thumb: rgba(18, 22, 32, 0.45);
+  --scrollbar-thumb-hover: rgba(18, 22, 32, 0.58);
   color-scheme: light;
 }
 
 :root {
-  --mode-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --mode-dur: 0s;
+  --mode-ease: cubic-bezier(0.45, 0, 0.55, 1);
+  --mode-dur: .8s;
+  /* Mark scene clock: ONE 200ms choreography for home collapse, tab wipe,
+     composer/chat shifts. Exact curve measured on mark.com (framer linear()). */
+  --dur-scene: .2s;
+  --ease-scene: linear(0 0%, 0.009 3.125%, 0.0333 6.25%, 0.0693 9.375%, 0.1138 12.5%, 0.1643 15.625%, 0.2186 18.75%, 0.2749 21.875%, 0.332 25%, 0.3886 28.125%, 0.4438 31.25%, 0.497 34.375%, 0.5477 37.5%, 0.5955 40.625%, 0.6402 43.75%, 0.6817 46.875%, 0.72 50%, 0.755 53.125%, 0.7869 56.25%, 0.8157 59.375%, 0.8416 62.5%, 0.8648 65.625%, 0.8855 68.75%, 0.9037 71.875%, 0.9198 75%, 0.9339 78.125%, 0.9461 81.25%, 0.9567 84.375%, 0.9658 87.5%, 0.9736 90.625%, 0.9801 93.75%, 0.9857 96.875%, 1 100%);
+  --ease-scene-bezier: cubic-bezier(0.25, 0.1, 0.35, 0.9);
+  --ease-enter: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-overlay-in: cubic-bezier(0.2, 0.9, 0.25, 1.1);
+  --ease-overlay-out: cubic-bezier(0.5, 0, 0.9, 0.4);
+  --ease-bubble: cubic-bezier(0.16, 0.9, 0.24, 1.06);
   --font-sans: "Inter Tight", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-serif: "Instrument Serif", "Newsreader", Georgia, serif;
+  --font-serif: "Newsreader", "Instrument Serif", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -190,22 +203,36 @@ body,
   background-color: var(--hover-wash);
 }
 
-@keyframes hark-bubble-in {
+@keyframes mark-bubble-in {
   0% {
     opacity: 0;
-    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
-.hark-bubble-in {
-  animation: hark-bubble-in 0.4s ease-out both;
+.mark-bubble-in {
+  animation: mark-bubble-in 0.5s cubic-bezier(0.16, 0.9, 0.24, 1.06) both;
 }
 
-@keyframes hark-orb-float {
+/* View mount (tab switch): fast settled fade, no sweep theatrics. */
+@keyframes mark-view-in {
+  0% {
+    opacity: 0;
+    filter: blur(3px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+.mark-view-in {
+  animation: mark-view-in 0.2s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes mark-orb-float {
   0% {
     transform: translateY(0) scale(1);
     opacity: 0.42;
@@ -221,11 +248,11 @@ body,
   }
 }
 
-.hark-orb-float {
-  animation: hark-orb-float 1.45s linear infinite both;
+.mark-orb-float {
+  animation: mark-orb-float 1.45s linear infinite both;
 }
 
-@keyframes hark-shimmer-band {
+@keyframes mark-shimmer-band {
   0% {
     transform: translateX(-100%);
   }
@@ -234,11 +261,11 @@ body,
   }
 }
 
-.hark-shimmer-band {
-  animation: hark-shimmer-band 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+.mark-shimmer-band {
+  animation: mark-shimmer-band 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
 }
 
-@keyframes hark-popover-in {
+@keyframes mark-popover-in {
   0% {
     opacity: 0;
     transform: translateY(24px) scale(0.96);
@@ -249,11 +276,11 @@ body,
   }
 }
 
-.hark-popover-in {
-  animation: hark-popover-in 617ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
+.mark-popover-in {
+  animation: mark-popover-in 617ms cubic-bezier(0.22, 1.12, 0.36, 1) both;
 }
 
-@keyframes hark-pill-slide {
+@keyframes mark-pill-slide {
   0% {
     opacity: 0;
     transform: translateX(-8px) scale(0.96);
@@ -264,28 +291,28 @@ body,
   }
 }
 
-.hark-pill-slide {
-  animation: hark-pill-slide 420ms cubic-bezier(0.3, 1.25, 0.5, 1) both;
+.mark-pill-slide {
+  animation: mark-pill-slide 420ms cubic-bezier(0.3, 1.25, 0.5, 1) both;
 }
 
-@keyframes hark-panel-reveal {
+@keyframes mark-panel-reveal {
   0% {
     opacity: 0;
     filter: blur(4px);
-    transform: translateY(4px);
+    transform: translateY(4px) scale(0.99);
   }
   100% {
     opacity: 1;
     filter: blur(0);
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
-.hark-panel-reveal {
-  animation: hark-panel-reveal 260ms cubic-bezier(0.2, 0.9, 0.3, 1.08) both;
+.mark-panel-reveal {
+  animation: mark-panel-reveal 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes hark-shimmer-pulse {
+@keyframes mark-shimmer-pulse {
   0%,
   100% {
     opacity: 0.45;
@@ -295,8 +322,8 @@ body,
   }
 }
 
-.hark-shimmer-pulse {
-  animation: hark-shimmer-pulse 1.6s ease-in-out infinite;
+.mark-shimmer-pulse {
+  animation: mark-shimmer-pulse 1.6s ease-in-out infinite;
 }
 
 [data-feather-blur] {
@@ -316,42 +343,124 @@ body,
 .creating-panel-stage-blur {
   opacity: 0.5;
   filter: blur(18px);
-  backdrop-filter: blur(26px);
-  -webkit-backdrop-filter: blur(26px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   transition:
     opacity 0.62s cubic-bezier(0.22, 1, 0.36, 1),
     filter 0.62s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
 }
 
-.material-frost {
-  backdrop-filter: blur(24px) saturate(1.18);
-  -webkit-backdrop-filter: blur(24px) saturate(1.18);
-}
-
-.glass-regular {
+/* Flat surfaces (Mark language): translucent fill + hairline, NO backdrop
+   blur. Blur is reserved for scene transitions and the tab-pill container. */
+.surface-panel {
   background-color: var(--regular-bg);
-  backdrop-filter: blur(50px) saturate(1.16);
-  -webkit-backdrop-filter: blur(50px) saturate(1.16);
-  box-shadow: var(--glass-shadow);
 }
 
-.glass-solid {
+.surface-regular {
+  background-color: var(--regular-bg);
+}
+
+.surface-solid {
   background-color: var(--regular-solid-bg);
-  backdrop-filter: blur(50px) saturate(1.16);
-  -webkit-backdrop-filter: blur(50px) saturate(1.16);
-  box-shadow: var(--glass-shadow);
 }
 
-.glass-thin {
+.surface-thin {
   background-color: var(--thin-bg);
-  backdrop-filter: blur(20px) saturate(1.15);
-  -webkit-backdrop-filter: blur(20px) saturate(1.15);
+}
+
+.surface-overlay {
+  background-color: var(--overlay-surface);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.34), 0 2px 10px rgba(0, 0, 0, 0.16);
+}
+
+.lite-blur {
+  -webkit-backdrop-filter: blur(8px) saturate(1.25);
+  backdrop-filter: blur(8px) saturate(1.25);
+}
+
+html[data-perf='low'] .lite-blur {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.home-header-backdrop {
+  transition: opacity var(--dur-scene) var(--ease-scene), visibility var(--dur-scene);
+  visibility: visible;
+  background-color: var(--rail-scrim);
+  mask-image: linear-gradient(to bottom, black calc(100% - 5px), transparent);
+}
+
+.home-header-backdrop.opacity-0 { visibility: hidden; }
+
+html[data-perf='low'] .home-header-backdrop {
+  background-color: var(--regular-solid-bg);
+}
+
+html.perf-reduce-motion .home-scene {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-scene { transition: none; }
+}
+
+/* Keep all six controls within the first row on small phones. */
+@media (width < 375px) {
+  .top-controls .gap-2 { gap: 4px; }
+  .top-controls button:not([role]) { width: 40px; height: 40px; }
+  .top-controls [role='tab'] { padding-inline: 6px; font-size: 14px; }
+}
+
+/* Flat range thumb/track (RangeSlider). Fill width driven by --range-pct. */
+.mark-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--range-fill, var(--fill-primary)) 0 var(--range-pct, 50%), var(--text-10) var(--range-pct, 50%) 100%);
+  outline: none;
+  cursor: pointer;
+}
+.mark-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--fill-primary);
+  border: 1px solid var(--fill-primary-on);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  transition: transform 0.12s ease-out;
+}
+.mark-range:active::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+.mark-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--fill-primary);
+  border: 1px solid var(--fill-primary-on);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+.mark-range:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.mark-range:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .feathered-top-mask {
   mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.65) 18px, black 46px);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.65) 18px, black 46px);
+}
+
+/* Hybrid devices can dispatch hover even when the primary pointer reports hover: none. */
+[data-message-id]:hover .message-actions {
+  opacity: 1;
 }
 
 .feathered-chat-mask {
@@ -377,45 +486,125 @@ body,
 }
 
 /* Custom thin scrollbars */
-.lark-scroll::-webkit-scrollbar {
+.mark-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.mark-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-.lark-scroll::-webkit-scrollbar-track {
+.mark-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
-.lark-scroll::-webkit-scrollbar-thumb {
-  background: var(--text-15);
+.mark-scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
   border-radius: 999px;
 }
-.lark-scroll::-webkit-scrollbar-thumb:hover {
-  background: var(--text-30);
+.mark-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
 }
 
-@keyframes hark-typing-dot {
-  0%,
-  52%,
-  100% {
-    transform: translateY(0) scale(1);
-    opacity: 0.42;
+/* Include chat overlays portalled outside the app root. Keep native scrolling. */
+html:has([data-active-tab='chat']),
+html:has([data-active-tab='chat']) * {
+  scrollbar-width: none;
+}
+
+html:has([data-active-tab='chat'])::-webkit-scrollbar,
+html:has([data-active-tab='chat']) *::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Local, one-shot composer illustrations. The resting SVG is the still version. */
+.composer-surprise .paper-plane { offset-distance: 100%; }
+
+@keyframes mark-peek {
+  0%, 100% { transform: translateY(100%); }
+  12%, 23% { transform: translateY(16%); }
+  34%, 88% { transform: translateY(0); }
+}
+
+@keyframes mark-blink {
+  0%, 40%, 45%, 71%, 76%, 100% { transform: scaleY(1); }
+  43%, 74% { transform: scaleY(.08); }
+}
+
+@keyframes mark-wish {
+  0% { opacity: 0; transform: translate(150px, -67px); }
+  25%, 65% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-120px, 53px); }
+}
+
+@keyframes mark-flight { from { offset-distance: 0%; } }
+@keyframes mark-trail { from { stroke-dashoffset: 1; } }
+@keyframes mark-visit {
+  0%, 100% { opacity: 0; }
+  6%, 90% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf='low']) .composer-surprise {
+    animation: mark-visit 4.2s var(--ease-scene) both;
+
+    & .peek-cat { animation: mark-peek 4.2s var(--ease-scene) both; }
+    & .peek-eyes {
+      transform-origin: 52px 39px;
+      animation: mark-blink 4.2s linear both;
+    }
+    & .wish-star { animation: mark-wish 2.4s linear both; }
+    & .paper-plane { animation: mark-flight 3.6s linear both; }
+    & .flight-trail { animation: mark-trail 3.6s linear both; }
   }
-  17.875% {
-    transform: translateY(-12px) scale(1.3);
-    opacity: 1;
+}
+
+/* The mirrored tiles take off in opposite directions, then rebound and settle. */
+@keyframes mark-work-hop {
+  0%, 100% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+  10% { transform: translate(-1px, .9px) rotate(-5deg) scale(1.08, .82); }
+  27% {
+    transform: translate(4px, -3.2px) rotate(14deg) scale(.92, 1.15);
+    animation-timing-function: ease-in;
+  }
+  43% { transform: translate(-1.25px, .85px) rotate(-7deg) scale(1.1, .78); }
+  61% {
+    transform: translate(-3.6px, -2.45px) rotate(-11deg) scale(.94, 1.12);
+    animation-timing-function: ease-in;
+  }
+  75% { transform: translate(.85px, .75px) rotate(6deg) scale(1.08, .84); }
+  86% { transform: translate(-.7px, -.55px) rotate(-3deg) scale(.98, 1.05); }
+  94% { transform: translate(.25px, .15px) rotate(1deg) scale(1.02, .97); }
+}
+
+@keyframes mark-work-rock {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  10% { transform: translateY(.5px) rotate(-3deg); }
+  27% { transform: translateY(-.7px) rotate(5deg); }
+  43% { transform: translateY(.25px) rotate(-3deg); }
+  62% { transform: translateY(-.55px) rotate(-5deg); }
+  77% { transform: translateY(.45px) rotate(2deg); }
+  88% { transform: translateY(-.15px) rotate(-1deg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf='low']) .mark-work-tiles {
+    --work-cycle: 2200ms;
+    transform-origin: center;
+    animation: mark-work-rock var(--work-cycle) var(--mode-ease) infinite;
+
+    & .mark-work-piece {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: mark-work-hop var(--work-cycle) var(--ease-scene) infinite both;
+    }
+
+    & .mark-work-piece--trailing { animation-delay: 120ms; }
   }
 }
 
-.hark-typing-dot {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: hark-typing-dot 1.45s linear infinite both;
-}
-.hark-typing-dot:nth-child(1) { animation-delay: 0ms; }
-.hark-typing-dot:nth-child(2) { animation-delay: 0.203s; }
-.hark-typing-dot:nth-child(3) { animation-delay: 0.406s; }
-.hark-typing-dot:nth-child(4) { animation-delay: 0.609s; }
-
-@keyframes lark-wave-bar {
+@keyframes mark-wave-bar {
   0%,
   100% {
     transform: scaleY(0.45);
@@ -427,15 +616,15 @@ body,
   }
 }
 
-.lark-wave-bar {
+.mark-wave-bar {
   transform-origin: center bottom;
-  animation: lark-wave-bar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: mark-wave-bar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
-.lark-wave-bar:nth-child(1) { animation-delay: 0ms; }
-.lark-wave-bar:nth-child(2) { animation-delay: 140ms; }
-.lark-wave-bar:nth-child(3) { animation-delay: 280ms; }
+.mark-wave-bar:nth-child(1) { animation-delay: 0ms; }
+.mark-wave-bar:nth-child(2) { animation-delay: 140ms; }
+.mark-wave-bar:nth-child(3) { animation-delay: 280ms; }
 
-@keyframes lark-dot-pulse {
+@keyframes mark-dot-pulse {
   0%, 80%, 100% {
     opacity: 0.25;
     transform: scale(0.85);
@@ -446,11 +635,11 @@ body,
   }
 }
 
-.lark-typing-dot {
-  animation: lark-dot-pulse 1.2s infinite ease-in-out both;
+.mark-typing-dot {
+  animation: mark-dot-pulse 1.2s infinite ease-in-out both;
 }
 
-@keyframes lark-shimmer {
+@keyframes mark-shimmer {
   0% {
     background-position: 100% 0;
   }
@@ -459,16 +648,92 @@ body,
   }
 }
 
-.lark-thinking-shimmer {
-  background: linear-gradient(90deg, var(--text-secondary) 25%, var(--text-primary) 50%, var(--text-secondary) 75%);
+.mark-thinking-shimmer,
+.mark-text-shimmer {
+  background: linear-gradient(90deg, var(--text-secondary) 20%, var(--text-primary) 50%, var(--text-secondary) 80%);
   background-size: 200% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: lark-shimmer 2s linear infinite;
+  animation: mark-shimmer 1.6s linear infinite;
 }
 
-/* Hark exact card grid, row, and flight classes */
+/* Mark exact circle loader SVG (me8e6op & me8e6oo) */
+@keyframes mark-circle-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mark-circle-arc {
+  0% {
+    stroke-dasharray: 0.01 99.99;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 100 0.01;
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dasharray: 0.01 99.99;
+    stroke-dashoffset: -100;
+  }
+}
+
+.mark-circle-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mark-circle-spin 3402ms cubic-bezier(0.5, 0.05, 0.5, 0.95) infinite;
+}
+
+.mark-circle-arc {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mark-circle-arc 2.1s linear infinite;
+}
+
+/* Mark surface shimmer sweep (g89j4t0) on active memory / doc / computer pills */
+@keyframes mark-surface-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.mark-shimmer-surface::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 100%
+  );
+  animation: mark-surface-sweep 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+.chat-composer-action {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf='low']) .chat-composer-action {
+    transition: background-color var(--dur-scene) var(--ease-scene),
+      color var(--dur-scene) var(--ease-scene), opacity var(--dur-scene) var(--ease-scene),
+      transform .12s ease-out;
+  }
+
+  html:not([data-perf='low']) .chat-composer-glyph {
+    transition: opacity var(--dur-scene) var(--ease-scene);
+  }
+}
+
+/* Mark exact card grid, row, and flight classes */
 .btz0273 {
   display: block;
   padding: 0;
@@ -612,20 +877,20 @@ body,
   color: var(--text-primary);
 }
 .rfqo3s2 code,
-.hark-prose code {
+.mark-prose code {
   font-family: var(--font-mono);
   font-size: 0.87em;
   background-color: var(--fill-tertiary);
   padding: 1.5px 5.5px;
   border-radius: 6px;
 }
-.hark-prose code::before,
-.hark-prose code::after {
+.mark-prose code::before,
+.mark-prose code::after {
   content: none;
 }
 
-/* Hark 72px horizontal edge fade for scrollable generative UI tables */
-.hark-table-scroll {
+/* Mark 72px horizontal edge fade for scrollable generative UI tables */
+.mark-table-scroll {
   --fade-l: 0px;
   --fade-r: 0px;
   mask-image: linear-gradient(
@@ -642,4 +907,199 @@ body,
     black calc(100% - var(--fade-r)),
     transparent 100%
   );
+}
+
+
+/* ============================================================
+   Performance tiers (see src/lib/perf.ts) — the sky shader and any
+   remaining backdrop blur scale to the device. Flat surfaces need no
+   tier scaling, which is most of the win.
+   ============================================================ */
+html[data-perf='low'] .creating-panel-stage-blur {
+  filter: blur(8px);
+}
+
+/* Respect reduced motion precisely and cheaply. */
+html.perf-reduce-motion .mark-shimmer-pulse {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mark-shimmer-pulse {
+    animation: none;
+  }
+}
+
+
+/* Agent cursor click pulse in browser previews. */
+@keyframes cursor-press-ping {
+  0% {
+    transform: scale(0.4);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.cursor-press-pulse {
+  animation: cursor-press-ping 0.55s ease-out both;
+}
+
+@keyframes cursor-press-pop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(0.78);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.cursor-press-pop {
+  animation: cursor-press-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* Tip is at this span's origin: SVG tip (4.0625px, 1.5625px) inside the
+     15px SVG, cancelled by the SVG's (-4.0625px, -1.5625px) margins.
+     Pivoting here pins the tip during the pop scale. */
+  transform-origin: 0 0;
+}
+
+::selection {
+  background: var(--text-20);
+}
+
+/* Keyboard focus ring for controls; text fields draw their own container
+   focus state — a rectangle inside the composer pill reads as a bug.
+   --focus-ring is a dedicated solid-strength token (13:1+ on --bg both
+   themes); the 0.14-alpha hairline stroke was near-invisible as a ring. */
+:focus-visible:not(input):not(textarea):not([contenteditable="true"]) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Reduced motion: one guard for every CSS animation owned by this file
+   (framer surfaces are covered by MotionConfig). Elements rest in their
+   natural state — entrances were opacity/transform-only, so no
+   animation-fill flash. Mirrored for html.perf-reduce-motion, which
+   perf.ts also sets for the whole low tier. */
+@media (prefers-reduced-motion: reduce) {
+  .mark-bubble-in,
+  .mark-view-in,
+  .mark-orb-float,
+  .mark-shimmer-band,
+  .mark-popover-in,
+  .mark-pill-slide,
+  .mark-panel-reveal,
+  .mark-shimmer-pulse,
+  .mark-wave-bar,
+  .mark-typing-dot,
+  .mark-thinking-shimmer,
+  .mark-text-shimmer,
+  .mark-circle-spin,
+  .mark-circle-arc,
+  .cursor-press-pulse,
+  .cursor-press-pop {
+    animation: none;
+  }
+  .mark-shimmer-band { opacity: 0; }
+  .mark-shimmer-surface::after { animation: none; opacity: 0; }
+  .mark-thinking-shimmer,
+  .mark-text-shimmer {
+    -webkit-text-fill-color: var(--text-secondary);
+    color: var(--text-secondary);
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+  }
+  .modeT,
+  .press-scale,
+  .hover-wash,
+  .stage-blur-transition,
+  .creating-panel-stage-blur,
+  .home-header-backdrop,
+  .mark-range::-webkit-slider-thumb,
+  .btz0277 {
+    transition: none;
+  }
+  .press-scale:active:not(:disabled),
+  .pressable:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+html.perf-reduce-motion .mark-bubble-in,
+html.perf-reduce-motion .mark-view-in,
+html.perf-reduce-motion .mark-orb-float,
+html.perf-reduce-motion .mark-shimmer-band,
+html.perf-reduce-motion .mark-popover-in,
+html.perf-reduce-motion .mark-pill-slide,
+html.perf-reduce-motion .mark-panel-reveal,
+html.perf-reduce-motion .mark-shimmer-pulse,
+html.perf-reduce-motion .mark-wave-bar,
+html.perf-reduce-motion .mark-typing-dot,
+html.perf-reduce-motion .mark-thinking-shimmer,
+html.perf-reduce-motion .mark-text-shimmer,
+html.perf-reduce-motion .mark-circle-spin,
+html.perf-reduce-motion .mark-circle-arc,
+html.perf-reduce-motion .cursor-press-pulse,
+html.perf-reduce-motion .cursor-press-pop {
+  animation: none;
+}
+html.perf-reduce-motion .mark-shimmer-band { opacity: 0; }
+html.perf-reduce-motion .mark-shimmer-surface::after { animation: none; opacity: 0; }
+html.perf-reduce-motion .mark-thinking-shimmer,
+html.perf-reduce-motion .mark-text-shimmer {
+  -webkit-text-fill-color: var(--text-secondary);
+  color: var(--text-secondary);
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+}
+html.perf-reduce-motion .modeT,
+html.perf-reduce-motion .press-scale,
+html.perf-reduce-motion .hover-wash,
+html.perf-reduce-motion .stage-blur-transition,
+html.perf-reduce-motion .creating-panel-stage-blur,
+html.perf-reduce-motion .home-header-backdrop,
+html.perf-reduce-motion .mark-range::-webkit-slider-thumb,
+html.perf-reduce-motion .btz0277 {
+  transition: none;
+}
+html.perf-reduce-motion .press-scale:active:not(:disabled),
+html.perf-reduce-motion .pressable:active:not(:disabled) {
+  transform: none;
+}
+
+/* Reduced transparency: translucent fills become their solid counterparts
+   (per-theme, via the opaque tokens) and backdrop blur drops entirely. */
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  .theme-dark,
+  .theme-light {
+    --regular-bg: var(--regular-opaque-bg);
+    --thin-bg: var(--regular-opaque-bg);
+    --composer-bg: var(--regular-opaque-bg);
+    --bubble-user-bg: var(--bubble-tuck-bg);
+    --bubble-agent-bg: var(--bubble-tuck-bg);
+    --cell-bg: var(--surface-secondary);
+    --connector-cell-bg: var(--surface-secondary);
+    --badge-bg: var(--regular-opaque-bg);
+    --rail-scrim: var(--regular-solid-bg);
+    --overlay-surface: var(--regular-opaque-bg);
+  }
+  .lite-blur,
+  [data-feather-blur],
+  .creating-panel-stage-blur {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Low tier is no-backdrop-filter (see src/lib/perf.ts); the feathered
+   edge blur was the one backdrop-filter still running there. */
+html[data-perf='low'] [data-feather-blur] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }

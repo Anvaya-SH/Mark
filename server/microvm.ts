@@ -12,8 +12,8 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-export const MICROVM_CONTAINER_NAME = 'lark-microvm' as const;
-export const MICROVM_IMAGE = 'lark-microvm:latest' as const;
+export const MICROVM_CONTAINER_NAME = 'mark-microvm' as const;
+export const MICROVM_IMAGE = 'mark-microvm:latest' as const;
 export const MICROVM_CDP_PORT = 19222;
 export const MICROVM_NOVNC_PORT = 16080;
 export const MICROVM_VNC_PORT = 15900;
@@ -23,7 +23,7 @@ export const MICROVM_SCREEN_HEIGHT = 820;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const DOCKERFILE_PATH = path.join(REPO_ROOT, 'docker', 'lark-microvm.Dockerfile');
+const DOCKERFILE_PATH = path.join(REPO_ROOT, 'docker', 'mark-microvm.Dockerfile');
 
 export type { MicroVmExecResult, MicroVmScreenshot, MicroVmStatus };
 
@@ -45,6 +45,36 @@ export interface MicroVmInputPayload {
   deltaY?: number;
 }
 
+export const MICROVM_EXEC_TIMEOUT_MIN_MS = 500;
+export const MICROVM_EXEC_TIMEOUT_MAX_MS = 120000;
+export const MICROVM_EXEC_TIMEOUT_DEFAULT_MS = 30000;
+export const MICROVM_EXEC_OUTPUT_MAX_CHARS = 1024 * 1024;
+export const MICROVM_STDERR_MAX_CHARS = 64 * 1024;
+export const MICROVM_TYPE_TEXT_MAX_CHARS = 10000;
+
+export function clampMicroVmExecTimeoutMs(value?: unknown): number {
+  if (value === null || value === undefined || typeof value === 'boolean') return MICROVM_EXEC_TIMEOUT_DEFAULT_MS;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return MICROVM_EXEC_TIMEOUT_DEFAULT_MS;
+  return Math.round(Math.min(MICROVM_EXEC_TIMEOUT_MAX_MS, Math.max(MICROVM_EXEC_TIMEOUT_MIN_MS, n)));
+}
+
+export function truncateMicroVmOutput(text: unknown, maxChars: unknown = MICROVM_EXEC_OUTPUT_MAX_CHARS): string {
+  const s = text === null || text === undefined ? '' : String(text);
+  const cap = typeof maxChars === 'number' && Number.isFinite(maxChars) && maxChars > 0 ? Math.round(maxChars) : MICROVM_EXEC_OUTPUT_MAX_CHARS;
+  if (s.length <= cap) return s;
+  return s.slice(0, cap) + '\n[output truncated: ' + (s.length - cap) + ' more chars]';
+}
+
+// Serialises start/stop/image-build so concurrent callers cannot race
+// 'docker rm -f' against 'docker run --name' or build the same image twice.
+let lifecycleTail: Promise<unknown> = Promise.resolve();
+function withMicroVmLifecycle<T>(run: () => Promise<T>): Promise<T> {
+  const result = lifecycleTail.then(run, run);
+  lifecycleTail = result.then(() => undefined, () => undefined);
+  return result;
+}
+
 let cachedLastScreenshotBase64: string | undefined;
 
 async function runDocker(
@@ -52,9 +82,13 @@ async function runDocker(
   timeoutMs = 15000,
   maxBuffer = 4 * 1024 * 1024,
 ): Promise<{ stdout: string; stderr: string }> {
+  // A timeout of 0 disables Node's timeout entirely (unbounded hang), and
+  // an unbounded caller maxBuffer is a memory-exhaustion path: sanitise both.
+  const boundedTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.round(timeoutMs) : 15000;
+  const boundedMaxBuffer = Number.isFinite(maxBuffer) && maxBuffer > 0 ? Math.min(Math.round(maxBuffer), 64 * 1024 * 1024) : 4 * 1024 * 1024;
   const result = await execFileAsync('docker', args, {
-    timeout: timeoutMs,
-    maxBuffer,
+    timeout: boundedTimeoutMs,
+    maxBuffer: boundedMaxBuffer,
     encoding: 'utf8',
   });
   return {
@@ -64,7 +98,7 @@ async function runDocker(
 }
 
 function getDefaultBrowserProfilePath(): string {
-  return path.join(os.homedir(), '.lark', 'microvm-profile');
+  return path.join(os.homedir(), '.mark', 'microvm-profile');
 }
 
 async function fetchActiveCdpUrl(): Promise<string | undefined> {
@@ -134,7 +168,16 @@ export async function getMicroVmStatus(): Promise<MicroVmDetailedStatus> {
   return base;
 }
 
-export async function ensureMicroVmImage(): Promise<{
+export function ensureMicroVmImage(): Promise<{
+  ok: boolean;
+  built: boolean;
+  image: string;
+  error?: string;
+}> {
+  return withMicroVmLifecycle(() => ensureMicroVmImageLocked());
+}
+
+async function ensureMicroVmImageLocked(): Promise<{
   ok: boolean;
   built: boolean;
   image: string;
@@ -144,7 +187,7 @@ export async function ensureMicroVmImage(): Promise<{
     await runDocker(['image', 'inspect', MICROVM_IMAGE], 5000);
     return { ok: true, built: false, image: MICROVM_IMAGE };
   } catch {
-    // Image missing; build it from docker/lark-microvm.Dockerfile
+    // Image missing; build it from docker/mark-microvm.Dockerfile
   }
 
   if (!existsSync(DOCKERFILE_PATH)) {
@@ -173,7 +216,7 @@ export async function ensureMicroVmImage(): Promise<{
   }
 }
 
-async function waitForMicroVmReady(timeoutMs = 12000): Promise<void> {
+async function waitForMicroVmReady(timeoutMs = 12000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
@@ -181,16 +224,17 @@ async function waitForMicroVmReady(timeoutMs = 12000): Promise<void> {
         signal: AbortSignal.timeout(800),
       });
       if (res.ok) {
-        return;
+        return true;
       }
     } catch {
       // Not ready yet
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  return false;
 }
 
-export async function startMicroVm(options: MicroVmStartOptions = {}): Promise<MicroVmDetailedStatus> {
+async function startMicroVmLocked(options: MicroVmStartOptions = {}): Promise<MicroVmDetailedStatus> {
   const imageResult = await ensureMicroVmImage();
   if (!imageResult.ok) {
     throw new Error(imageResult.error || `Failed to prepare Docker image ${MICROVM_IMAGE}`);
@@ -198,7 +242,12 @@ export async function startMicroVm(options: MicroVmStartOptions = {}): Promise<M
 
   const current = await getMicroVmStatus();
   if (current.running) {
-    return current;
+    if (await waitForMicroVmReady(3000)) {
+      return getMicroVmStatus();
+    }
+    // Half-started container (browser never became ready): fall through to
+    // remove and restart it instead of returning a stuck "running" status
+    // forever.
   }
 
   if (current.containerId) {
@@ -234,11 +283,23 @@ export async function startMicroVm(options: MicroVmStartOptions = {}): Promise<M
   args.push(MICROVM_IMAGE);
 
   await runDocker(args, 20000);
-  await waitForMicroVmReady(12000);
+  const ready = await waitForMicroVmReady(12000);
+  if (!ready) {
+    await runDocker(['rm', '-f', MICROVM_CONTAINER_NAME], 10000).catch(() => undefined);
+    throw new Error('Micro-VM container started but its browser (CDP) did not become ready within 12000ms; container removed so a retry can start cleanly');
+  }
   return getMicroVmStatus();
 }
 
-export async function stopMicroVm(): Promise<MicroVmDetailedStatus> {
+export function startMicroVm(options: MicroVmStartOptions = {}): Promise<MicroVmDetailedStatus> {
+  return withMicroVmLifecycle(() => startMicroVmLocked(options));
+}
+
+export function stopMicroVm(): Promise<MicroVmDetailedStatus> {
+  return withMicroVmLifecycle(() => stopMicroVmLocked());
+}
+
+async function stopMicroVmLocked(): Promise<MicroVmDetailedStatus> {
   cachedLastScreenshotBase64 = undefined;
   try {
     await runDocker(['rm', '-f', MICROVM_CONTAINER_NAME], 15000);
@@ -248,22 +309,38 @@ export async function stopMicroVm(): Promise<MicroVmDetailedStatus> {
   return getMicroVmStatus();
 }
 
-export async function execInMicroVm(command: string, timeoutMs = 30000): Promise<MicroVmExecResult> {
+export async function execInMicroVm(command: string, timeoutMs?: unknown): Promise<MicroVmExecResult> {
+  // Bounded always: 0/Infinity from a caller must not disable the timeout.
+  // On timeout the docker client is killed; any inner process stays scoped
+  // to the disposable container and dies with it.
+  const boundedTimeoutMs = clampMicroVmExecTimeoutMs(timeoutMs);
+  if (!String(command || '').trim()) {
+    return { ok: false, exitCode: 1, stdout: '', stderr: 'Command is required' };
+  }
   try {
     const { stdout, stderr } = await runDocker(
       ['exec', MICROVM_CONTAINER_NAME, 'bash', '-lc', command],
-      timeoutMs,
+      boundedTimeoutMs,
       8 * 1024 * 1024,
     );
-    return { ok: true, exitCode: 0, stdout, stderr };
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: truncateMicroVmOutput(stdout),
+      stderr: truncateMicroVmOutput(stderr, MICROVM_STDERR_MAX_CHARS),
+    };
   } catch (err: unknown) {
-    const execErr = err as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+    const execErr = err as { code?: number | string; stdout?: unknown; stderr?: unknown; message?: string };
     const exitCode = typeof execErr.code === 'number' ? execErr.code : 1;
+    let stderr = typeof execErr.stderr === 'string' && execErr.stderr ? execErr.stderr : execErr.message ?? 'Docker exec failed';
+    if (execErr.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      stderr = 'Micro-VM exec output exceeded the output limit; output was truncated';
+    }
     return {
       ok: false,
       exitCode,
-      stdout: execErr.stdout ?? '',
-      stderr: execErr.stderr ?? execErr.message ?? 'Docker exec failed',
+      stdout: truncateMicroVmOutput(typeof execErr.stdout === 'string' ? execErr.stdout : ''),
+      stderr: truncateMicroVmOutput(stderr, MICROVM_STDERR_MAX_CHARS),
     };
   }
 }
@@ -286,7 +363,7 @@ export async function captureMicroVmScreenshot(): Promise<MicroVmScreenshot> {
       MICROVM_CONTAINER_NAME,
       'bash',
       '-c',
-      `rm -f /tmp/lark-shot.png && ((command -v scrot >/dev/null && DISPLAY=:99 scrot /tmp/lark-shot.png) || ffmpeg -y -loglevel error -f x11grab -video_size ${MICROVM_SCREEN_WIDTH}x${MICROVM_SCREEN_HEIGHT} -i :99 -vframes 1 /tmp/lark-shot.png) && base64 -w0 /tmp/lark-shot.png`,
+      `rm -f /tmp/mark-shot.png && ((command -v scrot >/dev/null && DISPLAY=:99 scrot /tmp/mark-shot.png) || ffmpeg -y -loglevel error -f x11grab -video_size ${MICROVM_SCREEN_WIDTH}x${MICROVM_SCREEN_HEIGHT} -i :99 -vframes 1 /tmp/mark-shot.png) && base64 -w0 /tmp/mark-shot.png`,
     ],
     15000,
     16 * 1024 * 1024,
@@ -345,16 +422,25 @@ function mapXdotoolKey(rawKey: string): string {
 }
 
 function runDockerWithStdin(args: string[], stdinText: string, timeoutMs = 10000): Promise<void> {
+  const boundedTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.round(timeoutMs) : 10000;
   return new Promise((resolve, reject) => {
     const child = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      reject(new Error(`Docker command timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
+      reject(new Error(`Docker command timed out after ${boundedTimeoutMs}ms`));
+    }, boundedTimeoutMs);
 
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
+      stderr = (stderr + chunk.toString('utf8')).slice(-MICROVM_STDERR_MAX_CHARS);
+    });
+    child.stdout.on('data', () => {});
+    child.stdin.on('error', () => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Docker client already gone.
+      }
     });
 
     child.on('error', (err) => {
@@ -371,8 +457,13 @@ function runDockerWithStdin(args: string[], stdinText: string, timeoutMs = 10000
       }
     });
 
-    child.stdin.write(stdinText);
-    child.stdin.end();
+    try {
+      child.stdin.write(stdinText);
+      child.stdin.end();
+    } catch (err) {
+      clearTimeout(timer);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 
@@ -421,7 +512,7 @@ export async function sendMicroVmInput(
     }
 
     case 'scroll': {
-      const deltaY = typeof input.deltaY === 'number' ? input.deltaY : 300;
+      const deltaY = typeof input.deltaY === 'number' && Number.isFinite(input.deltaY) ? input.deltaY : 300;
       const button = deltaY >= 0 ? '5' : '4';
       const ticks = Math.max(1, Math.min(20, Math.round(Math.abs(deltaY) / 100)));
       const args = [...execBase];
@@ -437,6 +528,9 @@ export async function sendMicroVmInput(
 
     case 'type': {
       const text = input.text ?? '';
+      if (text.length > MICROVM_TYPE_TEXT_MAX_CHARS) {
+        throw new Error('Micro-VM type text exceeds the ' + MICROVM_TYPE_TEXT_MAX_CHARS + ' character limit');
+      }
       if (!text) {
         return { ok: true, action: 'type', detail: 'empty' };
       }

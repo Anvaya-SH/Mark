@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ActionItemEntry, CallPlanData, ChoicesData, OrderSummaryData } from '@shared/types';
+import { orderAmountCents } from '@shared/order';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   AlertCircleIcon,
@@ -11,36 +12,38 @@ import {
   Plug01Icon,
   Tick01Icon,
 } from '@hugeicons/core-free-icons';
-import { GlassBadge } from '../liquid-glass/glass-badge';
-import { GlassButton } from '../liquid-glass/glass-button';
-import { GlassInput } from '../liquid-glass/glass-input';
-import { GlassSlideToConfirm } from '../liquid-glass/glass-slide-to-confirm';
-import { Checkbox } from '../liquid-glass/controls/Checkbox';
+import { toast } from '../ui/overlays';
+import { Badge } from '../ui/Button';
+import { Button } from '../ui/Button';
+import { Input } from '../ui/fields';
+import { SlideToConfirm } from '../ui/fields';
+import { Checkbox } from '../ui/fields';
 
 export const OrderSummaryCard: React.FC<{
   order: OrderSummaryData;
   onPayOrder: () => Promise<void>;
 }> = ({ order, onPayOrder }) => {
   const isPaid = order.status === 'paid';
-  const last4 = order.payment?.larkCard?.last4 || '4829';
+  const canPay = !isPaid && !order.cancelled && order.status !== 'cancelled' && orderAmountCents(order) !== null;
+  const last4 = order.payment?.markCard?.last4 || '4829';
 
   return (
     <div
-      className="mt-1.5 w-full max-w-[460px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      className="mt-1.5 w-full max-w-[460px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
       data-testid="table-order"
     >
-      <div className="flex items-center justify-between pb-3 border-b border-[var(--stroke-secondary)]">
-        <div>
-          <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{order.merchant}</div>
-          <div className="text-[12px] text-[var(--text-secondary)]">
+      <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--stroke-secondary)]">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14.5px] font-medium text-[var(--text-primary)]" title={order.merchant}>{order.merchant}</div>
+          <div className="truncate text-[12px] text-[var(--text-secondary)]" title={[order.site, order.orderNumber].filter(Boolean).join(' · ') || undefined}>
             {order.site} {order.orderNumber ? `· ${order.orderNumber}` : ''}
           </div>
         </div>
-        {isPaid && <GlassBadge dotColor="#10b981">Paid</GlassBadge>}
+        {isPaid && <Badge dotColor="var(--system-green)">Paid</Badge>}
       </div>
 
       <div className="my-3 space-y-2.5">
-        {order.items.map((item, idx) => (
+        {(order.items ?? []).map((item, idx) => (
           <div key={idx} className="flex items-center gap-3">
             {item.imageUrl && (
               <img
@@ -57,36 +60,37 @@ export const OrderSummaryCard: React.FC<{
                 <div className="truncate text-[12px] text-[var(--text-secondary)]">{item.description}</div>
               )}
             </div>
-            <div className="text-[13.5px] font-medium tabular-nums text-[var(--text-primary)]">{item.price}</div>
+            <div className="shrink-0 text-[13.5px] font-medium tabular-nums text-[var(--text-primary)]">{item.price}</div>
           </div>
         ))}
       </div>
 
       <div className="space-y-1 border-t border-[var(--stroke-secondary)] pt-2.5 text-[12.5px]" data-testid="table-ledger">
-        {order.lines.map((line, i) => (
-          <div key={i} className="flex justify-between text-[var(--text-secondary)]">
-            <span>{line.label}</span>
-            <span className="tabular-nums">{line.amount}</span>
+        {(order.lines ?? []).map((line, i) => (
+          <div key={i} className="flex justify-between gap-2 text-[var(--text-secondary)]">
+            <span className="min-w-0 truncate" title={line.label}>{line.label}</span>
+            <span className="shrink-0 tabular-nums">{line.amount}</span>
           </div>
         ))}
-        <div className="flex justify-between pt-1.5 text-[14px] font-semibold text-[var(--text-primary)]">
-          <span>{order.total.label}</span>
-          <span className="tabular-nums">{order.total.figure}</span>
+        <div className="flex justify-between gap-2 pt-1.5 text-[14px] font-semibold text-[var(--text-primary)]">
+          <span className="min-w-0 truncate" title={order.total?.label || 'Total'}>{order.total?.label || 'Total'}</span>
+          <span className="shrink-0 tabular-nums">{order.total?.figure || 'Unavailable'}</span>
         </div>
       </div>
 
-      {!isPaid && !order.cancelled && (
-        <div className="mt-3.5" data-testid="pay-lark-card-btn">
-          <GlassSlideToConfirm
-            size="sm"
-            fillClassName="bg-[#3291FF] text-white"
+      {canPay && (
+        <div className="mt-3.5" data-testid="pay-mark-card-btn">
+          <SlideToConfirm
+            size="md"
+            fillClassName="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
             pendingLabel="Authorizing…"
             successLabel="Authorized"
             icon={<HugeiconsIcon icon={CreditCardIcon} />}
             onConfirm={onPayOrder}
+            onConfirmError={(err) => toast.error(err instanceof Error ? err.message : 'Payment failed.')}
           >
             {`Slide to pay •••• ${last4}`}
-          </GlassSlideToConfirm>
+          </SlideToConfirm>
         </div>
       )}
     </div>
@@ -154,7 +158,7 @@ export const CallPlanCard: React.FC<{
 
   return (
     <div
-      className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
       data-testid="call-plan-card"
     >
       <div className="flex items-center justify-between gap-2">
@@ -162,15 +166,15 @@ export const CallPlanCard: React.FC<{
           <span
             className={`flex size-9 items-center justify-center rounded-full ${
               plan.phase === 'ringing' || plan.phase === 'connected'
-                ? 'bg-emerald-500/20 text-emerald-400 animate-pulse'
+                ? 'bg-[var(--cell-bg)] text-[var(--system-green)] motion-safe:animate-pulse'
                 : 'bg-[var(--fill-tertiary)] text-[var(--text-primary)]'
             }`}
           >
             <HugeiconsIcon icon={CallIcon} className="size-4" />
           </span>
-          <div>
-            <div className="text-[14px] font-medium text-[var(--text-primary)]">{plan.callee}</div>
-            <div className="text-[12px] text-[var(--text-secondary)]" data-testid="call-plan-status">
+          <div className="min-w-0">
+            <div className="truncate text-[14px] font-medium text-[var(--text-primary)]" title={plan.callee}>{plan.callee}</div>
+            <div className="truncate text-[12px] text-[var(--text-secondary)]" data-testid="call-plan-status">
               {plan.phoneNumber} ·{' '}
               {plan.phase === 'ringing'
                 ? 'Ringing…'
@@ -184,31 +188,31 @@ export const CallPlanCard: React.FC<{
         </div>
 
         {(plan.phase === 'ringing' || plan.phase === 'connected') && (
-          <GlassButton
+          <Button
             type="button"
             size="sm"
             material="tinted"
-            className="bg-rose-600 text-white"
+            className="min-h-11 bg-[var(--system-red)] text-[var(--fill-primary-on)]"
             icon={<HugeiconsIcon icon={CallEnd01Icon} />}
             onClick={onEndCall}
             data-testid="call-end"
           >
             End
-          </GlassButton>
+          </Button>
         )}
       </div>
 
       {plan.transcript.length > 0 && (
         <ol
           data-testid="call-transcript"
-          className="lark-scroll mt-3 max-h-[180px] space-y-2 overflow-y-auto rounded-[14px] bg-[var(--cell-bg)] p-3 text-[12.5px]"
+          className="mark-scroll mt-3 max-h-[180px] space-y-2 overflow-y-auto rounded-[14px] bg-[var(--cell-bg)] p-3 text-[12.5px]"
         >
           {plan.transcript.map((line) => (
             <li key={line.id} className="flex gap-2">
               <span className="shrink-0 font-semibold text-[var(--text-secondary)]">
-                {line.speaker === 'lark' ? 'Lark:' : `${plan.callee.split(' ')[0]}:`}
+                {line.speaker === 'mark' ? 'Mark:' : `${plan.callee.split(' ')[0]}:`}
               </span>
-              <span className="text-[var(--text-primary)]">{line.text}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-primary)]">{line.text}</span>
             </li>
           ))}
         </ol>
@@ -219,11 +223,11 @@ export const CallPlanCard: React.FC<{
           data-testid="call-recording-player"
           className="mt-3 flex items-center gap-3 rounded-[14px] bg-[var(--fill-tertiary)] px-3 py-2"
         >
-          <GlassButton
+          <Button
             type="button"
             size="sm"
             material="tinted"
-            className="w-8 !px-0 shrink-0 bg-[#3291FF] text-white"
+            className="!size-11 !px-0 shrink-0 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
             onClick={togglePlay}
             aria-label={playing ? 'Pause recording' : 'Play recording'}
             icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
@@ -242,7 +246,7 @@ export const CallPlanCard: React.FC<{
               );
             })}
           </div>
-          <span className="text-[11px] font-mono tabular-nums text-[var(--text-secondary)]">
+          <span className="shrink-0 text-[11px] font-mono tabular-nums text-[var(--text-secondary)]">
             0:{String(Math.round(posMs / 1000)).padStart(2, '0')} / 0:{String(Math.round(durationMs / 1000)).padStart(2, '0')}
           </span>
         </div>
@@ -261,13 +265,13 @@ export const ActionItemsCard: React.FC<{
   onToggle: (itemId: string) => void;
 }> = ({ title, items, onToggle }) => (
   <div
-    className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+    className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
     data-testid="action-items-card"
   >
-    <div className="mb-2.5 text-[13px] font-medium text-[var(--text-secondary)]">{title || 'Action Items'}</div>
+    <div className="mb-2.5 truncate text-[13px] font-medium text-[var(--text-secondary)]" title={title || 'Action Items'}>{title || 'Action Items'}</div>
     <div className="space-y-2.5">
       {items.map((it) => (
-        <div key={it.id} className="rounded-[12px] p-1.5 hover:bg-[var(--hover-wash)] transition-colors">
+        <div key={it.id} className="flex min-h-11 items-center rounded-[12px] p-1.5 transition-colors hover:bg-[var(--hover-wash)]">
           <Checkbox
             checked={Boolean(it.done)}
             onChange={() => onToggle(it.id)}
@@ -286,7 +290,7 @@ export const ChoicesCard: React.FC<{
   onSubmit: (answers: Record<number, string[]>, summaryText: string) => void;
 }> = ({ data, onSubmit }) => {
   const [selected, setSelected] = useState<Record<number, string[]>>(data.answers || {});
-  const [otherText, setOtherText] = useState('');
+  const [otherTexts, setOtherTexts] = useState<Record<number, string>>({});
   const isAnswered = data.state !== 'open';
 
   const toggle = (qIdx: number, label: string, multi?: boolean) => {
@@ -301,21 +305,25 @@ export const ChoicesCard: React.FC<{
   };
 
   const handleConfirm = () => {
-    const out = { ...selected };
-    if (otherText.trim()) {
-      out[0] = [...(out[0] || []), otherText.trim()];
+    const out: Record<number, string[]> = { ...selected };
+    for (const [qIdx, txt] of Object.entries(otherTexts)) {
+      const trimmed = txt.trim();
+      if (trimmed) {
+        const idx = Number(qIdx);
+        out[idx] = [...(out[idx] || []), trimmed];
+      }
     }
     const summary = Object.values(out)
       .flat()
       .filter(Boolean)
       .join(', ');
     if (!summary) return;
-    onSubmit(out, summary);
+    void Promise.resolve(onSubmit(out, summary)).catch((err) => toast.error(err instanceof Error ? err.message : 'Could not submit answers.'));
   };
 
   return (
     <div
-      className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl"
+      className="mt-1.5 w-full max-w-[480px] rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
       data-testid="choices-card"
     >
       {data.questions.map((q, qIdx) => (
@@ -327,9 +335,9 @@ export const ChoicesCard: React.FC<{
               return (
                 <div
                   key={c.label}
-                  className={`rounded-[14px] border p-2.5 transition-colors ${
+                  className={`flex min-h-11 items-center rounded-[14px] border p-2.5 transition-colors ${
                     active
-                      ? 'border-[#3291FF]/50 bg-[var(--fill-tertiary)]'
+                      ? 'border-[var(--color-info)] bg-[var(--fill-tertiary)]'
                       : 'border-[var(--stroke-secondary)] hover:bg-[var(--hover-wash)]'
                   }`}
                 >
@@ -347,10 +355,10 @@ export const ChoicesCard: React.FC<{
             })}
           </div>
           {q.other && !isAnswered && (
-            <GlassInput
+            <Input
               size="md"
-              value={otherText}
-              onValueChange={(next) => setOtherText(next)}
+              value={otherTexts[qIdx] ?? ''}
+              onValueChange={(next) => setOtherTexts((prev) => ({ ...prev, [qIdx]: next }))}
               placeholder={q.other.label}
               aria-label={q.other.label}
             />
@@ -360,16 +368,16 @@ export const ChoicesCard: React.FC<{
 
       {!isAnswered && (
         <div className="mt-3 flex justify-end">
-          <GlassButton
+          <Button
             type="button"
             size="md"
             material="tinted"
-            className="bg-[#3291FF] text-white"
+            className="min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
             icon={<HugeiconsIcon icon={Tick01Icon} />}
             onClick={handleConfirm}
           >
             Continue
-          </GlassButton>
+          </Button>
         </div>
       )}
     </div>
@@ -380,38 +388,38 @@ export const ConnectConnectorCard: React.FC<{
   connector: { id: string; name: string; reason: string; connected?: boolean };
   onConnect: (id: string) => void;
 }> = ({ connector, onConnect }) => (
-  <div className="mt-1.5 w-full max-w-[420px] rounded-[20px] border border-[var(--stroke-primary)] bg-[var(--regular-solid-bg)] p-4 backdrop-blur-xl">
+  <div className="mt-1.5 w-full max-w-[420px] rounded-[20px] border border-[var(--stroke-primary)] surface-panel p-4" data-testid="connect-connector-card">
     <div className="flex items-center justify-between gap-3">
-      <div className="flex items-center gap-2.5">
-        <span className="flex size-9 items-center justify-center rounded-xl bg-[var(--fill-tertiary)]">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[var(--fill-tertiary)]">
           <HugeiconsIcon icon={Plug01Icon} className="size-4 text-[var(--text-primary)]" />
         </span>
-        <div>
-          <div className="text-[13.5px] font-medium text-[var(--text-primary)]">{connector.name}</div>
-          <div className="text-[12px] text-[var(--text-secondary)]">{connector.reason}</div>
+        <div className="min-w-0">
+          <div className="truncate text-[13.5px] font-medium text-[var(--text-primary)]" title={connector.name}>{connector.name}</div>
+          <div className="truncate text-[12px] text-[var(--text-secondary)]" title={connector.reason}>{connector.reason}</div>
         </div>
       </div>
-      <GlassButton
+      <Button
         type="button"
         size="sm"
         material={connector.connected ? 'clear' : 'tinted'}
-        className={connector.connected ? '' : 'bg-[#3291FF] text-white'}
+        className={connector.connected ? 'min-h-11' : 'min-h-11 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'}
         onClick={() => onConnect(connector.id)}
       >
         {connector.connected ? 'Connected' : 'Connect'}
-      </GlassButton>
+      </Button>
     </div>
   </div>
 );
 
 export const DeclinedCard: React.FC<{ reason?: string }> = ({ reason }) => (
   <div
-    className="mt-1.5 w-full max-w-[420px] rounded-[18px] border border-[var(--stroke-primary)] bg-[var(--regular-bg)] p-3.5 backdrop-blur-xl"
+    className="mt-1.5 w-full max-w-[420px] rounded-[18px] border border-[var(--stroke-primary)] surface-panel p-3.5"
     data-testid="declined-card"
   >
     <div className="flex items-center gap-2 text-[13px] text-[var(--text-secondary)]">
-      <HugeiconsIcon icon={AlertCircleIcon} className="size-4 text-rose-400 shrink-0" />
-      <span>{reason || 'This request could not be completed.'}</span>
+      <HugeiconsIcon icon={AlertCircleIcon} className="size-4 shrink-0 text-[var(--system-red)]" />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{reason || 'This request could not be completed.'}</span>
     </div>
   </div>
 );

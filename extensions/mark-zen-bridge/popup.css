@@ -1,0 +1,11 @@
+body { width: 260px; margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #14161e; color: #f5f6fa; font-size: 13px; }
+.row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #16c680; display: inline-block; margin-right: 6px; flex: none; }
+.dot.off { background: #f56066; }
+button { width: 100%; border: 0; border-radius: 999px; padding: 8px 12px; font-weight: 600; cursor: pointer; background: #f5f6fa; color: #12141a; }
+button:hover { opacity: 0.9; }
+button:disabled { opacity: 0.6; cursor: wait; }
+button:focus-visible { outline: 2px solid #f5f6fa; outline-offset: 2px; }
+.result { min-height: 16px; margin: 8px 0 0; color: rgba(245,246,250,0.65); line-height: 1.4; }
+.result.error { color: #f56066; }
+small { display: block; margin-top: 8px; color: rgba(245,246,250,0.65); line-height: 1.4; }

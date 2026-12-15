@@ -9,12 +9,13 @@ import {
   saveVaultSecret,
   touchVaultSecretUsed,
 } from './db.ts';
-import { registerRedactedSecret } from './dlp.ts';
+import { registerRedactedSecret, scrubSensitiveText, scrubUnknown } from './dlp.ts';
 import {
   decryptVaultSecret,
   extractDomainHost,
   generateTotpCode,
   isDomainInScope,
+  parseTotpInput,
 } from './vaultCrypto.ts';
 
 export interface VaultModelHandle {
@@ -64,7 +65,7 @@ export type DetokenizeResult =
     };
 
 /**
- * Create a Hark human-in-the-loop approval gate across all 6 Hark approval kinds
+ * Create a Mark human-in-the-loop approval gate across all 6 Mark approval kinds
  * (`secret_fill_approval`, `payment_challenge`, `device_permission`,
  * `mcp_tool_approval`, `security_key`, `phone_approval`).
  */
@@ -85,8 +86,19 @@ export function requestApprovalGate(params: {
         ? 'secure_screen'
         : undefined;
 
+  // Approval records are shown to the user and echoed back through agent
+  // tool results, so registered secrets must never survive into them.
+  const isSecretFillKind = params.kind === 'secret_fill_approval' || params.kind === 'payment_challenge';
   return createApprovalRequest({
     ...params,
+    title: scrubSensitiveText(params.title),
+    description: scrubSensitiveText(params.description),
+    domain: params.domain ? scrubSensitiveText(params.domain) : params.domain,
+    metadata: params.metadata ? scrubUnknown(params.metadata) : params.metadata,
+    // Secret-fill approvals expire: a stale pending prompt left open
+    // indefinitely is a standing invitation to approve a fill long after
+    // the original context is gone.
+    ttlSeconds: params.ttlSeconds ?? (isSecretFillKind ? 300 : undefined),
     displayHint,
   });
 }
@@ -106,7 +118,7 @@ export function detokenizeVaultSecretForHandoff(params: {
     return {
       ok: false,
       needsApproval: false,
-      error: `Vault secret "${params.secretId}" was not found`,
+      error: 'Vault secret was not found',
     };
   }
 
@@ -122,10 +134,15 @@ export function detokenizeVaultSecretForHandoff(params: {
   let authorized = false;
   if (params.approvalId) {
     const apr = getApprovalRequest(params.approvalId);
+    // An approval only ever authorizes the exact secret it was minted for,
+    // under a secret-fill kind, on the origin it was minted for. A generic
+    // or cross-secret approval must not become a standing fill permit.
     if (
       apr &&
       apr.status === 'approved' &&
-      (!apr.secretId || apr.secretId === row.id)
+      apr.secretId === row.id &&
+      (apr.kind === 'secret_fill_approval' || apr.kind === 'payment_challenge') &&
+      (!apr.domain || !targetHost || isDomainInScope(apr.domain, params.targetUrl))
     ) {
       authorized = true;
     } else if (apr && apr.status === 'pending') {
@@ -143,7 +160,7 @@ export function detokenizeVaultSecretForHandoff(params: {
         approval: requestApprovalGate({
           kind: row.kind === 'payment_card' ? 'payment_challenge' : 'secret_fill_approval',
           title: `Approve filling ${row.label}`,
-          description: `Allow Lark Handoff² to inject ${row.kind} (${row.maskedValue}) on ${targetHost || row.domain || 'active tab'}.`,
+          description: `Allow Mark Handoff² to inject ${row.kind} (${row.maskedValue}) on ${targetHost || row.domain || 'active tab'}.`,
           domain: row.domain || targetHost || undefined,
           secretId: row.id,
         }),
@@ -158,14 +175,15 @@ export function detokenizeVaultSecretForHandoff(params: {
     const existingPending = listApprovalRequests('pending').find(
       (a) =>
         a.secretId === row.id &&
-        (a.kind === 'secret_fill_approval' || a.kind === 'payment_challenge')
+        (a.kind === 'secret_fill_approval' || a.kind === 'payment_challenge') &&
+        (!a.domain || !targetHost || isDomainInScope(a.domain, params.targetUrl))
     );
     const approval =
       existingPending ||
       requestApprovalGate({
         kind: row.kind === 'payment_card' ? 'payment_challenge' : 'secret_fill_approval',
         title: `Approve filling ${row.label}`,
-        description: `Authorize Secured by Hark Vault to fill ${row.maskedValue} into ${targetHost || row.domain || 'the active page'}.`,
+        description: `Authorize Secured by Mark Vault to fill ${row.maskedValue} into ${targetHost || row.domain || 'the active page'}.`,
         domain: row.domain || targetHost || undefined,
         secretId: row.id,
       });
@@ -173,12 +191,21 @@ export function detokenizeVaultSecretForHandoff(params: {
     return {
       ok: false,
       needsApproval: true,
-      error: `Secured by Hark Vault requires explicit approval (${approval.id}) before filling "${row.label}" (${row.maskedValue}).`,
+      error: `Secured by Mark Vault requires explicit approval (${approval.id}) before filling "${row.label}" (${row.maskedValue}).`,
       approval,
     };
   }
 
-  const plaintextValue = decryptVaultSecret(row.secretValueCipher);
+  let plaintextValue: string;
+  try {
+    plaintextValue = decryptVaultSecret(row.secretValueCipher);
+  } catch {
+    return {
+      ok: false,
+      needsApproval: false,
+      error: 'Vault secret could not be decrypted',
+    };
+  }
   registerRedactedSecret(plaintextValue);
   touchVaultSecretUsed(row.id);
   return {
@@ -204,9 +231,12 @@ export function listVaultHandlesForModel(): VaultModelHandle[] {
     if (item.hasTotp) fields.push('totp');
     return {
       id: item.id,
-      handle: item.handle || `vault://${item.id}`,
-      label: item.label,
-      domain: item.domain,
+      // Labels/handles are user-supplied free text; scrub registered secrets
+      // out of the model-facing catalog so a secret pasted into a label or
+      // handle cannot ride along to the LLM.
+      handle: scrubSensitiveText(item.handle || `vault://${item.id}`),
+      label: scrubSensitiveText(item.label),
+      domain: item.domain ? scrubSensitiveText(item.domain) : item.domain,
       kind: item.kind,
       availableFields: fields,
       approved: Boolean(item.approved),
@@ -237,18 +267,41 @@ export function detokenizeVaultBundleForSystem(params: {
   }
 
   const wanted = new Set(params.fields && params.fields.length > 0 ? params.fields : ['login_id', 'password', 'secret']);
-  const loginId =
-    wanted.has('login_id') && row.loginIdCipher ? decryptVaultSecret(row.loginIdCipher) : undefined;
+  let loginId: string | undefined;
+  let totpCode: string | undefined;
+  let totpSeed: string | undefined;
+  try {
+    loginId =
+      wanted.has('login_id') && row.loginIdCipher ? decryptVaultSecret(row.loginIdCipher) : undefined;
+    if (wanted.has('totp') && row.totpCipher) {
+      totpSeed = decryptVaultSecret(row.totpCipher);
+      totpCode = generateTotpCode(totpSeed);
+    }
+  } catch {
+    return { ok: false, needsApproval: false, error: 'Vault secret could not be decrypted' };
+  }
   const password =
     wanted.has('password') || wanted.has('secret') ? res.plaintextValue : undefined;
-  const totpCode =
-    wanted.has('totp') && row.totpCipher
-      ? generateTotpCode(decryptVaultSecret(row.totpCipher))
-      : undefined;
 
   if (loginId) registerRedactedSecret(loginId);
   if (password) registerRedactedSecret(password);
   if (totpCode) registerRedactedSecret(totpCode);
+  if (totpSeed) {
+    // The seed itself is the crown jewel: registering only the live code
+    // would leave the seed free to surface in a page dump, and the code
+    // from an adjacent 30s window free once the window rolls.
+    registerRedactedSecret(totpSeed);
+    try {
+      const spec = parseTotpInput(totpSeed);
+      registerRedactedSecret(spec.secret);
+      const nowMs = Date.now();
+      const stepMs = spec.period * 1000;
+      registerRedactedSecret(generateTotpCode(totpSeed, nowMs - stepMs));
+      registerRedactedSecret(generateTotpCode(totpSeed, nowMs + stepMs));
+    } catch {
+      // Seed already registered above; neighbor-code registration is best effort.
+    }
+  }
 
   return {
     ok: true,
@@ -274,9 +327,23 @@ export function storeVaultSecret(input: {
   totpSecret?: string;
   approved?: boolean;
 }): VaultSecretItem {
-  return saveVaultSecret(input);
+  const saved = saveVaultSecret(input);
+  // Register immediately so browser dumps, terminal output, and audit logs
+  // scrub these values from the moment they are stored, not only after the
+  // first detokenization.
+  registerRedactedSecret(input.value);
+  if (input.loginId) registerRedactedSecret(input.loginId);
+  if (input.totpSecret) {
+    registerRedactedSecret(input.totpSecret);
+    try {
+      registerRedactedSecret(parseTotpInput(input.totpSecret).secret);
+    } catch {
+      // saveVaultSecret already validated the TOTP input; ignore defensively.
+    }
+  }
+  return { ...saved, label: scrubSensitiveText(saved.label) };
 }
 
-export function resolveHarkApproval(id: string, approved: boolean): ApprovalRequestItem | null {
+export function resolveMarkApproval(id: string, approved: boolean): ApprovalRequestItem | null {
   return resolveApprovalRequest(id, approved);
 }

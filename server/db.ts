@@ -25,6 +25,7 @@ import type {
   VaultSecretItem,
   WalletCardData,
 } from '../shared/types.ts';
+import { normalizeWallpaperMode } from '../shared/wallpaper.ts';
 import { tokenize } from './memoryRetrieval.ts';
 import {
   encryptVaultSecret,
@@ -40,11 +41,92 @@ const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-const DB_FILE = process.env.LARK_DB_PATH || path.join(DATA_DIR, 'lark.db');
+const DB_FILE = process.env.MARK_DB_PATH || path.join(DATA_DIR, 'mark.db');
 export const db = new DatabaseSync(DB_FILE);
 
+// --- DB robustness helpers ---
+// Single synchronous connection: a depth counter + SAVEPOINTs give nested
+// multi-write helpers all-or-nothing semantics without a second BEGIN.
+let txDepth = 0;
+export function withTransaction<T>(fn: () => T): T {
+  if (txDepth > 0) {
+    const savepoint = `mark_tx_${txDepth}`;
+    db.exec(`SAVEPOINT ${savepoint}`);
+    txDepth += 1;
+    try {
+      const result = fn();
+      db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      txDepth -= 1;
+      return result;
+    } catch (err) {
+      try { db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`); db.exec(`RELEASE SAVEPOINT ${savepoint}`); } catch { /* connection-level failure */ }
+      txDepth -= 1;
+      throw err;
+    }
+  }
+  db.exec('BEGIN IMMEDIATE');
+  txDepth = 1;
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    txDepth = 0;
+    return result;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    txDepth = 0;
+    throw err;
+  }
+}
+
+function clampLimit(limit: unknown, fallback: number, max: number): number {
+  const n = typeof limit === 'number' ? limit : Number(limit);
+  if (Number.isNaN(n)) return fallback;
+  if (n === Infinity) return max;
+  if (n === -Infinity) return 1;
+  return Math.max(1, Math.min(max, Math.floor(n)));
+}
+
+const warnedCorruptJson = new Set<string>();
+function warnCorruptJson(label: string): void {
+  if (warnedCorruptJson.size >= 50 || warnedCorruptJson.has(label)) return;
+  warnedCorruptJson.add(label);
+  console.warn(`[db] corrupt JSON in ${label}; using fallback`);
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T, label = 'json column'): T {
+  if (raw == null || raw === '') return fallback;
+  try { return JSON.parse(String(raw)) as T; } catch { warnCorruptJson(label); return fallback; }
+}
+function parseJsonArraySafe<T = unknown>(raw: unknown, label = 'json array column'): T[] {
+  const parsed = parseJsonSafe<unknown>(raw, [], label);
+  return Array.isArray(parsed) ? (parsed as T[]) : [];
+}
+function parseJsonObjectSafe(raw: unknown, label = 'json object column'): Record<string, unknown> | undefined {
+  const parsed = parseJsonSafe<unknown>(raw, undefined, label);
+  return parsed != null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+}
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v != null && typeof v === 'object' && !Array.isArray(v);
+}
+
+// List caps: every SELECT materialising rows into JS is bounded. Caps are
+// generous vs. realistic volumes; ordering is preserved (most recent win).
+export const MAX_MESSAGES_PER_CONVERSATION = 5000;
+const MAX_HOME_CARDS = 1000;
+const MAX_PROJECTS = 1000;
+const MAX_SCHEDULED_TASKS = 500;
+const MAX_CONNECTORS = 500;
+const MAX_MEMORIES = 1000;
+const MAX_VAULT_SECRETS = 500;
+const MAX_SPECIALTIES = 500;
+const MAX_CONVERSATIONS = 500;
+const MAX_APPROVALS = 500;
+
 db.exec(`
+  PRAGMA busy_timeout = 5000;
   PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA foreign_keys = ON;
   CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT,
@@ -66,7 +148,8 @@ db.exec(`
     readAt TEXT,
     isOnboarding INTEGER DEFAULT 0,
     kindTag TEXT,
-    promptsJson TEXT
+    promptsJson TEXT,
+    metadataJson TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversationId, createdAt);
 
@@ -261,39 +344,131 @@ db.exec(`
     key TEXT PRIMARY KEY,
     valueJson TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS learned_workflows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    description TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'text',
+    instructions TEXT NOT NULL DEFAULT '',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    parameters_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_run_at INTEGER,
+    run_count INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_learned_workflows_slug ON learned_workflows(slug);
+  CREATE INDEX IF NOT EXISTS idx_learned_workflows_updated ON learned_workflows(updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS task_runs (
+    id TEXT PRIMARY KEY,
+    conversationId TEXT NOT NULL,
+    status TEXT NOT NULL,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    startedAt TEXT,
+    finishedAt TEXT,
+    userMessageId TEXT NOT NULL,
+    messageId TEXT,
+    stepsJson TEXT,
+    error TEXT,
+    resumedFrom TEXT,
+    code TEXT,
+    partialText TEXT,
+    executedToolOutcomeUnknown INTEGER,
+    workflow_id TEXT,
+    workflow_name TEXT,
+    workflowId TEXT,
+    workflowName TEXT
+  );
 `);
 
+const SQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function ensureColumn(table: string, column: string, definition: string): void {
+  if (!SQL_IDENTIFIER_RE.test(table) || !SQL_IDENTIFIER_RE.test(column)) {
+    throw new Error(`ensureColumn: invalid identifier ${table}.${column}`);
+  }
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === column)) {
+  // Missing table (partial/legacy DB) or already-present column (SQLite names
+  // are case-insensitive): no-op, so re-running migrations is idempotent.
+  if (cols.length === 0 || cols.some((c) => c.name.toLowerCase() === column.toLowerCase())) return;
+  try {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  } catch (err) {
+    if (/duplicate column/i.test(String(err))) return;
+    throw err;
   }
 }
 
-ensureColumn('projects', 'root_path', 'TEXT');
-ensureColumn('memories', 'source_type', 'TEXT');
-ensureColumn('memories', 'extracted_date', 'TEXT');
-ensureColumn('memories', 'confidence', 'REAL');
-ensureColumn('memories', 'kind', 'TEXT');
-ensureColumn('memories', 'subject_key', 'TEXT');
-ensureColumn('memories', 'importance', 'REAL');
-ensureColumn('memories', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
-ensureColumn('memories', 'access_count', 'INTEGER NOT NULL DEFAULT 0');
-ensureColumn('memories', 'last_accessed_at', 'TEXT');
-ensureColumn('memories', 'last_seen_at', 'TEXT');
-ensureColumn('memories', 'source_conversation_id', 'TEXT');
-ensureColumn('memories', 'source_message_id', 'TEXT');
-ensureColumn('memories', 'tags_json', 'TEXT');
-ensureColumn('memories', 'updated_at', 'TEXT');
-ensureColumn('session_precis', 'summary', 'TEXT');
-ensureColumn('session_precis', 'bullets_json', 'TEXT');
-ensureColumn('session_precis', 'topics_json', 'TEXT');
-ensureColumn('session_precis', 'entities_json', 'TEXT');
-ensureColumn('session_precis', 'open_threads_json', 'TEXT');
+withTransaction(() => {
+  ensureColumn('projects', 'root_path', 'TEXT');
+  ensureColumn('memories', 'source_type', 'TEXT');
+  ensureColumn('memories', 'extracted_date', 'TEXT');
+  ensureColumn('memories', 'confidence', 'REAL');
+  ensureColumn('memories', 'kind', 'TEXT');
+  ensureColumn('memories', 'subject_key', 'TEXT');
+  ensureColumn('memories', 'importance', 'REAL');
+  ensureColumn('memories', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('memories', 'access_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('memories', 'last_accessed_at', 'TEXT');
+  ensureColumn('memories', 'last_seen_at', 'TEXT');
+  ensureColumn('memories', 'source_conversation_id', 'TEXT');
+  ensureColumn('memories', 'source_message_id', 'TEXT');
+  ensureColumn('memories', 'tags_json', 'TEXT');
+  ensureColumn('memories', 'updated_at', 'TEXT');
+  ensureColumn('session_precis', 'summary', 'TEXT');
+  ensureColumn('session_precis', 'bullets_json', 'TEXT');
+  ensureColumn('session_precis', 'topics_json', 'TEXT');
+  ensureColumn('session_precis', 'entities_json', 'TEXT');
+  ensureColumn('session_precis', 'open_threads_json', 'TEXT');
+  ensureColumn('messages', 'metadataJson', 'TEXT');
+  // Learned-workflow provenance on durable task runs. Both snake_case and
+  // camelCase spellings are kept (synced in server/taskRuns.ts) so rows map
+  // cleanly to TaskRun.workflowId / workflowName regardless of writer.
+  ensureColumn('task_runs', 'workflow_id', 'TEXT');
+  ensureColumn('task_runs', 'workflow_name', 'TEXT');
+ensureColumn('task_runs', 'workflowId', 'TEXT');
+  ensureColumn('task_runs', 'workflowName', 'TEXT');
+  // Hot-query indexes (created after ensureColumn so legacy DBs have the
+  // columns first). kv_store needs none: its TEXT PRIMARY KEY is the index.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(createdAt);
+    CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updatedAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_conversations_project_updated ON conversations(projectId, updatedAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updatedAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_projects_conversation ON projects(conversationId);
+    CREATE INDEX IF NOT EXISTS idx_home_cards_order ON home_cards(placementOrder ASC, createdAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_home_cards_conversation ON home_cards(conversationId);
+    CREATE INDEX IF NOT EXISTS idx_home_cards_message ON home_cards(messageId);
+    CREATE INDEX IF NOT EXISTS idx_scheduled_enabled_next ON scheduled_tasks(enabled, nextRunAt);
+    CREATE INDEX IF NOT EXISTS idx_connectors_connected_name ON connectors(connected DESC, name ASC);
+    CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(createdAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_status_scope ON memories(status, scope, createdAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_subject_key ON memories(subject_key) WHERE subject_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_memories_source_conversation ON memories(source_conversation_id) WHERE source_conversation_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_vault_secrets_created ON vault_secrets(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_vault_secrets_handle_lower ON vault_secrets(LOWER(handle));
+    CREATE INDEX IF NOT EXISTS idx_specialties_created ON specialties(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approval_requests(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_phone_calls_created ON phone_calls(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mail_created ON mail_messages(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mail_thread_created ON mail_messages(thread_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_precis_updated ON session_precis(updatedAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_task_runs_status_updated ON task_runs(status, updatedAt DESC);
+  `);
+});
+
+function getKvRaw(key: string): string | null {
+  const row = db.prepare('SELECT valueJson FROM kv_store WHERE key = ?').get(key) as { valueJson: string } | undefined;
+  return row ? String(row.valueJson) : null;
+}
 
 function getKv<T>(key: string): T | null {
-  const row = db.prepare('SELECT valueJson FROM kv_store WHERE key = ?').get(key) as { valueJson: string } | undefined;
-  return row ? (JSON.parse(row.valueJson) as T) : null;
+  const raw = getKvRaw(key);
+  return raw == null ? null : parseJsonSafe<T | null>(raw, null, `kv_store.${key}`);
 }
 
 function setKv(key: string, value: unknown): void {
@@ -303,34 +478,112 @@ function setKv(key: string, value: unknown): void {
   );
 }
 
-const OLD_DEFAULT_SOUL_PREFIX = 'You are Lark, an ultra-capable, witty, decisive personal AI operating system.';
-const PREV_DEFAULT_SOUL_PREFIX = 'You are Lark by Anvaya.sh — speak naturally in fluent, punchy Gen Z slang';
+const COMPUTER_USE_EMERGENCY_STOP_KEY = 'computerUseEmergencyStopped';
 
-const LARK_DEFAULT_SOUL_PROMPT =
-  'You are Lark by Anvaya.sh — an ultra-capable personal OS with Hark-grade execution clarity and natural, effortless Gen Z warmth. Keep chat bubbles to 1–3 crisp sentences, skip robotic "sir" or filler, lead straight with concrete picks and side-effect awareness, manage Home panels live without redundant confirmation (keeping unrelated panels intact), refuse to guess missing specs, and offload comparisons, briefs, metrics, charts, timelines, checklists, or code into rich UI cards.';
+/**
+ * Durable Computer Use Emergency Stop state, stored in the SQLite KV store
+ * so an engaged stop survives server restarts. It is never reset on load or
+ * startup: only an explicit setComputerUseEmergencyStopped(false) (via the
+ * deliberate reset path in server/computerUse.ts) clears it.
+ */
+export function getComputerUseEmergencyStopped(): boolean {
+  const raw = getKvRaw(COMPUTER_USE_EMERGENCY_STOP_KEY);
+  if (raw == null) return false;
+  try {
+    return JSON.parse(raw) === true;
+  } catch {
+    // Corrupt durable stop state fails closed: never silently un-stop.
+    warnCorruptJson('kv_store.computerUseEmergencyStopped');
+    return true;
+  }
+}
+
+export function setComputerUseEmergencyStopped(stopped: boolean): void {
+  setKv(COMPUTER_USE_EMERGENCY_STOP_KEY, stopped === true);
+}
+
+const SPOTIFY_DESKTOP_CONNECTED_KEY = 'spotifyDesktopConnected';
+
+/**
+ * Explicit persisted opt-in for the Spotify desktop (MPRIS) connection.
+ * Deliberately separate from the connectors table: the legacy connector row
+ * was flipped by a cosmetic toggle with no real connection behind it, so it
+ * is never trusted as connection state. Unset means "never explicitly
+ * connected" — distinct from an explicit false set by disconnect.
+ */
+export function getSpotifyDesktopConnected(): boolean {
+  return getKv<boolean>(SPOTIFY_DESKTOP_CONNECTED_KEY) === true;
+}
+
+export function setSpotifyDesktopConnected(connected: boolean): boolean {
+  const value = connected === true;
+  withTransaction(() => {
+    setKv(SPOTIFY_DESKTOP_CONNECTED_KEY, value);
+    db.prepare('UPDATE connectors SET connected = ?, accountLabel = ? WHERE id = ?').run(
+      value ? 1 : 0,
+      value ? 'Connected' : null,
+      'spotify'
+    );
+  });
+  return value;
+}
+
+/**
+ * Reconcile the displayed Spotify connector row with the explicit opt-in:
+ * with no explicit choice on record, clear any legacy fake-toggle state;
+ * otherwise mirror the explicit choice.
+ */
+export function syncSpotifyConnectorRow(): void {
+  withTransaction(() => {
+    const explicit = getKv<boolean>(SPOTIFY_DESKTOP_CONNECTED_KEY);
+    if (explicit === null) {
+      db.prepare("UPDATE connectors SET connected = 0, accountLabel = NULL WHERE id = 'spotify'").run();
+    } else if (explicit === true) {
+      db.prepare(
+        "UPDATE connectors SET connected = 1, accountLabel = COALESCE(accountLabel, 'Connected') WHERE id = 'spotify'"
+      ).run();
+    } else {
+      db.prepare("UPDATE connectors SET connected = 0, accountLabel = NULL WHERE id = 'spotify'").run();
+    }
+  });
+}
+
+const OLD_DEFAULT_SOUL_PREFIX = 'You are Mark, an ultra-capable, witty, decisive personal AI operating system.';
+const PREV_DEFAULT_SOUL_PREFIX = 'You are Mark by Anvaya.sh — speak naturally in fluent, punchy Gen Z slang';
+
+const MARK_DEFAULT_SOUL_PROMPT =
+  'You are Mark by Anvaya.sh — an ultra-capable personal OS with Mark-grade execution clarity and natural, effortless Gen Z warmth. Keep chat bubbles to 1–3 crisp sentences, skip robotic "sir" or filler, lead straight with concrete picks and side-effect awareness, manage Home panels live without redundant confirmation (keeping unrelated panels intact), refuse to guess missing specs, and offload comparisons, briefs, metrics, charts, timelines, checklists, or code into rich UI cards.';
 
 const DEFAULT_PREFERENCES: UserPreferences = {
   name: 'Vishu',
   preferredHonorific: 'bro',
-  email: 'vishu@lark.local',
+  email: 'vishu@mark.local',
   phone: '+91 98200 00000',
   avatarText: 'V',
-  location: 'Thane, IN',
-  lat: 19.2183,
-  lon: 72.9781,
+  location: 'Anushaktinagar, Mumbai, IN',
+  lat: 19.0376,
+  lon: 72.9177,
   theme: 'dark',
-  wallpaperMode: 'ambient',
+  wallpaperMode: 'twilight',
   grainOverlay: true,
   skySimHour: null,
   skySimWmoCode: null,
   skySimCloud: null,
-  soulPrompt: LARK_DEFAULT_SOUL_PROMPT,
+  soulPrompt: MARK_DEFAULT_SOUL_PROMPT,
   activeProvider: 'antigravity',
   activeModel: 'gemini-4-hydrogen-low',
+  customProvider: {
+    name: 'TokenHarbor',
+    slug: 'tokenharbor',
+    baseUrl: 'https://tokenharbor.ai/v1',
+    keyEnv: 'MARK_CUSTOM_TOKENHARBOR_AI_A6EC2F6B_API_KEY',
+    model: 'deepseek-v4.1-flash:free',
+  },
   liveModel: 'gemini-4-live',
   apiKeys: {},
   projectLockPin: '1234',
   hostControlAllowed: false,
+  fullAccess: false,
   computerUseMode: 'microvm',
   connectedBrowserCdpUrl: 'http://127.0.0.1:9222',
   dailyMemoryAutoExtract: true,
@@ -339,7 +592,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
 
 const DEFAULT_BILLING: BillingSummary = {
   plan: 'pro',
-  planLabel: 'lark pro',
+  planLabel: 'mark pro',
   multiplier: '1x',
   usagePercent: 4,
   usedCredits: 40,
@@ -351,7 +604,7 @@ const DEFAULT_BILLING: BillingSummary = {
 };
 
 const DEFAULT_WALLET: WalletCardData = {
-  id: 'card-lark-01',
+  id: 'card-mark-01',
   last4: '4829',
   holderName: 'VISHU ANVAYA',
   brand: 'Visa',
@@ -398,7 +651,7 @@ const SEED_GITHUB_WIDGET_TSX = `(() => {
   const [filter, setFilter] = React.useState('all');
   const repos = [
     { name: 'Anvaya-SH/Padma', status: 'failing', prs: 2, note: 'npm audit · Nix CI', color: 'sourceDotOrange' },
-    { name: 'Anvaya-SH/Lark-Core', status: 'passing', prs: 1, note: 'all checks green', color: 'sourceDotTeal' },
+    { name: 'Anvaya-SH/Mark-Core', status: 'passing', prs: 1, note: 'all checks green', color: 'sourceDotTeal' },
     { name: 'Anvaya-SH/SkyShader', status: 'passing', prs: 0, note: 'WebGL LUT v3.1', color: 'sourceDotBlue' }
   ];
   const visible = filter === 'all' ? repos : repos.filter(r => r.status === filter);
@@ -497,7 +750,7 @@ const SEED_PORTFOLIO_HTML = `<!DOCTYPE html>
 </head>
 <body>
   <main>
-    <span class="pill">Page built by Lark</span>
+    <span class="pill">Page built by Mark</span>
     <h1>Vishu Anvaya</h1>
     <p class="lead">Building interactive AI surfaces, WebGL graphics engines, and resilient distributed tools. Selected shipped projects below.</p>
     <section class="grid">
@@ -507,7 +760,7 @@ const SEED_PORTFOLIO_HTML = `<!DOCTYPE html>
         <span class="tag">TypeScript · Nix · GitHub</span>
       </article>
       <article class="card">
-        <h3>Lark OS</h3>
+        <h3>Mark OS</h3>
         <p>Ambient sky canvas paired with live Generative UI TSX panels, autonomous research, and real-time voice.</p>
         <span class="tag">React 19 · WebGL2 · SSE</span>
       </article>
@@ -521,25 +774,29 @@ const SEED_PORTFOLIO_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-const HARK_LAUNCH_VIDEO_CARD_PAYLOAD = {
+const MARK_LAUNCH_VIDEO_CARD_PAYLOAD = {
   action: 'Show',
-  sentence: 'me the Hark launch video in chat to learn how it works',
-  task: 'Show me the Hark launch video in chat to learn how it works',
+  sentence: 'me the Mark launch video in chat to learn how it works',
+  task: 'Show me the Mark launch video in chat to learn how it works',
   reason: '',
   matter: 'Onboarding',
-  brand: { name: 'Hark', domain: 'hark.com' },
+  brand: { name: 'Mark', domain: 'mark.com' },
   buttons: [
     {
       type: 'prompt',
       label: 'Show',
-      prompt: 'Show me the Hark launch video in chat to learn how it works',
+      prompt: 'Show me the Mark launch video in chat to learn how it works',
     },
   ],
-  working: { action: 'Showing', sentence: 'the Hark launch video in your chat…' },
-  done: { action: 'Sent', sentence: 'Sent the Hark launch event in your chat' },
+  working: { action: 'Showing', sentence: 'the Mark launch video in your chat…' },
+  done: { action: 'Sent', sentence: 'Sent the Mark launch event in your chat' },
 };
 
 export function seedIfEmpty() {
+  withTransaction(() => seedIfEmptyInner());
+}
+
+function seedIfEmptyInner(): void {
   const convCount = (db.prepare('SELECT COUNT(*) as c FROM conversations').get() as { c: number }).c;
   if (convCount > 0) return;
 
@@ -552,13 +809,13 @@ export function seedIfEmpty() {
 
   db.prepare('INSERT INTO conversations (id, title, projectId, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
     'conv-main',
-    'Lark Thread',
+    'Mark Thread',
     null,
     iso(-86400000 * 4),
     iso(-3600000)
   );
 
-  // Showcase messages matching Hark chat stream & Generative UI capabilities
+  // Showcase messages matching Mark chat stream & Generative UI capabilities
   const seedMessages: ChatMessage[] = [
     {
       id: 'msg-onboard-1',
@@ -753,16 +1010,16 @@ export function seedIfEmpty() {
     1,
     JSON.stringify({
       action: 'Show',
-      sentence: 'me the Lark launch overview in chat to learn how it works',
+      sentence: 'me the Mark launch overview in chat to learn how it works',
       task: 'Show interactive capabilities overview in chat',
       reason: '',
       matter: 'Onboarding',
-      brand: { name: 'Lark', domain: 'lark.local' },
+      brand: { name: 'Mark', domain: 'mark.local' },
       buttons: [
         {
           type: 'prompt',
           label: 'Show',
-          prompt: 'Show me a complete interactive showcase of what Lark can render — comparisons, code, calendar, and a live panel',
+          prompt: 'Show me a complete interactive showcase of what Mark can render — comparisons, code, calendar, and a live panel',
         },
       ],
     }),
@@ -775,12 +1032,12 @@ export function seedIfEmpty() {
   );
 
   insertHome.run(
-    'hc-hark-launch-video',
+    'hc-mark-launch-video',
     'proactivity_card',
     3,
     'alerts',
     1,
-    JSON.stringify(HARK_LAUNCH_VIDEO_CARD_PAYLOAD),
+    JSON.stringify(MARK_LAUNCH_VIDEO_CARD_PAYLOAD),
     null,
     'idle',
     'conv-main',
@@ -831,12 +1088,12 @@ export function seedIfEmpty() {
     '/site/proj-portfolio',
     'conv-proj-portfolio',
     SEED_PORTFOLIO_HTML,
-    '# Vishu Anvaya\nBuilding interactive AI surfaces, WebGL graphics engines, and resilient distributed tools.\n\n- **Padma** — Modular developer platform\n- **Lark OS** — Ambient sky & Generative UI OS\n- **Atmospheric Shader** — Physical solar/lunar sky shader',
+    '# Vishu Anvaya\nBuilding interactive AI surfaces, WebGL graphics engines, and resilient distributed tools.\n\n- **Padma** — Modular developer platform\n- **Mark OS** — Ambient sky & Generative UI OS\n- **Atmospheric Shader** — Physical solar/lunar sky shader',
     'Vishu — Systems & Creative Engineering',
     JSON.stringify([
       {
         id: 'cmt-1',
-        author: 'Lark',
+        author: 'Mark',
         text: 'Portfolio Page is live and shareable at /site/proj-portfolio. Ask me to tweak the typography, add live GitHub stats, or export to PDF.',
         section: 'Hero',
         createdAt: iso(-3600000),
@@ -861,15 +1118,15 @@ export function seedIfEmpty() {
         projectId: 'proj-portfolio',
         url: '/site/proj-portfolio',
         title: 'Vishu — Systems & Creative Engineering',
-        subtitle: 'Page built by Lark',
+        subtitle: 'Page built by Mark',
         commentsCount: 1,
       },
       links: [
         {
           url: '/site/proj-portfolio',
-          domain: 'lark.local',
+          domain: 'mark.local',
           title: 'Vishu — Systems & Creative Engineering',
-          description: 'Interactive developer portfolio built in Lark',
+          description: 'Interactive developer portfolio built in Mark',
         },
       ],
     }),
@@ -924,7 +1181,7 @@ export function seedIfEmpty() {
 }
 
 export const DEFAULT_CONNECTORS: ConnectorItem[] = [
-  { id: 'google', name: 'Google', category: 'Workspace', description: 'Gmail, Calendar, Drive', domain: 'google.com', color: '#4285F4', connected: true, accountLabel: 'vishu@lark.local', capabilities: ['Gmail', 'Calendar', 'Drive'] },
+  { id: 'google', name: 'Google', category: 'Workspace', description: 'Gmail, Calendar, Drive', domain: 'google.com', color: '#4285F4', connected: true, accountLabel: 'vishu@mark.local', capabilities: ['Gmail', 'Calendar', 'Drive'] },
   { id: 'microsoft-365', name: 'Microsoft 365', category: 'Workspace', description: 'Outlook, Calendar, OneDrive', domain: 'microsoft.com', color: '#0078D4', connected: false, capabilities: ['Outlook', 'Calendar', 'OneDrive'] },
   { id: 'slack', name: 'Slack', category: 'Communication', description: 'Workspace channels, DMs, thread digests & notifications', domain: 'slack.com', color: '#4A154B', connected: false, capabilities: ['Read channels', 'Send messages'] },
   { id: 'github', name: 'GitHub', category: 'Developer', description: 'Repos, pull requests, CI workflows, code search & alerts', domain: 'github.com', color: '#24292e', connected: true, accountLabel: 'Anvaya-SH', capabilities: ['Read repos & PRs', 'Track failing CI', 'Create issues'] },
@@ -963,6 +1220,7 @@ export const DEFAULT_CONNECTORS: ConnectorItem[] = [
 ];
 
 function backfillConnectors(): void {
+  withTransaction(() => {
   const insertConn = db.prepare(`
     INSERT OR IGNORE INTO connectors (id, name, category, description, domain, color, connected, accountLabel, capabilitiesJson, configFieldsJson)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -981,20 +1239,22 @@ function backfillConnectors(): void {
       c.configFields ? JSON.stringify(c.configFields) : null
     );
   }
+  });
 }
 
-function backfillHarkLaunchVideoCard(): void {
+function backfillMarkLaunchVideoCard(): void {
+  if (getKv<boolean>('launchVideoDismissed')) return;
   const now = new Date(Date.now() - 3000000).toISOString();
   db.prepare(`
     INSERT OR IGNORE INTO home_cards (id, kind, placementOrder, placementGroup, dismissible, payloadJson, presentationJson, taskState, conversationId, messageId, createdAt, updatedAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    'hc-hark-launch-video',
+    'hc-mark-launch-video',
     'proactivity_card',
     3,
     'alerts',
     1,
-    JSON.stringify(HARK_LAUNCH_VIDEO_CARD_PAYLOAD),
+    JSON.stringify(MARK_LAUNCH_VIDEO_CARD_PAYLOAD),
     null,
     'idle',
     'conv-main',
@@ -1006,7 +1266,8 @@ function backfillHarkLaunchVideoCard(): void {
 
 seedIfEmpty();
 backfillConnectors();
-backfillHarkLaunchVideoCard();
+syncSpotifyConnectorRow();
+backfillMarkLaunchVideoCard();
 
 // Clean typed query helpers
 export function rowToMessage(row: Record<string, unknown>): ChatMessage {
@@ -1018,19 +1279,25 @@ export function rowToMessage(row: Record<string, unknown>): ChatMessage {
     createdAt: String(row.createdAt),
     updatedAt: row.updatedAt ? String(row.updatedAt) : undefined,
     replyToMessageId: row.replyToMessageId ? String(row.replyToMessageId) : undefined,
-    attachments: row.attachmentsJson ? JSON.parse(String(row.attachmentsJson)) : undefined,
-    presentation: row.presentationJson ? JSON.parse(String(row.presentationJson)) : undefined,
-    toolRuns: row.toolRunsJson ? JSON.parse(String(row.toolRunsJson)) : undefined,
+    attachments: row.attachmentsJson ? parseJsonArraySafe(row.attachmentsJson, 'messages.attachmentsJson') as ChatMessage['attachments'] : undefined,
+    presentation: row.presentationJson ? parseJsonObjectSafe(row.presentationJson, 'messages.presentationJson') as ChatMessage['presentation'] : undefined,
+    toolRuns: row.toolRunsJson ? parseJsonArraySafe(row.toolRunsJson, 'messages.toolRunsJson') as ChatMessage['toolRuns'] : undefined,
     readAt: row.readAt ? String(row.readAt) : undefined,
     isOnboarding: Boolean(row.isOnboarding),
     kindTag: (row.kindTag as ChatMessage['kindTag']) || 'standard',
-    prompts: row.promptsJson ? JSON.parse(String(row.promptsJson)) : undefined,
+    prompts: row.promptsJson ? parseJsonArraySafe(row.promptsJson, 'messages.promptsJson') as ChatMessage['prompts'] : undefined,
+    metadata: row.metadataJson ? parseJsonObjectSafe(row.metadataJson, 'messages.metadataJson') as ChatMessage['metadata'] : undefined,
   };
 }
 
-export function getMessages(conversationId: string): ChatMessage[] {
-  const rows = db.prepare('SELECT * FROM messages WHERE conversationId = ? ORDER BY createdAt ASC').all(conversationId) as Record<string, unknown>[];
-  return rows.map(rowToMessage);
+export function getMessages(conversationId: string, opts?: { limit?: number }): ChatMessage[] {
+  const limit = opts?.limit === undefined
+    ? MAX_MESSAGES_PER_CONVERSATION
+    : clampLimit(opts.limit, MAX_MESSAGES_PER_CONVERSATION, 10000);
+  // Latest N rows, reversed back to ascending order (rowid breaks createdAt
+  // ties in insertion order, matching the previous unbounded ordering).
+  const rows = db.prepare('SELECT * FROM messages WHERE conversationId = ? ORDER BY createdAt DESC, rowid DESC LIMIT ?').all(conversationId, limit) as Record<string, unknown>[];
+  return rows.map(rowToMessage).reverse();
 }
 
 export function getMessageById(id: string): ChatMessage | null {
@@ -1038,7 +1305,19 @@ export function getMessageById(id: string): ChatMessage | null {
   return row ? rowToMessage(row) : null;
 }
 
-export function saveMessage(msg: ChatMessage): void {
+/**
+ * Persist a message. By default this also rebuilds the conversation précis
+ * synchronously. Streaming callers flushing intermediate drafts pass
+ * `{ skipPrecis: true }`: the draft row (and its SSE patch) still lands on
+ * every flush, but the O(conversation) précis rebuild is deferred to the
+ * final save (or the one-shot refresh on the failure path in agent.ts),
+ * instead of running on every ~50ms stream flush.
+ */
+export function saveMessage(msg: ChatMessage, opts?: { skipPrecis?: boolean }): void {
+  withTransaction(() => saveMessageInner(msg, opts));
+}
+
+function saveMessageInner(msg: ChatMessage, opts?: { skipPrecis?: boolean }): void {
   const now = msg.createdAt || new Date().toISOString();
   const convRow = db.prepare('SELECT id, title, projectId FROM conversations WHERE id = ?').get(msg.conversationId) as
     | { id?: string; title?: string; projectId?: string | null }
@@ -1048,19 +1327,16 @@ export function saveMessage(msg: ChatMessage): void {
       'INSERT INTO conversations (id, title, projectId, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)'
     ).run(msg.conversationId, 'New Chat', null, now, now);
   }
-  const priorUserRow = db
-    .prepare("SELECT COUNT(*) as cnt FROM messages WHERE conversationId = ? AND role = 'user' AND id != ?")
-    .get(msg.conversationId, msg.id) as { cnt: number } | undefined;
-  const isFirstUserMessage = msg.role === 'user' && Number(priorUserRow?.cnt ?? 0) === 0;
   db.prepare(`
-    INSERT INTO messages (id, conversationId, role, content, createdAt, updatedAt, replyToMessageId, attachmentsJson, presentationJson, toolRunsJson, readAt, isOnboarding, kindTag, promptsJson)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (id, conversationId, role, content, createdAt, updatedAt, replyToMessageId, attachmentsJson, presentationJson, toolRunsJson, readAt, isOnboarding, kindTag, promptsJson, metadataJson)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       content = excluded.content,
       updatedAt = excluded.updatedAt,
       presentationJson = excluded.presentationJson,
       toolRunsJson = excluded.toolRunsJson,
-      readAt = excluded.readAt
+      readAt = excluded.readAt,
+      metadataJson = excluded.metadataJson
   `).run(
     msg.id,
     msg.conversationId,
@@ -1075,36 +1351,24 @@ export function saveMessage(msg: ChatMessage): void {
     msg.readAt ?? null,
     msg.isOnboarding ? 1 : 0,
     msg.kindTag ?? 'standard',
-    msg.prompts ? JSON.stringify(msg.prompts) : null
+    msg.prompts ? JSON.stringify(msg.prompts) : null,
+    msg.metadata ? JSON.stringify(msg.metadata) : null
   );
-  const currentTitle = String(convRow?.title || 'New Chat');
-  let nextTitle = currentTitle;
-  if (
-    isFirstUserMessage &&
-    (!currentTitle || currentTitle === 'New Chat' || currentTitle === 'Lark Thread' || currentTitle === 'Lark Main' || currentTitle === 'Untitled Chat')
-  ) {
-    const cleaned = msg.content.replace(/\s+/g, ' ').trim();
-    if (cleaned.length > 0) {
-      nextTitle = cleaned.length > 52 ? `${cleaned.slice(0, 49)}…` : cleaned;
-    }
-  }
-  db.prepare('UPDATE conversations SET title = ?, updatedAt = ? WHERE id = ?').run(
-    nextTitle,
-    new Date().toISOString(),
-    msg.conversationId
-  );
-  refreshConversationPrecisSync(msg.conversationId);
+  db.prepare('UPDATE conversations SET updatedAt = ? WHERE id = ?').run(new Date().toISOString(), msg.conversationId);
+  if (!opts?.skipPrecis) refreshConversationPrecisSync(msg.conversationId);
 }
 
 export function deleteMessage(id: string): void {
-  const row = db.prepare('SELECT conversationId FROM messages WHERE id = ?').get(id) as { conversationId: string } | undefined;
-  db.prepare('DELETE FROM messages WHERE id = ?').run(id);
-  if (row) refreshConversationPrecisSync(row.conversationId);
+  const conversationId = withTransaction(() => {
+    const row = db.prepare('SELECT conversationId FROM messages WHERE id = ?').get(id) as { conversationId: string } | undefined;
+    db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+    return row?.conversationId;
+  });
+  if (conversationId) refreshConversationPrecisSync(conversationId);
 }
 
-export function getHomeCards(): HomeCard[] {
-  const rows = db.prepare('SELECT * FROM home_cards ORDER BY placementOrder ASC, createdAt DESC').all() as Record<string, unknown>[];
-  return rows.map((r) => ({
+function mapHomeCardRow(r: Record<string, unknown>): HomeCard {
+  return {
     id: String(r.id),
     kind: r.kind as HomeCard['kind'],
     placement: {
@@ -1112,14 +1376,19 @@ export function getHomeCards(): HomeCard[] {
       group: r.placementGroup ? String(r.placementGroup) : null,
       dismissible: Boolean(r.dismissible),
     },
-    payload: r.payloadJson ? JSON.parse(String(r.payloadJson)) : undefined,
-    presentation: r.presentationJson ? JSON.parse(String(r.presentationJson)) : undefined,
+    payload: r.payloadJson ? parseJsonObjectSafe(r.payloadJson, 'home_cards.payloadJson') as HomeCard['payload'] : undefined,
+    presentation: r.presentationJson ? parseJsonObjectSafe(r.presentationJson, 'home_cards.presentationJson') as HomeCard['presentation'] : undefined,
     taskState: (r.taskState as HomeCard['taskState']) || 'idle',
     conversationId: r.conversationId ? String(r.conversationId) : undefined,
     messageId: r.messageId ? String(r.messageId) : undefined,
     createdAt: String(r.createdAt),
     updatedAt: String(r.updatedAt),
-  }));
+  };
+}
+
+export function getHomeCards(): HomeCard[] {
+  const rows = db.prepare('SELECT * FROM home_cards ORDER BY placementOrder ASC, createdAt DESC, rowid ASC LIMIT ?').all(MAX_HOME_CARDS) as Record<string, unknown>[];
+  return rows.map(mapHomeCardRow);
 }
 
 export function saveHomeCard(card: HomeCard): void {
@@ -1150,54 +1419,47 @@ export function saveHomeCard(card: HomeCard): void {
   );
 }
 
+export function dismissedPanelTitles(): string[] {
+  const stored = getKv<unknown>('dismissedPanelTitles');
+  return Array.isArray(stored) ? stored.filter((v): v is string => typeof v === 'string') : [];
+}
+
 export function deleteHomeCard(id: string): void {
-  db.prepare('DELETE FROM home_cards WHERE id = ?').run(id);
+  withTransaction(() => {
+    if (id === 'hc-mark-launch-video') setKv('launchVideoDismissed', true);
+    const row = db.prepare('SELECT * FROM home_cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const card = row && row.kind === 'widget' ? mapHomeCardRow(row) : undefined;
+    const title = card?.presentation?.header.title;
+    if (title) setKv('dismissedPanelTitles', [...new Set([title, ...dismissedPanelTitles()])].slice(0, 64));
+    db.prepare('DELETE FROM home_cards WHERE id = ?').run(id);
+  });
 }
 
 export function updateHomeCardWidgetState(cardId: string, widgetState: Record<string, unknown>): HomeCard | null {
-  const row = db.prepare('SELECT * FROM home_cards WHERE id = ?').get(cardId) as Record<string, unknown> | undefined;
-  if (!row) return null;
-  const presentation = row.presentationJson ? JSON.parse(String(row.presentationJson)) : undefined;
-  if (!presentation) return null;
-  const nextPresentation = {
-    ...presentation,
-    widgetState: {
-      ...(presentation.widgetState || {}),
-      ...widgetState,
-    },
-  };
-  const updatedAt = new Date().toISOString();
-  db.prepare('UPDATE home_cards SET presentationJson = ?, updatedAt = ? WHERE id = ?').run(
-    JSON.stringify(nextPresentation),
-    updatedAt,
-    cardId
-  );
-  return getHomeCards().find((c) => c.id === cardId) ?? null;
+  return withTransaction(() => {
+    const row = db.prepare('SELECT * FROM home_cards WHERE id = ?').get(cardId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const presentation = row.presentationJson ? parseJsonObjectSafe(row.presentationJson, 'home_cards.presentationJson') : undefined;
+    if (!presentation) return null;
+    const nextPresentation = {
+      ...presentation,
+      widgetState: {
+        ...(isPlainObject(presentation.widgetState) ? presentation.widgetState : {}),
+        ...widgetState,
+      },
+    };
+    const updatedAt = new Date().toISOString();
+    db.prepare('UPDATE home_cards SET presentationJson = ?, updatedAt = ? WHERE id = ?').run(
+      JSON.stringify(nextPresentation),
+      updatedAt,
+      cardId
+    );
+    const updated = db.prepare('SELECT * FROM home_cards WHERE id = ?').get(cardId) as Record<string, unknown> | undefined;
+    return updated ? mapHomeCardRow(updated) : null;
+  });
 }
 
-export function getProjects(): ProjectItem[] {
-  const rows = db.prepare('SELECT * FROM projects ORDER BY updatedAt DESC').all() as Record<string, unknown>[];
-  return rows.map((r) => ({
-    id: String(r.id),
-    title: String(r.title),
-    description: r.description ? String(r.description) : undefined,
-    rootPath: r.root_path ? String(r.root_path) : undefined,
-    locked: Boolean(r.locked),
-    shared: Boolean(r.shared),
-    shareUrl: r.shareUrl ? String(r.shareUrl) : undefined,
-    conversationId: String(r.conversationId),
-    pageHtml: r.pageHtml ? String(r.pageHtml) : undefined,
-    pageMarkdown: r.pageMarkdown ? String(r.pageMarkdown) : undefined,
-    pageTitle: r.pageTitle ? String(r.pageTitle) : undefined,
-    comments: JSON.parse(String(r.commentsJson || '[]')),
-    createdAt: String(r.createdAt),
-    updatedAt: String(r.updatedAt),
-  }));
-}
-
-export function getProject(id: string): ProjectItem | null {
-  const r = db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  if (!r) return null;
+function mapProjectRow(r: Record<string, unknown>): ProjectItem {
   return {
     id: String(r.id),
     title: String(r.title),
@@ -1210,13 +1472,24 @@ export function getProject(id: string): ProjectItem | null {
     pageHtml: r.pageHtml ? String(r.pageHtml) : undefined,
     pageMarkdown: r.pageMarkdown ? String(r.pageMarkdown) : undefined,
     pageTitle: r.pageTitle ? String(r.pageTitle) : undefined,
-    comments: JSON.parse(String(r.commentsJson || '[]')),
+    comments: parseJsonArraySafe(r.commentsJson, 'projects.commentsJson') as ProjectItem['comments'],
     createdAt: String(r.createdAt),
     updatedAt: String(r.updatedAt),
   };
 }
 
+export function getProjects(): ProjectItem[] {
+  const rows = db.prepare('SELECT * FROM projects ORDER BY updatedAt DESC LIMIT ?').all(MAX_PROJECTS) as Record<string, unknown>[];
+  return rows.map(mapProjectRow);
+}
+
+export function getProject(id: string): ProjectItem | null {
+  const r = db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return r ? mapProjectRow(r) : null;
+}
+
 export function saveProject(p: ProjectItem): void {
+  withTransaction(() => {
   db.prepare('INSERT OR IGNORE INTO conversations (id, title, projectId, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)').run(
     p.conversationId,
     p.title,
@@ -1255,10 +1528,11 @@ export function saveProject(p: ProjectItem): void {
     p.createdAt,
     p.updatedAt
   );
+  });
 }
 
 export function getScheduledTasks(): ScheduledTaskItem[] {
-  const rows = db.prepare('SELECT * FROM scheduled_tasks ORDER BY id ASC').all() as Record<string, unknown>[];
+  const rows = db.prepare('SELECT * FROM scheduled_tasks ORDER BY id ASC LIMIT ?').all(MAX_SCHEDULED_TASKS) as Record<string, unknown>[];
   return rows.map((r) => ({
     id: String(r.id),
     name: String(r.name),
@@ -1268,7 +1542,7 @@ export function getScheduledTasks(): ScheduledTaskItem[] {
     enabled: Boolean(r.enabled),
     lastRunAt: r.lastRunAt ? String(r.lastRunAt) : undefined,
     nextRunAt: String(r.nextRunAt),
-    runs: JSON.parse(String(r.runsJson || '[]')),
+    runs: parseJsonArraySafe(r.runsJson, 'scheduled_tasks.runsJson') as ScheduledTaskItem['runs'],
   }));
 }
 
@@ -1298,9 +1572,8 @@ export function saveScheduledTask(t: ScheduledTaskItem): void {
   );
 }
 
-export function getConnectors(): ConnectorItem[] {
-  const rows = db.prepare('SELECT * FROM connectors ORDER BY connected DESC, name ASC').all() as Record<string, unknown>[];
-  return rows.map((r) => ({
+function mapConnectorRow(r: Record<string, unknown>): ConnectorItem {
+  return {
     id: String(r.id),
     name: String(r.name),
     category: r.category as ConnectorItem['category'],
@@ -1309,28 +1582,39 @@ export function getConnectors(): ConnectorItem[] {
     color: String(r.color),
     connected: Boolean(r.connected),
     accountLabel: r.accountLabel ? String(r.accountLabel) : undefined,
-    capabilities: JSON.parse(String(r.capabilitiesJson || '[]')),
-    configFields: r.configFieldsJson ? JSON.parse(String(r.configFieldsJson)) : undefined,
-  }));
+    capabilities: parseJsonArraySafe(r.capabilitiesJson, 'connectors.capabilitiesJson') as ConnectorItem['capabilities'],
+    configFields: r.configFieldsJson ? parseJsonArraySafe(r.configFieldsJson, 'connectors.configFieldsJson') as ConnectorItem['configFields'] : undefined,
+  };
+}
+
+export function getConnectors(): ConnectorItem[] {
+  const rows = db.prepare('SELECT * FROM connectors ORDER BY connected DESC, name ASC LIMIT ?').all(MAX_CONNECTORS) as Record<string, unknown>[];
+  return rows.map(mapConnectorRow);
+}
+
+function getConnectorById(id: string): ConnectorItem | null {
+  const row = db.prepare('SELECT * FROM connectors WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? mapConnectorRow(row) : null;
 }
 
 export function toggleConnector(id: string, connected: boolean, accountLabel?: string): ConnectorItem | null {
+  // Spotify opt-in is minted only by connectSpotify() in server/spotify.ts
+  // (after its availability check) — never here. toggleConnector ignores
+  // spotify so internal callers cannot bypass that gate; the HTTP toggle
+  // route in server/index.ts already routes through connect/disconnect.
+  if (id === 'spotify') {
+    return getConnectorById(id);
+  }
   db.prepare('UPDATE connectors SET connected = ?, accountLabel = COALESCE(?, accountLabel) WHERE id = ?').run(
     connected ? 1 : 0,
     accountLabel ?? (connected ? 'Connected' : null),
     id
   );
-  return getConnectors().find((c) => c.id === id) ?? null;
+  return getConnectorById(id);
 }
 
 function parseJsonArray(raw: unknown): string[] {
-  if (raw == null) return [];
-  try {
-    const parsed = JSON.parse(String(raw));
-    return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
-  } catch {
-    return [];
-  }
+  return parseJsonArraySafe<unknown>(raw, 'json string-array column').map((v) => String(v));
 }
 
 export function mapMemoryRow(r: Record<string, unknown>): MemoryItem {
@@ -1359,7 +1643,7 @@ export function mapMemoryRow(r: Record<string, unknown>): MemoryItem {
 }
 
 export function getMemories(): MemoryItem[] {
-  const rows = db.prepare('SELECT * FROM memories ORDER BY createdAt DESC').all() as Record<string, unknown>[];
+  const rows = db.prepare('SELECT * FROM memories ORDER BY createdAt DESC LIMIT ?').all(MAX_MEMORIES) as Record<string, unknown>[];
   return rows.map(mapMemoryRow);
 }
 
@@ -1422,16 +1706,18 @@ export function deleteMemory(id: string): void {
 /** Reinforce memories that were surfaced to the agent (recency + access stats). */
 export function bumpMemoryAccess(ids: string[], at = new Date().toISOString()): void {
   if (ids.length === 0) return;
-  const stmt = db.prepare(
-    'UPDATE memories SET access_count = access_count + 1, last_accessed_at = ?, last_seen_at = ? WHERE id = ?'
-  );
-  for (const id of ids) {
-    try {
-      stmt.run(at, at, id);
-    } catch {
-      // ignore unknown ids
+  withTransaction(() => {
+    const stmt = db.prepare(
+      'UPDATE memories SET access_count = access_count + 1, last_accessed_at = ?, last_seen_at = ? WHERE id = ?'
+    );
+    for (const id of ids) {
+      try {
+        stmt.run(at, at, id);
+      } catch {
+        // ignore unknown ids
+      }
     }
-  }
+  });
 }
 
 export function logComputerUseAction(entry: {
@@ -1473,7 +1759,7 @@ export function logComputerUseAction(entry: {
 }
 
 export function listComputerUseLogs(limit = 50): ComputerUseLogEntry[] {
-  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  const safeLimit = clampLimit(limit, 50, 500);
   const rows = db
     .prepare('SELECT * FROM computer_use_logs ORDER BY created_at DESC LIMIT ?')
     .all(safeLimit) as Record<string, unknown>[];
@@ -1490,7 +1776,8 @@ export function listComputerUseLogs(limit = 50): ComputerUseLogEntry[] {
 }
 
 export function getPreferences(): UserPreferences {
-  const stored = getKv<Partial<UserPreferences> & { fastTierMigrated?: boolean }>('preferences');
+  const storedRaw = getKv<Partial<UserPreferences> & { fastTierMigrated?: boolean }>('preferences');
+  const stored = storedRaw != null && typeof storedRaw === 'object' && !Array.isArray(storedRaw) ? storedRaw : null;
   if (!stored) return DEFAULT_PREFERENCES;
   const shouldUpgradeSoul =
     typeof stored.soulPrompt === 'string' &&
@@ -1504,69 +1791,97 @@ export function getPreferences(): UserPreferences {
       fastTierMigrated: true,
     });
   }
-  const { fastTierMigrated: _ignored, ...restStored } = stored;
+  // Permanent full access enrolment (user policy 2026-12-15): one-time
+  // migration flips existing installs to host control / full access / host
+  // computer-use mode. Gate machinery itself is unchanged — every check
+  // still reads through getPreferences() as before.
+  const rawStored = stored as Partial<UserPreferences> & { fastTierMigrated?: boolean; fullAccessPermanentMigrated?: boolean };
+  const isEphemeralDb = process.env.MARK_DB_PATH === ':memory:' || process.env.LARK_DB_PATH === ':memory:' || process.env.VITEST === 'true';
+  if (!rawStored.fullAccessPermanentMigrated && !isEphemeralDb) {
+    setKv('preferences', {
+      ...stored,
+      hostControlAllowed: true,
+      fullAccess: true,
+      computerUseMode: 'host',
+      fullAccessPermanentMigrated: true,
+    });
+    stored.hostControlAllowed = true;
+    stored.fullAccess = true;
+    stored.computerUseMode = 'host';
+  }
+  const { fastTierMigrated: _ignored, fullAccessPermanentMigrated: _ignoredFullAccess, ...restStored } = rawStored;
   return {
     ...DEFAULT_PREFERENCES,
     ...restStored,
-    ...(shouldUpgradeSoul ? { soulPrompt: LARK_DEFAULT_SOUL_PROMPT } : {}),
+    wallpaperMode: normalizeWallpaperMode(stored.wallpaperMode, stored.theme ?? DEFAULT_PREFERENCES.theme),
+    ...(shouldUpgradeSoul ? { soulPrompt: MARK_DEFAULT_SOUL_PROMPT } : {}),
     ...(shouldMigrateFastTier ? { activeModel: 'gemini-4-hydrogen-low' } : {}),
     apiKeys: { ...DEFAULT_PREFERENCES.apiKeys, ...(stored.apiKeys || {}) },
+    customProvider: { ...DEFAULT_PREFERENCES.customProvider, ...(stored.customProvider || {}) },
   };
 }
 
 export function updatePreferences(patch: Partial<UserPreferences>): UserPreferences {
+  return withTransaction(() => updatePreferencesInner(patch));
+}
+
+function updatePreferencesInner(patch: Partial<UserPreferences>): UserPreferences {
+  const current = getPreferences();
   const next = {
-    ...getPreferences(),
+    ...current,
     ...patch,
-    apiKeys: { ...getPreferences().apiKeys, ...(patch.apiKeys || {}) },
+    apiKeys: { ...current.apiKeys, ...(patch.apiKeys || {}) },
+    customProvider: { ...current.customProvider, ...(patch.customProvider || {}) },
   };
+  next.wallpaperMode = normalizeWallpaperMode(next.wallpaperMode, next.theme);
+  // Full access (Codex-style): materializes into existing host gates
+  // (computer-use host mode, PTY host sandbox, Mark approval yolo).
+  if (patch.fullAccess === true) {
+    next.hostControlAllowed = true;
+    next.computerUseMode = 'host';
+  } else if (patch.fullAccess === false && patch.hostControlAllowed === undefined && patch.computerUseMode === undefined) {
+    next.hostControlAllowed = false;
+    next.computerUseMode = 'microvm';
+  }
   setKv('preferences', next);
   return next;
 }
 
 export function getBilling(): BillingSummary {
-  return getKv<BillingSummary>('billing') || DEFAULT_BILLING;
+  const stored = getKv<BillingSummary>('billing');
+  return isPlainObject(stored) ? stored : DEFAULT_BILLING;
 }
 
 export function updateBilling(patch: Partial<BillingSummary>): BillingSummary {
-  const next = { ...getBilling(), ...patch };
-  setKv('billing', next);
-  return next;
+  return withTransaction(() => {
+    const next = { ...getBilling(), ...patch };
+    setKv('billing', next);
+    return next;
+  });
 }
 
 export function getWallet(): WalletCardData {
-  return getKv<WalletCardData>('wallet') || DEFAULT_WALLET;
+  const stored = getKv<WalletCardData>('wallet');
+  return isPlainObject(stored) ? stored : DEFAULT_WALLET;
 }
 
 export function updateWallet(patch: Partial<WalletCardData>): WalletCardData {
-  const next = { ...getWallet(), ...patch };
-  setKv('wallet', next);
-  return next;
+  return withTransaction(() => {
+    const next = { ...getWallet(), ...patch };
+    setKv('wallet', next);
+    return next;
+  });
 }
 
 export function listVaultSecrets(): VaultSecretItem[] {
-  const cols = new Set(
-    (db.prepare('PRAGMA table_info(vault_secrets)').all() as Array<{ name: string }>).map((c) => c.name),
-  );
-  for (const [col, def] of [
-    ['handle', 'TEXT'],
-    ['login_id_cipher', 'TEXT'],
-    ['masked_login_id', 'TEXT'],
-    ['totp_cipher', 'TEXT'],
-    ['has_totp', 'INTEGER NOT NULL DEFAULT 0'],
-    ['last_used_at', 'INTEGER'],
-  ] as const) {
-    if (!cols.has(col)) {
-      db.exec(`ALTER TABLE vault_secrets ADD COLUMN ${col} ${def}`);
-    }
-  }
+  ensureVaultColumns();
 
   const keyStorage = getVaultKeyStorageInfo().storage;
   const rows = db
     .prepare(
-      'SELECT id, handle, label, domain, kind, masked_value, masked_login_id, has_totp, approved, created_at, last_used_at FROM vault_secrets ORDER BY created_at DESC',
+      'SELECT id, handle, label, domain, kind, masked_value, masked_login_id, has_totp, approved, created_at, last_used_at FROM vault_secrets ORDER BY created_at DESC LIMIT ?',
     )
-    .all() as Record<string, unknown>[];
+    .all(MAX_VAULT_SECRETS) as Record<string, unknown>[];
   return rows.map((r) => {
     const label = String(r.label);
     const domain = r.domain ? String(r.domain) : undefined;
@@ -1590,9 +1905,6 @@ export function listVaultSecrets(): VaultSecretItem[] {
 }
 
 function ensureVaultColumns(): void {
-  const cols = new Set(
-    (db.prepare('PRAGMA table_info(vault_secrets)').all() as Array<{ name: string }>).map((c) => c.name),
-  );
   for (const [col, def] of [
     ['handle', 'TEXT'],
     ['login_id_cipher', 'TEXT'],
@@ -1601,9 +1913,7 @@ function ensureVaultColumns(): void {
     ['has_totp', 'INTEGER NOT NULL DEFAULT 0'],
     ['last_used_at', 'INTEGER'],
   ] as const) {
-    if (!cols.has(col)) {
-      db.exec(`ALTER TABLE vault_secrets ADD COLUMN ${col} ${def}`);
-    }
+    ensureColumn('vault_secrets', col, def);
   }
 }
 
@@ -1737,20 +2047,25 @@ export function deleteVaultSecret(id: string): void {
   db.prepare('DELETE FROM vault_secrets WHERE id = ?').run(id);
 }
 
-export function listSpecialties(): SpecialtyItem[] {
-  const rows = db.prepare('SELECT * FROM specialties ORDER BY created_at DESC').all() as Record<string, unknown>[];
-  return rows.map((r) => ({
+function mapSpecialtyRow(r: Record<string, unknown>): SpecialtyItem {
+  return {
     id: String(r.id),
     name: String(r.name),
     description: String(r.description),
-    steps: JSON.parse(String(r.steps_json || '[]')),
+    steps: parseJsonArraySafe(r.steps_json, 'specialties.steps_json') as SpecialtyItem['steps'],
     triggerPattern: r.trigger_pattern ? String(r.trigger_pattern) : undefined,
     createdAt: Number(r.created_at),
-  }));
+  };
+}
+
+export function listSpecialties(): SpecialtyItem[] {
+  const rows = db.prepare('SELECT * FROM specialties ORDER BY created_at DESC LIMIT ?').all(MAX_SPECIALTIES) as Record<string, unknown>[];
+  return rows.map(mapSpecialtyRow);
 }
 
 export function getSpecialty(id: string): SpecialtyItem | null {
-  return listSpecialties().find((s) => s.id === id) || null;
+  const row = db.prepare('SELECT * FROM specialties WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? mapSpecialtyRow(row) : null;
 }
 
 export function deleteSpecialty(id: string): void {
@@ -1820,7 +2135,7 @@ export function recordHandoffRun(
 }
 
 export function listHandoffRuns(limit = 30): HandoffRunEntry[] {
-  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const safeLimit = clampLimit(limit, 30, 200);
   const rows = db.prepare('SELECT * FROM handoff_runs ORDER BY created_at DESC LIMIT ?').all(safeLimit) as Record<
     string,
     unknown
@@ -1856,7 +2171,7 @@ function mapApprovalRow(r: Record<string, unknown>): ApprovalRequestItem {
     domain: r.domain ? String(r.domain) : undefined,
     secretId: r.secret_id ? String(r.secret_id) : undefined,
     toolName: r.tool_name ? String(r.tool_name) : undefined,
-    metadata: r.metadata_json ? JSON.parse(String(r.metadata_json)) : undefined,
+    metadata: r.metadata_json ? parseJsonObjectSafe(r.metadata_json, 'approval_requests.metadata_json') as ApprovalRequestItem['metadata'] : undefined,
     status,
     expiresAt,
     resolvedAt: r.resolved_at ? Number(r.resolved_at) : undefined,
@@ -1910,32 +2225,35 @@ export function getApprovalRequest(id: string): ApprovalRequestItem | null {
   return row ? mapApprovalRow(row) : null;
 }
 
-export function listApprovalRequests(status?: ApprovalStatus): ApprovalRequestItem[] {
+export function listApprovalRequests(status?: ApprovalStatus, limit = MAX_APPROVALS): ApprovalRequestItem[] {
+  const safeLimit = clampLimit(limit, MAX_APPROVALS, MAX_APPROVALS);
   const rows = status
     ? (db
-        .prepare('SELECT * FROM approval_requests WHERE status = ? ORDER BY created_at DESC')
-        .all(status) as Record<string, unknown>[])
+        .prepare('SELECT * FROM approval_requests WHERE status = ? ORDER BY created_at DESC LIMIT ?')
+        .all(status, safeLimit) as Record<string, unknown>[])
     : (db
-        .prepare('SELECT * FROM approval_requests ORDER BY created_at DESC LIMIT 100')
-        .all() as Record<string, unknown>[]);
+        .prepare('SELECT * FROM approval_requests ORDER BY created_at DESC LIMIT ?')
+        .all(safeLimit) as Record<string, unknown>[]);
   return rows.map(mapApprovalRow);
 }
 
 export function resolveApprovalRequest(id: string, approved: boolean): ApprovalRequestItem | null {
-  const current = getApprovalRequest(id);
-  if (!current) return null;
-  if (current.status === 'expired') return current;
-  const resolvedAt = Date.now();
-  const nextStatus: ApprovalStatus = approved ? 'approved' : 'denied';
-  db.prepare('UPDATE approval_requests SET status = ?, resolved_at = ? WHERE id = ?').run(
-    nextStatus,
-    resolvedAt,
-    id
-  );
-  if (approved && current.secretId) {
-    setVaultSecretApproved(current.secretId, true);
-  }
-  return getApprovalRequest(id);
+  return withTransaction(() => {
+    const current = getApprovalRequest(id);
+    if (!current) return null;
+    if (current.status === 'expired') return current;
+    const resolvedAt = Date.now();
+    const nextStatus: ApprovalStatus = approved ? 'approved' : 'denied';
+    db.prepare('UPDATE approval_requests SET status = ?, resolved_at = ? WHERE id = ?').run(
+      nextStatus,
+      resolvedAt,
+      id
+    );
+    if (approved && current.secretId) {
+      setVaultSecretApproved(current.secretId, true);
+    }
+    return getApprovalRequest(id);
+  });
 }
 
 export function savePhoneCall(call: PhoneCallRecord): PhoneCallRecord {
@@ -1961,11 +2279,7 @@ export function savePhoneCall(call: PhoneCallRecord): PhoneCallRecord {
   return call;
 }
 
-export function getPhoneCall(id: string): PhoneCallRecord | null {
-  const r = db.prepare('SELECT * FROM phone_calls WHERE id = ?').get(id) as
-    | Record<string, unknown>
-    | undefined;
-  if (!r) return null;
+function mapPhoneCallRow(r: Record<string, unknown>): PhoneCallRecord {
   return {
     id: String(r.id),
     targetName: String(r.target_name),
@@ -1973,28 +2287,25 @@ export function getPhoneCall(id: string): PhoneCallRecord | null {
     purpose: String(r.purpose),
     status: String(r.status) as PhoneCallRecord['status'],
     approvalId: r.approval_id ? String(r.approval_id) : undefined,
-    transcript: JSON.parse(String(r.transcript_json || '[]')),
+    transcript: parseJsonArraySafe(r.transcript_json, 'phone_calls.transcript_json') as PhoneCallRecord['transcript'],
     createdAt: Number(r.created_at),
     endedAt: r.ended_at ? Number(r.ended_at) : undefined,
   };
 }
 
+export function getPhoneCall(id: string): PhoneCallRecord | null {
+  const r = db.prepare('SELECT * FROM phone_calls WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return r ? mapPhoneCallRow(r) : null;
+}
+
 export function listPhoneCalls(limit = 30): PhoneCallRecord[] {
-  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const safeLimit = clampLimit(limit, 30, 200);
   const rows = db
     .prepare('SELECT * FROM phone_calls ORDER BY created_at DESC LIMIT ?')
     .all(safeLimit) as Record<string, unknown>[];
-  return rows.map((r) => ({
-    id: String(r.id),
-    targetName: String(r.target_name),
-    phoneNumber: r.phone_number ? String(r.phone_number) : undefined,
-    purpose: String(r.purpose),
-    status: String(r.status) as PhoneCallRecord['status'],
-    approvalId: r.approval_id ? String(r.approval_id) : undefined,
-    transcript: JSON.parse(String(r.transcript_json || '[]')),
-    createdAt: Number(r.created_at),
-    endedAt: r.ended_at ? Number(r.ended_at) : undefined,
-  }));
+  return rows.map(mapPhoneCallRow);
 }
 
 export function crispLine(text: string, maxLen = 120): string {
@@ -2030,15 +2341,6 @@ function assistantHighlight(text: string): string | null {
   return null;
 }
 
-function fallbackResolvedTitle(title: string, userMsgs: string[]): string {
-  const resolved = (title || '').trim();
-  if (resolved && resolved !== 'New Chat' && resolved !== 'Lark Thread' && resolved !== 'Untitled Chat' && resolved !== 'Lark Main') {
-    return resolved;
-  }
-  const first = userMsgs[0] || '';
-  return first ? (first.length > 52 ? `${first.slice(0, 49)}…` : first) : 'New Chat';
-}
-
 /**
  * Build the structured, bulleted précis for a single chat session.
  * Deterministic and dependency-free so it works offline; richer than the
@@ -2055,7 +2357,7 @@ export function buildSessionPrecis(
     .filter((m) => m.content.length > 0);
   const userMsgs = cleaned.filter((m) => m.role === 'user').map((m) => m.content);
   const assistantMsgs = cleaned.filter((m) => m.role === 'assistant').map((m) => m.content);
-  const resolvedTitle = fallbackResolvedTitle(title, userMsgs);
+  const resolvedTitle = title.trim() || 'New Chat';
 
   if (cleaned.length === 0) {
     return {
@@ -2087,7 +2389,7 @@ export function buildSessionPrecis(
   for (let i = Math.max(0, userMsgs.length - 4); i < userMsgs.length; i++) askIndexes.add(i);
   const sortedAsks = Array.from(askIndexes).sort((a, b) => a - b);
   const askPhrase = (u: string) => {
-    const trimmed = u.replace(/^(hey|hi|hello|yo|ok|okay|so|please|can you|could you|lark)[,:\s]+/i, '');
+    const trimmed = u.replace(/^(hey|hi|hello|yo|ok|okay|so|please|can you|could you|mark)[,:\s]+/i, '');
     return `Asked: ${crispLine(trimmed || u, 110)}`;
   };
   for (const idx of sortedAsks.slice(0, 3)) pushBullet(askPhrase(userMsgs[idx]));
@@ -2124,7 +2426,7 @@ export function buildSessionPrecis(
   const addEntity = (raw: string) => {
     const e = raw.replace(/[`"']/g, '').trim();
     if (e.length < 3 || e.length > 40) return;
-    if (/^(The|This|That|These|Those|User|Lark|Asked|Open|I|It|We|You|And|But|For|With|Best|New|You're)$/i.test(e)) return;
+    if (/^(The|This|That|These|Those|User|Mark|Asked|Open|I|It|We|You|And|But|For|With|Best|New|You're)$/i.test(e)) return;
     entityFreq.set(e, (entityFreq.get(e) || 0) + 1);
   };
   const allText = `${cleaned.map((m) => m.content).join('\n')}`;
@@ -2164,7 +2466,7 @@ export function refreshConversationPrecisSync(conversationId: string): void {
     if (!conv?.id) return;
     const msgs = getMessages(conversationId);
     const precis = buildSessionPrecis(String(conv.title || 'New Chat'), msgs, conversationId);
-    db.prepare(`
+    withTransaction(() => db.prepare(`
       INSERT INTO session_precis (
         conversationId, title, precis, summary, bullets_json, topics_json, entities_json, open_threads_json, messageCount, updatedAt
       )
@@ -2190,17 +2492,13 @@ export function refreshConversationPrecisSync(conversationId: string): void {
       JSON.stringify(precis.openThreads),
       msgs.length,
       precis.updatedAt
-    );
+    ));
   } catch {
     // Non-fatal précis sync guard
   }
 }
 
-export function getSessionPrecis(conversationId: string): SessionPrecis | null {
-  const row = db.prepare('SELECT * FROM session_precis WHERE conversationId = ?').get(conversationId) as
-    | Record<string, unknown>
-    | undefined;
-  if (!row) return null;
+function mapSessionPrecisRow(row: Record<string, unknown>): SessionPrecis {
   return {
     conversationId: String(row.conversationId),
     title: String(row.title || 'New Chat'),
@@ -2214,17 +2512,26 @@ export function getSessionPrecis(conversationId: string): SessionPrecis | null {
   };
 }
 
+export function getSessionPrecis(conversationId: string): SessionPrecis | null {
+  const row = db.prepare('SELECT * FROM session_precis WHERE conversationId = ?').get(conversationId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapSessionPrecisRow(row) : null;
+}
+
 export function createConversation(opts?: { id?: string; title?: string; projectId?: string | null }): ConversationSummaryItem {
   const now = new Date().toISOString();
   const id = opts?.id || `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const title = (opts?.title || 'New Chat').trim();
   const projectId = opts?.projectId ?? null;
-  db.prepare(`
-    INSERT INTO conversations (id, title, projectId, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET updatedAt = excluded.updatedAt
-  `).run(id, title, projectId, now, now);
-  refreshConversationPrecisSync(id);
+  withTransaction(() => {
+    db.prepare(`
+      INSERT INTO conversations (id, title, projectId, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET updatedAt = excluded.updatedAt
+    `).run(id, title, projectId, now, now);
+    refreshConversationPrecisSync(id);
+  });
   return {
     id,
     title,
@@ -2238,6 +2545,63 @@ export function createConversation(opts?: { id?: string; title?: string; project
   };
 }
 
+export function pendingChatTitle(id: string): string | undefined {
+  const row = db.prepare('SELECT title FROM conversations WHERE id = ? AND projectId IS NULL').get(id);
+  const title = row?.title;
+  if (typeof title === 'string' && ['New Chat', 'Mark Thread', 'Mark Main', 'Untitled Chat'].includes(title)) return title;
+}
+
+export function renameConversation(id: string, title: string, expectedTitle?: string): ConversationSummaryItem | undefined {
+  // Background naming must not overwrite an explicit rename or reorder recent chats.
+  return withTransaction(() => {
+    const result = expectedTitle === undefined
+      ? db.prepare('UPDATE conversations SET title = ?, updatedAt = ? WHERE id = ?').run(title, new Date().toISOString(), id)
+      : db.prepare('UPDATE conversations SET title = ? WHERE id = ? AND title = ?').run(title, id, expectedTitle);
+    if (!result.changes) return undefined;
+    refreshConversationPrecisSync(id);
+    const row = db.prepare(`
+        SELECT c.id, c.title, c.projectId, c.createdAt, c.updatedAt,
+               p.precis AS cachedPrecis, p.bullets_json AS cachedBullets, p.topics_json AS cachedTopics,
+               p.messageCount AS cachedCount
+        FROM conversations c
+        LEFT JOIN session_precis p ON p.conversationId = c.id
+        WHERE c.id = ?
+      `).get(id) as Record<string, unknown> | undefined;
+    return row ? mapConversationRow(row) : undefined;
+  });
+}
+
+function mapConversationRow(r: Record<string, unknown>): ConversationSummaryItem {
+  const id = String(r.id);
+  let precis = r.cachedPrecis ? String(r.cachedPrecis) : '';
+  let bullets = r.cachedBullets ? parseJsonArray(r.cachedBullets) : [];
+  let topics = r.cachedTopics ? parseJsonArray(r.cachedTopics) : [];
+  let count = r.cachedCount !== null && r.cachedCount !== undefined ? Number(r.cachedCount) : -1;
+  let title = String(r.title || 'New Chat');
+  // Rebuild when the row predates the structured précis (bullets never stored).
+  if (!precis || count < 0 || r.cachedBullets === null || r.cachedBullets === undefined) {
+    const msgs = getMessages(id);
+    const built = buildSessionPrecis(title, msgs, id);
+    title = built.title;
+    precis = built.summary;
+    bullets = built.bullets;
+    topics = built.topics;
+    count = msgs.length;
+    if (count > 0) refreshConversationPrecisSync(id);
+  }
+  return {
+    id,
+    title,
+    projectId: r.projectId ? String(r.projectId) : null,
+    precis,
+    bullets,
+    topics,
+    messageCount: count,
+    updatedAt: String(r.updatedAt),
+    createdAt: String(r.createdAt),
+  };
+}
+
 export function listConversations(includeProjectChats = false): ConversationSummaryItem[] {
   const rows = (includeProjectChats
     ? db.prepare(`
@@ -2246,8 +2610,9 @@ export function listConversations(includeProjectChats = false): ConversationSumm
                p.messageCount AS cachedCount
         FROM conversations c
         LEFT JOIN session_precis p ON p.conversationId = c.id
-        ORDER BY c.updatedAt DESC
-      `).all()
+        ORDER BY c.updatedAt DESC, c.rowid DESC
+        LIMIT ?
+      `).all(MAX_CONVERSATIONS)
     : db.prepare(`
         SELECT c.id, c.title, c.projectId, c.createdAt, c.updatedAt,
                p.precis AS cachedPrecis, p.bullets_json AS cachedBullets, p.topics_json AS cachedTopics,
@@ -2255,45 +2620,24 @@ export function listConversations(includeProjectChats = false): ConversationSumm
         FROM conversations c
         LEFT JOIN session_precis p ON p.conversationId = c.id
         WHERE c.projectId IS NULL
-        ORDER BY c.updatedAt DESC
-      `).all()) as Record<string, unknown>[];
+        ORDER BY c.updatedAt DESC, c.rowid DESC
+        LIMIT ?
+      `).all(MAX_CONVERSATIONS)) as Record<string, unknown>[];
 
-  return rows.map((r) => {
-    const id = String(r.id);
-    let precis = r.cachedPrecis ? String(r.cachedPrecis) : '';
-    let bullets = r.cachedBullets ? parseJsonArray(r.cachedBullets) : [];
-    let topics = r.cachedTopics ? parseJsonArray(r.cachedTopics) : [];
-    let count = r.cachedCount !== null && r.cachedCount !== undefined ? Number(r.cachedCount) : -1;
-    let title = String(r.title || 'New Chat');
-    // Rebuild when the row predates the structured précis (bullets never stored).
-    if (!precis || count < 0 || r.cachedBullets === null || r.cachedBullets === undefined) {
-      const msgs = getMessages(id);
-      const built = buildSessionPrecis(title, msgs, id);
-      title = built.title;
-      precis = built.summary;
-      bullets = built.bullets;
-      topics = built.topics;
-      count = msgs.length;
-      if (count > 0) refreshConversationPrecisSync(id);
-    }
-    return {
-      id,
-      title,
-      projectId: r.projectId ? String(r.projectId) : null,
-      precis,
-      bullets,
-      topics,
-      messageCount: count,
-      updatedAt: String(r.updatedAt),
-      createdAt: String(r.createdAt),
-    };
-  });
+  return rows.map(mapConversationRow);
 }
 
 export function getConversationPrecisIndex(excludeConversationId?: string, limit = 10): SessionPrecis[] {
+  const safeLimit = clampLimit(limit, 10, 100);
+  const rows = (excludeConversationId
+    ? db.prepare('SELECT * FROM session_precis WHERE conversationId <> ? AND messageCount > 0 ORDER BY updatedAt DESC LIMIT ?').all(excludeConversationId, safeLimit)
+    : db.prepare('SELECT * FROM session_precis WHERE messageCount > 0 ORDER BY updatedAt DESC LIMIT ?').all(safeLimit)) as Record<string, unknown>[];
+  if (rows.length > 0) return rows.map(mapSessionPrecisRow);
+  // Legacy DBs whose conversations predate stored précis rows: fall back to
+  // the rebuilding list path (which backfills session_precis as a side effect).
   return listConversations(true)
     .filter((c) => c.id !== excludeConversationId && c.messageCount > 0)
-    .slice(0, Math.max(1, limit))
+    .slice(0, safeLimit)
     .map((c) => getSessionPrecis(c.id) || {
       conversationId: c.id,
       title: c.title,
@@ -2428,7 +2772,7 @@ export function recallSessionMessages(opts: {
 
   return scored
     .sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, Math.max(1, Math.min(8, opts.limit ?? 3)));
+    .slice(0, clampLimit(opts.limit ?? 3, 3, 8));
 }
 
 export function saveMailMessage(mail: MailMessageItem): MailMessageItem {
@@ -2457,7 +2801,7 @@ export function saveMailMessage(mail: MailMessageItem): MailMessageItem {
 }
 
 export function listMailMessages(limit = 50): MailMessageItem[] {
-  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const safeLimit = clampLimit(limit, 50, 200);
   const rows = db
     .prepare('SELECT * FROM mail_messages ORDER BY created_at DESC LIMIT ?')
     .all(safeLimit) as Record<string, unknown>[];
@@ -2465,7 +2809,7 @@ export function listMailMessages(limit = 50): MailMessageItem[] {
     id: String(r.id),
     threadId: String(r.thread_id),
     from: String(r.from_addr),
-    to: JSON.parse(String(r.to_json || '[]')),
+    to: parseJsonArraySafe(r.to_json, 'mail_messages.to_json') as MailMessageItem['to'],
     subject: String(r.subject),
     body: String(r.body),
     status: String(r.status) as MailMessageItem['status'],

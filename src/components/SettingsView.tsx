@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BillingSummary,
   ComputerUseLogEntry,
@@ -9,7 +9,7 @@ import type {
   DailyMemoryExtractResult,
   HandoffBatchResult,
   HandoffRunEntry,
-  LarkCoreStatus,
+  MarkCoreStatus,
   MemoryItem,
   MicroVmExecResult,
   ScheduledTaskItem,
@@ -20,61 +20,75 @@ import type {
   WalletCardData,
 } from '@shared/types';
 import { HugeiconsIcon } from '@hugeicons/react';
+import { loadNotifyPrefs, saveNotifyPrefs, requestBrowserNotificationPermission, type NotifyPrefs } from '../lib/notify';
 import {
   Activity01Icon,
-  ArrowRight01Icon,
   ArrowUpRight01Icon,
-  Brain01Icon,
-  Calendar01Icon,
-  Camera01Icon,
-  ColorsIcon,
+  ComputerIcon,
   ComputerTerminal01Icon,
   CpuIcon,
   CreditCardIcon,
-  Database01Icon,
-  Delete01Icon,
-  Download01Icon,
   Globe02Icon,
-  HelpCircleIcon,
   Key01Icon,
-  LaptopIcon,
+  Layers01Icon,
   LockIcon,
   PlayIcon,
-  Plug01Icon,
-  PlusSignIcon,
-  RefreshIcon,
-  Search01Icon,
-  Shield01Icon,
-  SparklesIcon,
-  UserIcon,
   ZapIcon,
 } from '@hugeicons/core-free-icons';
-import { HarkBackIcon, HarkCloseIcon } from './HarkIcons';
-import { api } from '../lib/api';
+import {
+  MarkBackIcon,
+  MarkCameraIcon,
+  MarkClockIcon,
+  MarkCloseIcon,
+  MarkDataIcon,
+  MarkDeleteIcon,
+  MarkDownloadIcon,
+  MarkForwardChevronIcon,
+  MarkInfoIcon,
+  MarkPlugIcon,
+  MarkPlusIcon,
+  MarkRefreshIcon,
+  MarkSearchIcon,
+  MarkSecurityIcon,
+  MarkSparkleIcon,
+  MarkThemeIcon,
+  MarkUserIcon,
+} from './MarkIcons';
+import { TOKENHARBOR_PROVIDER_PRESET } from '@shared/types';
+import { fixedWallpaperTheme } from '@shared/wallpaper';
+import { api, type SpotifyStatus } from '../lib/api';
 import { setPerfTier, usePerf } from '../lib/perf';
 import { HostControlConfirmModal } from './ComputerUseModal';
-import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordionTrigger } from './liquid-glass/glass-accordion';
-import { GlassActionButton } from './liquid-glass/glass-action-button';
-import { GlassBadge } from './liquid-glass/glass-badge';
-import { GlassButton } from './liquid-glass/glass-button';
-import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
-import { GlassCard } from './liquid-glass/glass-card';
-import { GlassDateReel } from './liquid-glass/glass-date-reel';
-import { GlassInput } from './liquid-glass/glass-input';
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './ui/fields';
+import { ActionButton } from './ui/Button';
+import { Badge } from './ui/Button';
+import { Button } from './ui/Button';
+import { ButtonGroup, ButtonGroupItem } from './ui/Button';
+import { Card } from './ui/overlays';
+import { DateReel } from './ui/fields';
+import { Input } from './ui/fields';
 import {
-  GlassPopover,
-  GlassPopoverContent,
-  GlassPopoverDescription,
-  GlassPopoverTitle,
-  GlassPopoverTrigger,
-} from './liquid-glass/glass-popover';
-import { GlassSelect } from './liquid-glass/glass-select';
-import { GlassSlideToConfirm } from './liquid-glass/glass-slide-to-confirm';
-import { GlassTabs } from './liquid-glass/glass-tabs';
-import { toast } from './liquid-glass/glass-toast';
-import { Checkbox } from './liquid-glass/controls/Checkbox';
-import { RangeSlider } from './liquid-glass/controls/RangeSlider';
-import { Switch } from './liquid-glass/controls/Switch';
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
+} from './ui/overlays';
+import { Select } from './ui/fields';
+import { SlideToConfirm } from './ui/fields';
+import { Tabs } from './ui/fields';
+import { toast } from './ui/overlays';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from './ui/overlays';
+import { Checkbox } from './ui/fields';
+import { RangeSlider } from './ui/fields';
+import { Switch } from './ui/fields';
 
 export type SettingsSection =
   | 'hub'
@@ -106,7 +120,7 @@ interface SettingsViewProps {
   onToggleConnector: (id: string, connected: boolean) => Promise<void>;
   onCreateScheduledTask: (p: { name: string; prompt: string; scheduleDescribe?: string }) => Promise<void>;
   onToggleScheduledTask: (id: string, enabled: boolean) => Promise<void>;
-  onRunScheduledTask: (id: string) => Promise<void>;
+  onRunScheduledTask: (id: string) => Promise<boolean>;
   onUpdateWallet: (patch: Partial<WalletCardData>) => Promise<void>;
   onTopupWallet: (dollars: number) => Promise<void>;
   onRedeemRewards: () => Promise<void>;
@@ -138,22 +152,22 @@ const SettingsRow: React.FC<{
         : undefined
     }
     data-testid={testId}
-    className={`flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors ${
+    className={`flex min-h-14 w-full items-center justify-between gap-3 px-5 py-2 text-left transition-colors ${
       onClick ? 'hover:bg-[var(--hover-wash)] cursor-pointer' : 'cursor-default'
     }`}
   >
-    <div className="flex items-center gap-3 min-w-0">
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-[var(--fill-tertiary)] text-[var(--text-primary)]">
+    <div className="flex min-w-0 flex-1 items-center gap-3">
+      <span className="flex size-5 shrink-0 items-center justify-center text-[var(--text-80)]">
         {icon}
       </span>
       <div className="min-w-0">
-        <div className="text-[14px] font-medium text-[var(--text-primary)]">{title}</div>
-        {subtitle && <div className="truncate text-[12px] text-[var(--text-secondary)]">{subtitle}</div>}
+        <div className="text-[15px] leading-5 font-medium text-[var(--text-primary)]">{title}</div>
+        {subtitle && <div className="truncate text-[12px] leading-[17px] text-[var(--text-60)]" title={subtitle}>{subtitle}</div>}
       </div>
     </div>
     <div className="flex items-center gap-2 shrink-0 text-[var(--text-secondary)]">
       {trailing}
-      {onClick && !trailing && <HugeiconsIcon icon={ArrowRight01Icon} className="size-4 opacity-60" />}
+      {onClick && !trailing && <MarkForwardChevronIcon className="size-4 opacity-60" />}
     </div>
   </div>
 );
@@ -207,10 +221,149 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteMemory,
 }) => {
   const perfProfile = usePerf();
+  const fixedAppearance = fixedWallpaperTheme(preferences.wallpaperMode);
+  const appearance = fixedAppearance ?? preferences.theme;
+  const liveSky = preferences.wallpaperMode === 'sky' || preferences.wallpaperMode === 'sky-night';
+  const [pendingSolarHour, setPendingSolarHour] = useState<number | null>();
+  const solarHour = pendingSolarHour === undefined ? preferences.skySimHour : pendingSolarHour;
+  const solarSave = useRef(Promise.resolve());
+  const latestSolarSave = useRef(0);
+
+  const saveSolarPreview = (hour: number | null, resetWeather = false) => {
+    if (!resetWeather && hour === solarHour) return;
+    setPendingSolarHour(hour);
+    const request = ++latestSolarSave.current;
+    // Reflect the native range input immediately; save only the latest
+    // queued position so a slower response cannot undo a later adjustment.
+    solarSave.current = solarSave.current.then(async () => {
+      if (!resetWeather && request !== latestSolarSave.current) return;
+      try {
+        await onUpdatePreferences({
+          skySimHour: hour,
+          ...(resetWeather ? { skySimWmoCode: null, skySimCloud: null } : {}),
+        });
+      } catch {
+        if (request === latestSolarSave.current) toast.error('Could not update the sky preview.');
+      } finally {
+        if (request === latestSolarSave.current) setPendingSolarHour(undefined);
+      }
+    });
+  };
   const [accountQuery, setAccountQuery] = useState('');
   const [connectorsTab, setConnectorsTab] = useState<'connected' | 'suggested'>(
     connectors.some((c) => c.connected) ? 'connected' : 'suggested'
   );
+  const [spotifyStatus, setSpotifyStatus] = useState<SpotifyStatus | null>(null);
+  const [spotifyLoading, setSpotifyLoading] = useState(false);
+  const [spotifyBusy, setSpotifyBusy] = useState(false);
+  const [spotifyError, setSpotifyError] = useState('');
+
+  const spotifyRefreshInFlight = useRef(false);
+  const spotifyBusyRef = useRef(false);
+  const spotifyStatusSeq = useRef(0);
+  const refreshSpotifyStatus = useCallback(async () => {
+    if (spotifyRefreshInFlight.current || spotifyBusyRef.current) return null;
+    const seq = ++spotifyStatusSeq.current;
+    spotifyRefreshInFlight.current = true;
+    setSpotifyLoading(true);
+    try {
+      const res = await api.getSpotifyStatus();
+      if (seq !== spotifyStatusSeq.current) return null;
+      setSpotifyStatus(res);
+      setSpotifyError(res.error ?? '');
+      return res;
+    } catch (err) {
+      if (seq !== spotifyStatusSeq.current) return null;
+      setSpotifyError(err instanceof Error ? err.message : 'Could not check Spotify desktop.');
+      return null;
+    } finally {
+      spotifyRefreshInFlight.current = false;
+      setSpotifyLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'connected-accounts' && section !== 'hub') return;
+    void refreshSpotifyStatus();
+  }, [section, refreshSpotifyStatus]);
+
+  // Recheck silently on return (e.g. after launching Spotify desktop and
+  // alt-tabbing back) so an unavailable row recovers without navigating away.
+  useEffect(() => {
+    if (section !== 'connected-accounts' && section !== 'hub') return;
+    const recheck = () => {
+      if (spotifyBusyRef.current) return;
+      if (document.visibilityState === 'visible') void refreshSpotifyStatus();
+    };
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, [section, refreshSpotifyStatus]);
+
+  const handleSpotifyConnect = async () => {
+    if (spotifyBusyRef.current) return;
+    const seq = ++spotifyStatusSeq.current;
+    spotifyBusyRef.current = true;
+    setSpotifyBusy(true);
+    setSpotifyError('');
+    try {
+      const res = await api.connectSpotify();
+      if (seq !== spotifyStatusSeq.current) return;
+      setSpotifyStatus(res);
+      if (res.error) {
+        setSpotifyError(res.error);
+      } else if (res.connected) {
+        toast.success('Spotify desktop connected');
+      }
+    } catch (err) {
+      if (seq !== spotifyStatusSeq.current) return;
+      setSpotifyError(err instanceof Error ? err.message : 'Could not connect Spotify desktop.');
+      try {
+        const recheckSeq = ++spotifyStatusSeq.current;
+        const fresh = await api.getSpotifyStatus();
+        if (recheckSeq === spotifyStatusSeq.current) setSpotifyStatus(fresh);
+      } catch {
+        // Keep the action error and last known status if the recheck fails.
+      }
+    } finally {
+      spotifyBusyRef.current = false;
+      setSpotifyBusy(false);
+    }
+  };
+
+  const handleSpotifyDisconnect = async () => {
+    if (spotifyBusyRef.current) return;
+    const seq = ++spotifyStatusSeq.current;
+    spotifyBusyRef.current = true;
+    setSpotifyBusy(true);
+    setSpotifyError('');
+    try {
+      const res = await api.disconnectSpotify();
+      if (seq !== spotifyStatusSeq.current) return;
+      setSpotifyStatus(res);
+      if (res.error) {
+        setSpotifyError(res.error);
+      } else if (!res.connected) {
+        toast.success('Spotify disconnected');
+      }
+    } catch (err) {
+      if (seq !== spotifyStatusSeq.current) return;
+      setSpotifyError(err instanceof Error ? err.message : 'Could not disconnect Spotify desktop.');
+      try {
+        const recheckSeq = ++spotifyStatusSeq.current;
+        const fresh = await api.getSpotifyStatus();
+        if (recheckSeq === spotifyStatusSeq.current) setSpotifyStatus(fresh);
+      } catch {
+        // Keep the action error and last known status if the recheck fails.
+      }
+    } finally {
+      spotifyBusyRef.current = false;
+      setSpotifyBusy(false);
+    }
+  };
   const [newTaskName, setNewTaskName] = useState('');
   const [newTaskPrompt, setNewTaskPrompt] = useState('');
   const [newTaskSchedule, setNewTaskSchedule] = useState('Every day at 9:00 AM');
@@ -232,7 +385,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showOauthImport, setShowOauthImport] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthError, setOauthError] = useState('');
-  const [larkEngineStatus, setLarkEngineStatus] = useState<LarkCoreStatus | null>(null);
+  const [markEngineStatus, setMarkEngineStatus] = useState<MarkCoreStatus | null>(null);
   const [extractingMemories, setExtractingMemories] = useState(false);
   const [dailyExtractResult, setDailyExtractResult] = useState<DailyMemoryExtractResult | null>(null);
   const [memoryError, setMemoryError] = useState('');
@@ -240,6 +393,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [profileLines, setProfileLines] = useState<string[]>([]);
   const [consolidating, setConsolidating] = useState(false);
+  const [dreamLast, setDreamLast] = useState<{ id: string; ranAt: string; applied?: { memories: number; panels: number; followups: number; briefing: number } } | null>(null);
+  const [dreamRunning, setDreamRunning] = useState(false);
+  const [dreamError, setDreamError] = useState('');
+  const [autonomyEnabled, setAutonomyEnabled] = useState(true);
+  const [notifyPrefs, setNotifyPrefs] = useState<NotifyPrefs>(() => loadNotifyPrefs());
   const [recallQuery, setRecallQuery] = useState('');
   const [recallLoading, setRecallLoading] = useState(false);
   const [recallResults, setRecallResults] = useState<
@@ -266,9 +424,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     gemini: preferences.apiKeys.gemini || '',
     openai: preferences.apiKeys.openai || '',
     anthropic: preferences.apiKeys.anthropic || '',
+    custom: preferences.apiKeys.custom || '',
   });
+  const [customProviderDraft, setCustomProviderDraft] = useState({
+    name: preferences.customProvider?.name || TOKENHARBOR_PROVIDER_PRESET.name,
+    baseUrl: preferences.customProvider?.baseUrl || TOKENHARBOR_PROVIDER_PRESET.baseUrl,
+    keyEnv: preferences.customProvider?.keyEnv || TOKENHARBOR_PROVIDER_PRESET.keyEnv,
+    model: preferences.customProvider?.model || TOKENHARBOR_PROVIDER_PRESET.model,
+  });
+  const [customProviderStatus, setCustomProviderStatus] = useState<Awaited<ReturnType<typeof api.getCustomProviderStatus>> | null>(null);
+  const [customProviderTestBusy, setCustomProviderTestBusy] = useState(false);
+  const [customProviderTestResult, setCustomProviderTestResult] = useState('');
+  const [customProviderTestError, setCustomProviderTestError] = useState('');
 
-  // Computer Use, Browser CDP & Micro-VM state
+  // Computer Use, Browser & Micro-VM state
   const [computerUseStatus, setComputerUseStatus] = useState<ComputerUseStatus | null>(null);
   const [computerUseLogs, setComputerUseLogs] = useState<ComputerUseLogEntry[]>([]);
   const [vmScreenshot, setVmScreenshot] = useState<string | null>(null);
@@ -276,8 +445,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [vmExecResult, setVmExecResult] = useState<MicroVmExecResult | null>(null);
   const [vmBusy, setVmBusy] = useState(false);
   const [cdpUrlInput, setCdpUrlInput] = useState(preferences.connectedBrowserCdpUrl || 'http://127.0.0.1:9222');
+  const browserEngine = preferences.browserEngine ?? 'mark';
+  const isMarkBrowserEngine = browserEngine === 'mark';
   const [browserBusy, setBrowserBusy] = useState(false);
+  const [zenSyncBusy, setZenSyncBusy] = useState(false);
+  const [zenSyncedCount, setZenSyncedCount] = useState<number | null>(null);
   const [hostConfirmOpen, setHostConfirmOpen] = useState(false);
+  const [fullAccessConfirmOpen, setFullAccessConfirmOpen] = useState(false);
   const [computerUseError, setComputerUseError] = useState('');
 
   // Vault Secrets & Saved Cards (Wallet)
@@ -335,6 +509,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       .catch(() => {
         if (active) setProfileLines([]);
       });
+    api
+      .getDreamLast()
+      .then((res) => {
+        if (active) setDreamLast(res.run || null);
+      })
+      .catch(() => {});
+    api
+      .getAutonomySettings()
+      .then((res) => {
+        if (active) setAutonomyEnabled(res.settings?.dream?.enabled ?? true);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -366,18 +552,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         .catch(() => setAgyStatus({ authenticated: false, models: [] }));
     };
     loadAgy();
+    api.getCustomProviderStatus().then((d) => setCustomProviderStatus(d)).catch(() => {});
 
     let active = true;
-    const pollLarkCore = () => {
+    const pollMarkCore = () => {
       api
-        .getLarkEngineStatus()
+        .getMarkEngineStatus()
         .then((d) => {
-          if (active) setLarkEngineStatus(d);
+          if (active) setMarkEngineStatus(d);
         })
         .catch(() => {
           if (active) {
-            setLarkEngineStatus({
-              engine: 'lark-core',
+            setMarkEngineStatus({
+              engine: 'mark-core',
               vendor: 'Anvaya.sh',
               available: false,
               headless: true,
@@ -386,9 +573,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           }
         });
     };
-    pollLarkCore();
+    pollMarkCore();
     const timer = setInterval(() => {
-      pollLarkCore();
+      pollMarkCore();
       if (active) loadAgy();
     }, 5000);
     return () => {
@@ -490,43 +677,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (section === 'plans') {
     return (
-      <div className="lark-scroll fixed inset-0 z-40 overflow-y-auto px-4 pt-20 pb-16" data-testid="plans-view">
+      <div className="mark-scroll fixed inset-0 z-40 overflow-y-auto px-4 pt-20 pb-16" data-testid="plans-view">
         <div className="mx-auto max-w-[920px]">
           <div className="mb-8 flex items-center justify-between gap-2">
-            <GlassButton
+            <Button
               type="button"
               size="md"
               material="clear"
-              icon={<HarkBackIcon size={16} />}
+              icon={<MarkBackIcon size={16} />}
               iconPosition="start"
               onClick={() => onNavigate('hub')}
             >
               Settings
-            </GlassButton>
-            <GlassButton
+            </Button>
+            <Button
               type="button"
               size="md"
               material="clear"
               className="w-10 !px-0"
               aria-label="Close Plans"
-              icon={<HarkCloseIcon size={15} />}
+              icon={<MarkCloseIcon size={15} />}
               onClick={onClose}
             />
           </div>
 
           <h1
-            className="text-center text-[38px] font-normal tracking-tight text-[var(--text-primary)] mb-8"
+            className="text-center text-[44px] font-normal tracking-tight text-[var(--text-primary)] mb-8"
             style={{ fontFamily: 'var(--font-serif)' }}
           >
-            Choose your Lark plan
+            Choose your Mark plan
           </h1>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="rounded-[24px] border border-[var(--stroke-primary)] glass-panel p-6 flex flex-col justify-between">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] surface-panel p-6 flex flex-col justify-between">
               <div>
-                <div className="text-[22px] font-medium text-[var(--text-primary)]">lark pro</div>
-                <div className="mt-2 text-[28px] font-semibold tabular-nums text-[var(--text-primary)]">
-                  $20<span className="text-[13px] font-normal text-[var(--text-secondary)]"> / mo</span>
+                <div className="text-[34px] leading-none text-[var(--text-primary)]" style={{ fontFamily: 'var(--font-serif)' }}>
+                  mark <span className="italic text-[var(--text-secondary)]">pro</span>
+                </div>
+                <div className="mt-3 flex items-baseline gap-1 text-[var(--text-primary)]" style={{ fontFamily: 'var(--font-serif)' }}>
+                  <span className="text-[20px] text-[var(--text-secondary)]">$</span>
+                  <span className="text-[44px] leading-none">20</span>
+                  <span className="text-[15px] text-[var(--text-secondary)]">/ month</span>
                 </div>
                 <ul className="mt-5 space-y-2.5 text-[13px] text-[var(--text-secondary)]">
                   <li>· Full Generative UI chat &amp; Home panels</li>
@@ -534,26 +725,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <li>· Unlimited Projects &amp; live Pages</li>
                 </ul>
               </div>
-              <GlassButton
+              <Button
                 type="button"
                 size="lg"
                 material={billing.plan === 'pro' ? 'clear' : 'tinted'}
-                className={`mt-6 w-full ${billing.plan === 'pro' ? '' : 'bg-[#3291FF] text-white'}`}
+                className={`mt-6 w-full ${billing.plan === 'pro' ? '' : 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'}`}
                 disabled={billing.plan === 'pro'}
                 onClick={() => onSwitchPlan('pro')}
               >
                 {billing.plan === 'pro' ? 'Current plan' : 'Switch to pro'}
-              </GlassButton>
+              </Button>
             </div>
 
-            <div className="rounded-[24px] border border-[var(--stroke-primary)] glass-panel p-6 flex flex-col justify-between">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] surface-panel p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[22px] font-medium text-[var(--text-primary)]">lark pro²</span>
-                  <GlassBadge dotColor="#3291FF">Top</GlassBadge>
+                  <span className="text-[34px] leading-none text-[var(--text-primary)]" style={{ fontFamily: 'var(--font-serif)' }}>
+                    mark <span className="italic text-[var(--text-secondary)]">pro</span><sup className="text-[16px]">2</sup>
+                  </span>
                 </div>
-                <div className="mt-2 text-[28px] font-semibold tabular-nums text-[var(--text-primary)]">
-                  $100<span className="text-[13px] font-normal text-[var(--text-secondary)]"> / mo</span>
+                <span className="mt-3 inline-flex w-fit rounded-full bg-[var(--fill-primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--fill-primary-on)]">5× more usage</span>
+                <div className="mt-3 flex items-baseline gap-1 text-[var(--text-primary)]" style={{ fontFamily: 'var(--font-serif)' }}>
+                  <span className="text-[20px] text-[var(--text-secondary)]">$</span>
+                  <span className="text-[44px] leading-none">100</span>
+                  <span className="text-[15px] text-[var(--text-secondary)]">/ month</span>
                 </div>
                 <ul className="mt-5 space-y-2.5 text-[13px] text-[var(--text-secondary)]">
                   <li>· 5× capacity &amp; priority model routing</li>
@@ -561,23 +756,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <li>· Multi-step parallel research swarms</li>
                 </ul>
               </div>
-              <GlassButton
+              <Button
                 type="button"
                 size="lg"
                 material={billing.plan === 'pro2' ? 'clear' : 'tinted'}
-                className={`mt-6 w-full ${billing.plan === 'pro2' ? '' : 'bg-[#3291FF] text-white'}`}
+                className={`mt-6 w-full ${billing.plan === 'pro2' ? '' : 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'}`}
                 disabled={billing.plan === 'pro2'}
                 onClick={() => onSwitchPlan('pro2')}
               >
                 {billing.plan === 'pro2' ? 'Current plan' : 'Upgrade to pro²'}
-              </GlassButton>
+              </Button>
             </div>
 
-            <div className="rounded-[24px] border border-[var(--stroke-primary)] glass-panel p-6 flex flex-col justify-between">
+            <div className="rounded-[24px] border border-[var(--stroke-primary)] surface-panel p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[22px] font-medium text-[var(--text-primary)]">lark pro³</span>
-                  <GlassTabs<'10x' | '20x'>
+                  <span className="text-[34px] leading-none text-[var(--text-primary)]" style={{ fontFamily: 'var(--font-serif)' }}>
+                    mark <span className="italic text-[var(--text-secondary)]">pro</span><sup className="text-[16px]">3</sup>
+                  </span>
+                  <Tabs<'10x' | '20x'>
                     aria-label="Pro3 multiplier"
                     size="sm"
                     value={pro3Mult}
@@ -588,9 +785,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ]}
                   />
                 </div>
-                <div className="mt-2 text-[28px] font-semibold tabular-nums text-[var(--text-primary)]">
-                  {pro3Mult === '20x' ? '$400' : '$200'}
-                  <span className="text-[13px] font-normal text-[var(--text-secondary)]"> / mo</span>
+                <span className="mt-3 inline-flex w-fit rounded-full bg-[var(--fill-primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--fill-primary-on)]">{pro3Mult === '20x' ? '20×' : '10×'} more usage</span>
+                <div className="mt-3 flex items-baseline gap-1 text-[var(--text-primary)]" style={{ fontFamily: 'var(--font-serif)' }}>
+                  <span className="text-[20px] text-[var(--text-secondary)]">$</span>
+                  <span className="text-[44px] leading-none">{pro3Mult === '20x' ? '400' : '200'}</span>
+                  <span className="text-[15px] text-[var(--text-secondary)]">/ month</span>
                 </div>
                 <ul className="mt-5 space-y-2.5 text-[13px] text-[var(--text-secondary)]">
                   <li>· {pro3Mult === '20x' ? '20×' : '10×'} sustained throughput ceiling</li>
@@ -598,16 +797,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <li>· Custom domains &amp; full organization memory</li>
                 </ul>
               </div>
-              <GlassButton
+              <Button
                 type="button"
                 size="lg"
                 material={billing.plan === 'pro3' ? 'clear' : 'tinted'}
-                className={`mt-6 w-full ${billing.plan === 'pro3' ? '' : 'bg-[#3291FF] text-white'}`}
+                className={`mt-6 w-full ${billing.plan === 'pro3' ? '' : 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]'}`}
                 disabled={billing.plan === 'pro3'}
                 onClick={() => onSwitchPlan('pro3', pro3Mult)}
               >
                 {billing.plan === 'pro3' ? 'Current plan' : 'Upgrade to pro³'}
-              </GlassButton>
+              </Button>
             </div>
           </div>
         </div>
@@ -615,147 +814,172 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     );
   }
 
-  const connectedList = connectors.filter((c) => c.connected);
-  const suggestedList = connectors.filter(
+  // Spotify pairs with the local desktop app via /api/spotify/*, not the
+  // generic connector toggle, so it is excluded here and rendered separately.
+  const genericConnectors = connectors.filter((c) => c.id !== 'spotify');
+  const connectedList = genericConnectors.filter((c) => c.connected);
+  const suggestedList = genericConnectors.filter(
     (c) =>
       !c.connected &&
       (!accountQuery.trim() ||
         c.name.toLowerCase().includes(accountQuery.toLowerCase()) ||
         c.description.toLowerCase().includes(accountQuery.toLowerCase()))
   );
+  const spotifyConnector = connectors.find((c) => c.id === 'spotify');
+  const spotifyConnectedCount = spotifyStatus?.connected ? 1 : 0;
+  const spotifyVisibleError = spotifyError || spotifyStatus?.error || '';
+  const spotifyMatchesQuery =
+    !accountQuery.trim() || 'spotify media desktop'.includes(accountQuery.trim().toLowerCase());
+  const spotifyStatusText =
+    spotifyLoading && !spotifyStatus
+      ? 'Checking Spotify desktop…'
+      : !spotifyStatus
+        ? 'Couldn’t check Spotify desktop.'
+        : spotifyStatus.connected
+          ? spotifyStatus.available
+            ? 'Connected · Spotify desktop is running on this computer'
+            : 'Connected · Spotify desktop is offline — open Spotify desktop on this computer'
+          : spotifyStatus.available
+            ? 'Spotify desktop is running · connect Mark to pair with it locally'
+            : 'Open Spotify desktop on this computer, then connect';
 
   return (
-    <div className="lark-scroll fixed inset-0 z-40 overflow-y-auto px-4 pt-20 pb-20" data-testid="settings-view">
-      <div className="mx-auto max-w-[620px]">
-        {/* Header Bar (40px md row) */}
-        <div className="mb-5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            {section !== 'hub' ? (
-              <GlassButton
-                type="button"
-                size="md"
-                material="clear"
-                icon={<HarkBackIcon size={16} />}
-                iconPosition="start"
-                onClick={() => onNavigate('hub')}
-              >
-                Settings
-              </GlassButton>
-            ) : (
-              <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">Settings</h1>
-            )}
-          </div>
-          <GlassButton
-            type="button"
-            size="md"
+    <div className="mark-scroll fixed inset-0 z-40 overflow-y-auto px-4 pt-20 pb-20" data-testid="settings-view">
+      <div className={`mx-auto ${section === 'hub' ? 'max-w-[548px]' : 'max-w-[620px]'}`}>
+        <div className={`flex items-center justify-between gap-3 ${section === 'hub' ? 'surface-panel rounded-t-[24px] px-5 pt-5 pb-4' : 'mb-5'}`}>
+          {section === 'hub' ? (
+            <div className="flex min-w-0 items-center gap-3">
+              <div aria-hidden="true" className="flex size-12 shrink-0 items-center justify-center rounded-full bg-[var(--fill-primary)] pt-1 font-[family-name:var(--font-serif)] text-[21px] tracking-tight text-[var(--fill-primary-on)]">
+                {(preferences.avatarText || preferences.name || 'M').slice(0, 2)}
+              </div>
+              <div className="min-w-0">
+                <h1 className="truncate text-[28px] font-medium leading-8 tracking-tight" title={preferences.name}>
+                  <span className="sr-only">Settings for </span>{preferences.name || 'Profile'}
+                </h1>
+                {preferences.email && (
+                  <div className="truncate text-[13px] leading-5 text-[var(--text-60)]" title={preferences.email}>{preferences.email}</div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <Button
+              size="md"
+              material="clear"
+              icon={<MarkBackIcon size={16} />}
+              iconPosition="start"
+              onClick={() => onNavigate('hub')}
+            >
+              Settings
+            </Button>
+          )}
+          <Button
+            size="lg"
             material="clear"
-            className="w-10 !px-0"
+            className="w-12 !px-0"
             onClick={onClose}
             aria-label="Back to Chat"
-            icon={<HarkCloseIcon size={15} />}
+            icon={<MarkCloseIcon size={16} />}
           />
         </div>
 
         {/* HUB */}
         {section === 'hub' && (
           <div className="space-y-4">
-            <GlassCard className="rounded-[22px] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[15px] font-semibold text-[var(--text-primary)]">{billing.planLabel}</div>
-                  <div className="text-[12px] text-[var(--text-secondary)]">
-                    Resets in {billing.resetsInDays}d {billing.resetsInHours}h · {billing.usedCredits} / {billing.totalCredits} credits
+            <div className="surface-panel rounded-b-[24px] px-5 pb-5">
+              <div className="flex items-center justify-between gap-3 border-t border-[var(--stroke-secondary)] pt-4">
+                <div className="min-w-0">
+                  <div className="font-[family-name:var(--font-serif)] text-[24px] leading-7 tracking-tight">
+                    {billing.planLabel.startsWith('mark ') ? (
+                      <>mark <span className="italic text-[var(--text-70)]">{billing.planLabel.slice(5)}</span></>
+                    ) : billing.planLabel}
+                  </div>
+                  <div className="text-[12px] tabular-nums text-[var(--text-60)]">
+                    {billing.usedCredits} / {billing.totalCredits} credits · {billing.usagePercent}% used
                   </div>
                 </div>
-                <GlassButton
-                  type="button"
-                  size="md"
-                  material="tinted"
-                  className="bg-[#3291FF] text-white"
-                  onClick={() => onNavigate('plans')}
-                >
+                <Button size="md" material="tinted" onClick={() => onNavigate('plans')}>
                   Upgrade
-                </GlassButton>
+                </Button>
               </div>
-              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[var(--fill-tertiary)]">
+              <div className="mt-3 h-1 overflow-hidden rounded-full bg-[var(--text-10)]">
                 <div
-                  className="h-full rounded-full bg-[var(--fill-primary)] transition-all"
-                  style={{ width: `${Math.max(4, billing.usagePercent)}%` }}
+                  className="h-full rounded-full bg-[var(--fill-primary)]"
+                  style={{ width: `${Math.min(100, Math.max(0, billing.usagePercent))}%` }}
                 />
               </div>
-              <div className="mt-1.5 flex justify-between text-[11.5px] text-[var(--text-secondary)]">
-                <span>{billing.usagePercent}% used</span>
+              <div className="mt-2 flex flex-wrap justify-between gap-x-3 text-[12px] text-[var(--text-60)]">
+                <span>Resets in {billing.resetsInDays}d {billing.resetsInHours}h</span>
                 <span>Active cycle · Auto-renew</span>
               </div>
-            </GlassCard>
+            </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
+            <div className="rounded-[20px] surface-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
               <SettingsRow
-                icon={<HugeiconsIcon icon={UserIcon} className="size-4" />}
+                icon={<MarkUserIcon size={16} />}
                 title="Profile & Identity"
-                subtitle={`${preferences.name} · ${preferences.location}`}
+                subtitle={preferences.location}
                 onClick={() => onNavigate('profile')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={Calendar01Icon} className="size-4" />}
+                icon={<MarkClockIcon size={16} />}
                 title="Scheduled Tasks"
                 subtitle={`${scheduledTasks.filter((t) => t.enabled).length} active automations`}
                 onClick={() => onNavigate('scheduled-tasks')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={Plug01Icon} className="size-4" />}
+                icon={<MarkPlugIcon size={16} />}
                 title="Connected Accounts"
-                subtitle={`${connectedList.length} connected · ${connectors.length - connectedList.length} suggested`}
+                subtitle={`${connectedList.length + spotifyConnectedCount} connected · ${Math.max(0, connectors.length - connectedList.length - spotifyConnectedCount)} suggested`}
                 onClick={() => onNavigate('connected-accounts')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={CreditCardIcon} className="size-4" />}
-                title="Wallet & Lark Card"
+                icon={<HugeiconsIcon icon={CreditCardIcon} size={16} strokeWidth={2.5} />}
+                title="Wallet & Mark Card"
                 subtitle={`•••• ${wallet.last4} · Balance $${(wallet.balanceCents / 100).toFixed(2)}`}
                 onClick={() => onNavigate('wallet')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={Brain01Icon} className="size-4" />}
+                icon={<HugeiconsIcon icon={Layers01Icon} size={16} strokeWidth={2.5} />}
                 title="Memory"
                 subtitle={`${memories.filter((m) => m.status === 'accepted').length} facts · ${memories.filter((m) => m.status === 'pending').length} pending review`}
                 onClick={() => onNavigate('memory')}
               />
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
+            <div className="rounded-[20px] surface-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
               <SettingsRow
-                icon={<HugeiconsIcon icon={SparklesIcon} className="size-4" />}
-                title="Lark Soul & Personality"
+                icon={<MarkSparkleIcon size={16} />}
+                title="Mark Soul & Personality"
                 subtitle="System prompt, tone, and executive style"
                 onClick={() => onNavigate('soul')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={Key01Icon} className="size-4" />}
+                icon={<HugeiconsIcon icon={Key01Icon} size={16} strokeWidth={2.5} />}
                 title="API Keys & Models"
                 subtitle={`Active: ${preferences.activeProvider} (${preferences.activeModel})`}
                 onClick={() => onNavigate('api-keys')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={LaptopIcon} className="size-4" />}
+                icon={<HugeiconsIcon icon={ComputerIcon} size={16} strokeWidth={2.5} />}
                 title="Computer Use, Browser & Micro-VM"
                 subtitle={`Mode: ${preferences.computerUseMode || 'microvm'} · Host Control ${preferences.hostControlAllowed ? 'Enabled' : 'Off'}`}
                 testId="settings-computer-use-row"
                 onClick={() => onNavigate('computer-use')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={ColorsIcon} className="size-4" />}
+                icon={<MarkThemeIcon size={16} />}
                 title="Theme"
-                subtitle={preferences.theme.charAt(0).toUpperCase() + preferences.theme.slice(1)}
+                subtitle={appearance.charAt(0).toUpperCase() + appearance.slice(1)}
                 onClick={() => onNavigate('theme')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={Database01Icon} className="size-4" />}
+                icon={<MarkDataIcon size={16} />}
                 title="Data & Export"
                 subtitle="Download archive of threads, pages, and memory"
                 onClick={() => onNavigate('data')}
               />
               <SettingsRow
-                icon={<HugeiconsIcon icon={Shield01Icon} className="size-4" />}
+                icon={<MarkSecurityIcon size={16} />}
                 title="Security & Project Lock"
                 subtitle="Manage workspace PIN & active sessions"
                 onClick={() => onNavigate('security')}
@@ -768,47 +992,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {section === 'theme' && (
           <div className="space-y-4">
             <h2 className="px-1 text-[20px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">Theme</h2>
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
-              {(
-                [
-                  { id: 'auto', label: 'Auto' },
-                  { id: 'system', label: 'System' },
-                  { id: 'dark', label: 'Dark' },
-                  { id: 'light', label: 'Light' },
-                ] as const
-              ).map((opt) => {
-                const selected = preferences.theme === opt.id;
-                return (
-                  <div
-                    key={opt.id}
-                    role="radio"
-                    tabIndex={0}
-                    aria-checked={selected}
-                    onClick={() => onUpdatePreferences({ theme: opt.id as ThemePreference })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void onUpdatePreferences({ theme: opt.id as ThemePreference });
-                      }
-                    }}
-                    data-testid={`theme-option-${opt.id}`}
-                    className="flex h-[56px] w-full items-center justify-between px-4 hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
-                  >
-                    <span className="text-[14.5px] font-normal text-[var(--text-primary)]">{opt.label}</span>
-                    <Checkbox
-                      checked={selected}
-                      label=""
-                      shape="circle"
-                      size="sm"
-                      color="#3291FF"
-                      onChange={() => onUpdatePreferences({ theme: opt.id as ThemePreference })}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3">
               <div className="flex items-center justify-between gap-2" data-testid="grain-toggle-btn">
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">Backdrop &amp; Granular Finish</div>
@@ -816,35 +1000,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <Switch
                   checked={preferences.grainOverlay ?? true}
-                  label=""
+                  aria-label="Backdrop and granular finish"
                   onChange={(next) => onUpdatePreferences({ grainOverlay: next })}
                   size="md"
-                  color="#3291FF"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {(
                   [
-                    { id: 'ambient', label: 'Default (Black Hole & Alpine)', desc: 'Black Hole (Dark) / Etched Alpine (Light)' },
-                    { id: 'kerr', label: 'Deep Space & Luminous', desc: 'Nebula (Dark) / Luminous Black Hole (Light)' },
+                    { id: 'mountain', label: 'Mountain', desc: 'Etched alpine landscape · Light' },
                     { id: 'twilight', label: 'Twilight Horizon', desc: 'Diffused dusk mist artwork' },
-                    { id: 'sky', label: 'Live Sky', desc: 'Real-time WebGL solar/lunar' },
+                    { id: 'sky', label: 'Live Sky', desc: 'Local sun, sky and weather' },
+                    { id: 'sky-night', label: 'Live Sky at Night', desc: 'Stars, moonlight and drifting clouds' },
                   ] as const
                 ).map((wp) => {
-                  const selected = (preferences.wallpaperMode || 'ambient') === wp.id;
+                  const selected = preferences.wallpaperMode === wp.id;
                   return (
-                    <div
+                    <button
                       key={wp.id}
-                      role="button"
-                      tabIndex={0}
+                      type="button"
+                      aria-pressed={selected}
                       onClick={() => onUpdatePreferences({ wallpaperMode: wp.id })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          void onUpdatePreferences({ wallpaperMode: wp.id });
-                        }
-                      }}
                       data-testid={`wallpaper-mode-${wp.id}`}
                       className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
                         selected
@@ -855,20 +1032,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[13px] font-medium text-[var(--text-primary)]">{wp.label}</span>
                         {selected && (
-                          <span className="shrink-0 rounded-full bg-[#3291FF]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#3291FF]">
+                          <span className="shrink-0 rounded-full bg-[var(--fill-primary)]/20 px-2 py-0.5 text-[10.5px] font-medium text-[var(--color-info)]">
                             Active
                           </span>
                         )}
                       </div>
                       <div className="mt-1 text-[11.5px] text-[var(--text-secondary)]">{wp.desc}</div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
             </div>
 
+            {fixedAppearance ? (
+              <div className="flex min-h-14 items-center gap-2 rounded-[22px] border border-[var(--stroke-primary)] surface-panel px-4 py-3">
+                <span className="text-[14px] font-medium text-[var(--text-primary)]">Appearance</span>
+                <span className="text-[12px] text-[var(--text-secondary)]">
+                  {fixedAppearance === 'light' ? 'Mountain uses a light appearance.' : 'Live Sky at Night uses a dark appearance.'}
+                </span>
+              </div>
+            ) : (
+              <div role="radiogroup" aria-label="Appearance" className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'system', label: 'System' },
+                    { id: 'dark', label: 'Dark' },
+                    { id: 'light', label: 'Light' },
+                  ] as const
+                ).map((opt) => {
+                  const selected = preferences.theme === opt.id;
+                  return (
+                    <div
+                      key={opt.id}
+                      role="radio"
+                      tabIndex={0}
+                      aria-checked={selected}
+                      onClick={() => onUpdatePreferences({ theme: opt.id as ThemePreference })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void onUpdatePreferences({ theme: opt.id as ThemePreference });
+                        }
+                      }}
+                      data-testid={`theme-option-${opt.id}`}
+                      className="flex h-[56px] w-full items-center justify-between px-4 hover:bg-[var(--hover-wash)] transition-colors cursor-pointer"
+                    >
+                      <span className="text-[14.5px] font-normal text-[var(--text-primary)]">{opt.label}</span>
+                      <Checkbox
+                        checked={selected}
+                        aria-label={`Appearance: ${opt.label}`}
+                        shape="circle"
+                        size="sm"
+
+                        onChange={() => onUpdatePreferences({ theme: opt.id as ThemePreference })}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             <div
-              className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3"
+              className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3"
               data-testid="performance-tier"
             >
               <div>
@@ -911,7 +1137,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[13px] font-medium text-[var(--text-primary)]">{opt.label}</span>
                         {selected && (
-                          <span className="shrink-0 rounded-full bg-[#3291FF]/20 px-2 py-0.5 text-[10.5px] font-medium text-[#3291FF]">
+                          <span className="shrink-0 rounded-full bg-[var(--fill-primary)]/20 px-2 py-0.5 text-[10.5px] font-medium text-[var(--color-info)]">
                             On
                           </span>
                         )}
@@ -923,90 +1149,101 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[14px] font-medium text-[var(--text-primary)]">Atmospheric Sky Time Preview</div>
-                  <div className="text-[12px] text-[var(--text-secondary)]">
-                    Scrub solar altitude &amp; weather simulation live
+            {liveSky && (
+              <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[14px] font-medium text-[var(--text-primary)]">Sky Preview</div>
+                    <div className="text-[12px] text-[var(--text-secondary)]">
+                      {preferences.wallpaperMode === 'sky' ? 'Preview solar time and weather' : 'Preview clouds and visibility'}
+                    </div>
                   </div>
+                  {(preferences.skySimWmoCode != null || preferences.skySimCloud != null ||
+                    (preferences.wallpaperMode === 'sky' && solarHour != null)) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      material="clear"
+                      onClick={() => {
+                        if (preferences.wallpaperMode === 'sky') saveSolarPreview(null, true);
+                        else void onUpdatePreferences({ skySimWmoCode: null, skySimCloud: null });
+                      }}
+                    >
+                      Reset to Live
+                    </Button>
+                  )}
                 </div>
-                {preferences.skySimHour !== null && (
-                  <GlassButton
-                    type="button"
-                    size="sm"
-                    material="clear"
-                    onClick={() => onUpdatePreferences({ skySimHour: null, skySimWmoCode: null })}
-                  >
-                    Reset to Live
-                  </GlassButton>
+
+                {preferences.wallpaperMode === 'sky' && (
+                  <RangeSlider
+                    label="Solar Hour"
+                    min={0}
+                    max={23.75}
+                    step={0.25}
+                    value={solarHour ?? 7.25}
+                    onChange={saveSolarPreview}
+                    size="md"
+                    startIcon="moon"
+                    endIcon="sun"
+                    showValue
+                  />
                 )}
+
+                <ButtonGroup size="sm" material="clear" aria-label="Weather simulation">
+                  {[
+                    { label: 'Live', code: null },
+                    { label: 'Clear', code: 0 },
+                    { label: 'Cloudy', code: 2 },
+                    { label: 'Haze', code: 48 },
+                    { label: 'Rain', code: 63 },
+                    { label: 'Storm', code: 95 },
+                  ].map((w) => (
+                    <ButtonGroupItem
+                      key={w.label}
+                      aria-pressed={(preferences.skySimWmoCode ?? null) === w.code}
+                      onClick={() => onUpdatePreferences({
+                        skySimWmoCode: w.code,
+                        ...(w.code === null ? { skySimCloud: null } : {}),
+                      })}
+                    >
+                      {w.label}
+                    </ButtonGroupItem>
+                  ))}
+                </ButtonGroup>
               </div>
-
-              <RangeSlider
-                label="Solar Hour"
-                min={0}
-                max={23.75}
-                step={0.25}
-                value={preferences.skySimHour ?? 7.2}
-                onChange={(val) => onUpdatePreferences({ skySimHour: val })}
-                size="md"
-                color="#3291FF"
-                startIcon="moon"
-                endIcon="sun"
-                showValue
-              />
-
-              <GlassButtonGroup size="sm" material="clear" aria-label="Weather simulation">
-                {[
-                  { label: 'Live', code: null },
-                  { label: 'Clear', code: 0 },
-                  { label: 'Cloudy', code: 2 },
-                  { label: 'Haze', code: 48 },
-                  { label: 'Rain', code: 63 },
-                  { label: 'Storm', code: 95 },
-                ].map((w) => (
-                  <GlassButtonGroupItem
-                    key={w.label}
-                    onClick={() => onUpdatePreferences({ skySimWmoCode: w.code })}
-                  >
-                    {w.label}
-                  </GlassButtonGroupItem>
-                ))}
-              </GlassButtonGroup>
-            </div>
+            )}
           </div>
         )}
 
-        {/* WALLET & LARK CARD */}
+        {/* WALLET & MARK CARD */}
         {section === 'wallet' && (
           <div className="space-y-4">
-            <GlassCard
+            <Card
               material="tinted"
               className="rounded-[24px] bg-gradient-to-br from-zinc-700 via-zinc-900 to-black p-6 text-white shadow-xl"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[18px] font-semibold tracking-tight">Lark Card</span>
-                <GlassBadge dotColor="#10b981">{`${Math.round(wallet.cashbackRate * 100)}%`}</GlassBadge>
+                <span className="text-[18px] font-semibold tracking-tight">Mark Card</span>
+                <Badge dotColor="#10b981">{`${Math.round(wallet.cashbackRate * 100)}%`}</Badge>
               </div>
               <div className="mt-8 text-[28px] font-semibold tracking-tight tabular-nums">
                 ${(wallet.balanceCents / 100).toFixed(2)}
               </div>
               <div className="mt-1 text-[12px] text-white/60">Available card balance</div>
               <div className="mt-6 flex items-center justify-between text-[13px]">
-                <span className="font-mono tracking-widest">•••• •••• •••• {wallet.last4}</span>
-                <span className="font-medium uppercase text-white/80">{wallet.holderName}</span>
+                <span className="shrink-0 font-mono tracking-widest">•••• •••• •••• {wallet.last4}</span>
+                <span className="min-w-0 truncate font-medium uppercase text-white/80">{wallet.holderName}</span>
               </div>
-            </GlassCard>
+            </Card>
 
             <div className="flex flex-wrap items-center gap-2">
-              <GlassButton type="button" size="md" material="tinted" className="flex-1 bg-[#3291FF] text-white" onClick={() => onTopupWallet(50)}>
+              <Button type="button" size="md" material="tinted" className="flex-1 bg-[var(--fill-primary)] text-[var(--fill-primary-on)]" onClick={() => onTopupWallet(50)}>
                 + Add $50
-              </GlassButton>
-              <GlassButton type="button" size="md" material="clear" className="flex-1" onClick={onRedeemRewards}>
+              </Button>
+              <Button type="button" size="md" material="clear" className="flex-1" onClick={onRedeemRewards}>
                 Redeem ${(wallet.rewardsCents / 100).toFixed(2)}
-              </GlassButton>
-              <GlassButton
+              </Button>
+              <Button
                 type="button"
                 size="md"
                 material={wallet.frozen ? 'tinted' : 'clear'}
@@ -1014,21 +1251,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onClick={() => onUpdateWallet({ frozen: !wallet.frozen })}
               >
                 {wallet.frozen ? 'Unfreeze Card' : 'Freeze Card'}
-              </GlassButton>
+              </Button>
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4">
               <div className="mb-3 text-[13px] font-semibold text-[var(--text-primary)]">Recent Activity</div>
               <div className="space-y-2.5">
                 {wallet.transactions.map((tx) => (
                   <div key={tx.id} className="flex items-center justify-between text-[13px]">
-                    <div>
-                      <div className="font-medium text-[var(--text-primary)]">{tx.merchant}</div>
+                    <div className="min-w-0">
+                      <div className="break-words font-medium text-[var(--text-primary)]">{tx.merchant}</div>
                       <div className="text-[11.5px] text-[var(--text-secondary)]">
                         {new Date(tx.date).toLocaleDateString()} · +${(tx.cashbackCents / 100).toFixed(2)} rewards
                       </div>
                     </div>
-                    <div className="text-right font-medium tabular-nums text-[var(--text-primary)]">
+                    <div className="shrink-0 text-right font-medium tabular-nums text-[var(--text-primary)]">
                       -${(tx.amountCents / 100).toFixed(2)}
                     </div>
                   </div>
@@ -1038,7 +1275,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {/* Vault Secrets & Saved Cards */}
             <div
-              className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3"
+              className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3"
               data-testid="wallet-vault-section"
             >
               <div className="flex items-center justify-between gap-2">
@@ -1055,7 +1292,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="flex items-center gap-2">
                   {vaultKeyStorage?.secretToolAvailable && vaultKeyStorage.storage !== 'keychain' && (
-                    <GlassButton
+                    <Button
                       type="button"
                       size="sm"
                       material="clear"
@@ -1070,14 +1307,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }}
                     >
                       Move KEK to Keyring
-                    </GlassButton>
+                    </Button>
                   )}
-                  <GlassBadge>{String(vaultSecrets.length)}</GlassBadge>
+                  <Badge>{String(vaultSecrets.length)}</Badge>
                 </div>
               </div>
 
               {vaultError && (
-                <div className="rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">{vaultError}</div>
+                <div className="break-words rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">{vaultError}</div>
               )}
 
               <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
@@ -1095,22 +1332,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="flex items-center justify-between gap-3 px-3.5 py-2.5"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="min-w-0 truncate text-[13px] font-medium text-[var(--text-primary)]">
                             {sec.label}
                           </span>
                           {sec.handle && (
-                            <span className="font-mono text-[10.5px] text-[var(--text-tertiary)]">{sec.handle}</span>
+                            <span className="min-w-0 truncate font-mono text-[10.5px] text-[var(--text-tertiary)]">{sec.handle}</span>
                           )}
-                          {sec.hasTotp && <GlassBadge dotColor="#10b981">TOTP</GlassBadge>}
+                          {sec.hasTotp && <Badge dotColor="#10b981">TOTP</Badge>}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
-                          {sec.domain && <span className="truncate">{sec.domain} ·</span>}
-                          {sec.maskedLoginId && <span className="font-mono">{sec.maskedLoginId} ·</span>}
-                          <span className="font-mono">{sec.maskedValue}</span>
+                        <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
+                          {sec.domain && <span className="min-w-0 truncate">{sec.domain} ·</span>}
+                          {sec.maskedLoginId && <span className="min-w-0 truncate font-mono">{sec.maskedLoginId} ·</span>}
+                          <span className="shrink-0 font-mono">{sec.maskedValue}</span>
                         </div>
                       </div>
-                      <GlassButton
+                      <Button
                         type="button"
                         size="sm"
                         material="clear"
@@ -1122,7 +1359,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }}
                         aria-label={`Delete ${sec.label}`}
                         data-testid={`delete-vault-secret-${sec.id}`}
-                        icon={<HugeiconsIcon icon={Delete01Icon} />}
+                        icon={<MarkDeleteIcon />}
                       />
                     </div>
                   ))
@@ -1140,7 +1377,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="text-[12px] font-medium text-[var(--text-primary)]">Add Secret / Card</div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
                   <div data-testid="vault-kind-select">
-                    <GlassSelect
+                    <Select
                       label="Type"
                       className="w-full"
                       value={vaultKind}
@@ -1154,16 +1391,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       ]}
                     />
                   </div>
-                  <GlassInput
+                  <Input
                     size="lg"
+                    className="w-full"
                     value={vaultLabel}
                     onValueChange={setVaultLabel}
                     placeholder="Label (e.g. GitHub)"
                     aria-label="Vault secret label"
                     data-testid="vault-label-input"
                   />
-                  <GlassInput
+                  <Input
                     size="lg"
+                    className="w-full"
                     value={vaultDomain}
                     onValueChange={setVaultDomain}
                     placeholder="Domain (optional)"
@@ -1172,16 +1411,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <GlassInput
+                  <Input
                     size="md"
+                    className="w-full"
                     value={vaultLoginId}
                     onValueChange={setVaultLoginId}
                     placeholder="Login ID / Email (blind to AI)"
                     aria-label="Vault login ID"
                     data-testid="vault-login-input"
                   />
-                  <GlassInput
+                  <Input
                     size="md"
+                    className="w-full"
                     type="password"
                     value={vaultTotp}
                     onValueChange={setVaultTotp}
@@ -1191,7 +1432,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 </div>
                 <div className="flex items-center gap-2">
-                  <GlassInput
+                  <Input
                     size="lg"
                     className="flex-1"
                     type="password"
@@ -1207,10 +1448,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     aria-label="Vault secret value"
                     data-testid="vault-value-input"
                   />
-                  <GlassActionButton
+                  <ActionButton
                     size="lg"
                     material="tinted"
-                    className="bg-[#3291FF] text-white shrink-0"
+                    className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
                     pendingLabel="Saving"
                     successLabel="Saved"
                     resetAfter={900}
@@ -1219,7 +1460,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     data-testid="vault-save-btn"
                   >
                     Save
-                  </GlassActionButton>
+                  </ActionButton>
                 </div>
               </form>
             </div>
@@ -1230,14 +1471,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {section === 'connected-accounts' && (
           <div className="space-y-4" data-testid="connectors-section">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <GlassTabs<'connected' | 'suggested'>
+              <Tabs<'connected' | 'suggested'>
                 aria-label="Connector views"
                 size="md"
                 value={connectorsTab}
                 onValueChange={setConnectorsTab}
                 options={[
-                  { value: 'connected', label: `Connected (${connectedList.length})` },
-                  { value: 'suggested', label: `Suggested (${connectors.filter((c) => !c.connected).length})` },
+                  { value: 'connected', label: `Connected (${connectedList.length + spotifyConnectedCount})` },
+                  { value: 'suggested', label: `Suggested (${genericConnectors.filter((c) => !c.connected).length + (spotifyStatus?.connected === false ? 1 : 0)})` },
                 ]}
               />
               <span className="text-[12px] text-[var(--text-secondary)]">
@@ -1245,15 +1486,140 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </div>
 
-            <GlassInput
+            <Input
               size="lg"
-              start={<HugeiconsIcon icon={Search01Icon} />}
+              className="w-full"
+              start={<MarkSearchIcon />}
               value={accountQuery}
               onValueChange={setAccountQuery}
               placeholder="Search accounts & integrations…"
               aria-label="Search accounts and integrations"
               data-testid="connectors-search-input"
             />
+
+            {spotifyMatchesQuery && (
+              <div
+                data-testid="connector-row-spotify"
+                className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel px-4 py-3.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ConnectorBrandIcon
+                      name={spotifyConnector?.name ?? 'Spotify'}
+                      domain={spotifyConnector?.domain ?? 'spotify.com'}
+                      color={spotifyConnector?.color ?? '#1DB954'}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 truncate text-[14px] font-medium text-[var(--text-primary)]">Spotify</span>
+                        <span className="shrink-0 rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                          {spotifyConnector?.category ?? 'Media'}
+                        </span>
+                        <span className="shrink-0 rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                          Local desktop
+                        </span>
+                      </div>
+                      <div
+                        data-testid="spotify-status"
+                        className="truncate text-[12px] text-[var(--text-secondary)]"
+                        title={spotifyStatusText}
+                      >
+                        {spotifyStatusText}
+                      </div>
+                      <div className="text-[12px] text-[var(--text-secondary)]">
+                        Pairs Mark with the Spotify desktop app on this computer — no web account connection.
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {spotifyStatus?.connected ? (
+                      <>
+                        {!spotifyStatus.available && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            material="clear"
+                            disabled={spotifyBusy || spotifyLoading}
+                            onClick={() => void refreshSpotifyStatus()}
+                            data-testid="spotify-refresh-btn"
+                          >
+                            Check again
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          material="clear"
+                          disabled={spotifyBusy}
+                          onClick={() => void handleSpotifyDisconnect()}
+                          data-testid="connector-toggle-spotify"
+                        >
+                          {spotifyBusy ? 'Disconnecting…' : 'Disconnect'}
+                        </Button>
+                      </>
+                    ) : spotifyLoading && !spotifyStatus ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        material="tinted"
+                        className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                        disabled
+                        data-testid="connector-toggle-spotify"
+                      >
+                        Checking…
+                      </Button>
+                    ) : !spotifyStatus ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        material="tinted"
+                        className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
+                        disabled={spotifyLoading}
+                        onClick={() => void refreshSpotifyStatus()}
+                        data-testid="spotify-refresh-btn"
+                      >
+                        {spotifyLoading ? 'Checking…' : 'Check again'}
+                      </Button>
+                    ) : (
+                      <>
+                        {!spotifyStatus.available && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            material="clear"
+                            disabled={spotifyBusy || spotifyLoading}
+                            onClick={() => void refreshSpotifyStatus()}
+                            data-testid="spotify-refresh-btn"
+                          >
+                            Check again
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          material="tinted"
+                          className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
+                          disabled={!spotifyStatus.available || spotifyBusy}
+                          onClick={() => void handleSpotifyConnect()}
+                          data-testid="connector-toggle-spotify"
+                        >
+                          {spotifyBusy ? 'Connecting…' : 'Connect'}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {spotifyVisibleError && (
+                  <div
+                    data-testid="spotify-error"
+                    role="alert"
+                    className="break-words rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-[var(--color-error)]"
+                  >
+                    {spotifyVisibleError}
+                  </div>
+                )}
+              </div>
+            )}
 
             {connectorsTab === 'connected' ? (
               (() => {
@@ -1265,28 +1631,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     c.domain.toLowerCase().includes(accountQuery.toLowerCase())
                 );
                 if (filteredConnected.length === 0) {
+                  if (spotifyStatus?.connected && spotifyMatchesQuery) return null;
                   return (
-                    <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-6 text-center space-y-2.5">
+                    <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-6 text-center space-y-2.5">
                       <div className="text-[14px] font-medium text-[var(--text-primary)]">
                         {connectedList.length === 0 ? 'No connected accounts yet' : 'No matching connected accounts'}
                       </div>
                       <p className="text-[12.5px] text-[var(--text-secondary)]">
-                        Connect apps from Suggested so Lark can read context and act on your behalf.
+                        Connect apps from Suggested so Mark can read context and act on your behalf.
                       </p>
-                      <GlassButton
+                      <Button
                         type="button"
                         size="md"
                         material="tinted"
-                        className="bg-[#3291FF] text-white"
+                        className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                         onClick={() => setConnectorsTab('suggested')}
                       >
                         Browse Suggested
-                      </GlassButton>
+                      </Button>
                     </div>
                   );
                 }
                 return (
-                  <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
+                  <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
                     {filteredConnected.map((c) => (
                       <div
                         key={c.id}
@@ -1297,8 +1664,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <ConnectorBrandIcon name={c.name} domain={c.domain} color={c.color} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="text-[14px] font-medium text-[var(--text-primary)]">{c.name}</span>
-                              <span className="rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                              <span className="min-w-0 truncate text-[14px] font-medium text-[var(--text-primary)]">{c.name}</span>
+                              <span className="shrink-0 rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                                 {c.category}
                               </span>
                             </div>
@@ -1307,22 +1674,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             </div>
                           </div>
                         </div>
-                        <GlassButton
+                        <Button
                           type="button"
                           size="sm"
                           material="clear"
+                          className="shrink-0"
                           onClick={() => onToggleConnector(c.id, false)}
                           data-testid={`connector-toggle-${c.id}`}
                         >
                           Disconnect
-                        </GlassButton>
+                        </Button>
                       </div>
                     ))}
                   </div>
                 );
               })()
-            ) : (
-              <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
+            ) : suggestedList.length === 0 && spotifyMatchesQuery && spotifyStatus ? null : (
+              <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
                 {suggestedList.length === 0 ? (
                   <div className="p-6 text-center text-[13px] text-[var(--text-secondary)]">
                     No suggested connectors match your search.
@@ -1338,24 +1706,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <ConnectorBrandIcon name={c.name} domain={c.domain} color={c.color} />
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="text-[14px] font-medium text-[var(--text-primary)]">{c.name}</span>
-                            <span className="rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                            <span className="min-w-0 truncate text-[14px] font-medium text-[var(--text-primary)]">{c.name}</span>
+                            <span className="shrink-0 rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                               {c.category}
                             </span>
                           </div>
                           <div className="truncate text-[12px] text-[var(--text-secondary)]">{c.description}</div>
                         </div>
                       </div>
-                      <GlassButton
+                      <Button
                         type="button"
                         size="sm"
                         material="tinted"
-                        className="bg-[#3291FF] text-white shrink-0"
+                        className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
                         onClick={() => onToggleConnector(c.id, true)}
                         data-testid={`connector-toggle-${c.id}`}
                       >
                         Connect
-                      </GlassButton>
+                      </Button>
                     </div>
                   ))
                 )}
@@ -1367,24 +1735,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* SCHEDULED TASKS */}
         {section === 'scheduled-tasks' && (
           <div className="space-y-4">
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3">
               <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">New Scheduled Automation</div>
-              <GlassInput
+              <Input
                 size="md"
+                className="w-full"
                 value={newTaskName}
                 onValueChange={setNewTaskName}
                 placeholder="Task title (e.g., Daily Hacker News Digest)"
                 aria-label="Scheduled task title"
               />
-              <GlassInput
+              <Input
                 size="md"
+                className="w-full"
                 value={newTaskPrompt}
                 onValueChange={setNewTaskPrompt}
-                placeholder="Prompt for Lark to run"
+                placeholder="Prompt for Mark to run"
                 aria-label="Scheduled task prompt"
               />
               <div className="flex flex-wrap items-center gap-3">
-                <GlassDateReel
+                <DateReel
                   mode="time"
                   minuteStep={5}
                   value={newTaskTime}
@@ -1394,21 +1764,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }}
                   aria-label="Run time"
                 />
-                <GlassInput
+                <Input
                   size="md"
                   className="flex-1 min-w-[160px]"
                   value={newTaskSchedule}
                   onValueChange={setNewTaskSchedule}
                   aria-label="Schedule description"
                 />
-                <GlassActionButton
+                <ActionButton
                   size="md"
                   material="tinted"
-                  className="bg-[#3291FF] text-white shrink-0"
+                  className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
                   pendingLabel="Creating"
                   successLabel="Added"
                   resetAfter={900}
                   disabled={!newTaskName.trim() || !newTaskPrompt.trim()}
+                  onActionError={(err) => toast.error(err instanceof Error ? err.message : 'Could not create task.')}
                   onAction={async () => {
                     if (!newTaskName.trim() || !newTaskPrompt.trim()) return;
                     await onCreateScheduledTask({
@@ -1420,10 +1791,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     setNewTaskPrompt('');
                     flashSaved('Task created');
                   }}
-                  icon={<HugeiconsIcon icon={PlusSignIcon} />}
+                  icon={<MarkPlusIcon />}
                 >
                   Add Task
-                </GlassActionButton>
+                </ActionButton>
               </div>
             </div>
 
@@ -1431,34 +1802,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {scheduledTasks.map((t) => (
                 <div
                   key={t.id}
-                  className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4"
+                  className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="text-[14.5px] font-medium text-[var(--text-primary)]">{t.name}</div>
-                      <div className="text-[12px] text-[var(--text-secondary)]">{t.scheduleDescribe}</div>
-                      <div className="mt-1 text-[12.5px] text-[var(--text-secondary)]">{t.prompt}</div>
+                    <div className="min-w-0">
+                      <div className="break-words text-[14.5px] font-medium text-[var(--text-primary)]">{t.name}</div>
+                      <div className="break-words text-[12px] text-[var(--text-secondary)]">{t.scheduleDescribe}</div>
+                      <div className="mt-1 break-words text-[12.5px] text-[var(--text-secondary)]">{t.prompt}</div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <Switch
                         checked={t.enabled}
-                        onChange={(next) => onToggleScheduledTask(t.id, next)}
+                        onChange={(next) => onToggleScheduledTask(t.id, next).catch((err) =>
+                          toast.error(err instanceof Error ? err.message : 'Could not update task.'))}
                         size="sm"
                         color="#10b981"
                         label={t.enabled ? 'On' : 'Paused'}
+                        aria-label={`Scheduled task ${t.name}: ${t.enabled ? 'On' : 'Paused'}`}
                         labelSide="left"
                       />
-                      <GlassButton
+                      <Button
                         type="button"
                         size="sm"
                         material="tinted"
-                        className="bg-[#3291FF] text-white"
-                        disabled={runningTaskId === t.id}
+                        className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                        disabled={!!runningTaskId}
                         onClick={async () => {
                           setRunningTaskId(t.id);
                           try {
-                            await onRunScheduledTask(t.id);
-                            flashSaved('Executed -> posted to Chat');
+                            const silent = await onRunScheduledTask(t.id);
+                            flashSaved(silent ? 'Check complete. Nothing to report.' : 'Posted to Chat');
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : 'Could not run task.');
                           } finally {
                             setRunningTaskId(null);
                           }
@@ -1466,7 +1841,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         icon={<HugeiconsIcon icon={PlayIcon} />}
                       >
                         {runningTaskId === t.id ? 'Running…' : 'Run now'}
-                      </GlassButton>
+                      </Button>
                     </div>
                   </div>
                   {t.runs.length > 0 && (
@@ -1490,12 +1865,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* MEMORY */}
         {section === 'memory' && (
           <div className="space-y-4">
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-[14px] font-medium text-[var(--text-primary)]">Daily Memory Extraction</div>
+                  <div className="text-[14px] font-medium text-[var(--text-primary)]">Memory Extraction</div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
-                    Distill preferences, facts, projects, contacts, routines &amp; reminders
+                    Auto extracts durable facts from new messages using your configured provider. Extract Now scans recent chats, panels, tasks, projects and local notes, and may use Antigravity.
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
@@ -1509,13 +1884,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       size="sm"
                       color="#10b981"
                       label="Auto"
+                      aria-label="Auto-extract memories automatically"
                       labelSide="left"
                     />
                   </div>
-                  <GlassActionButton
+                  <ActionButton
                     size="md"
                     material="tinted"
-                    className="bg-[#3291FF] text-white"
+                    className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                     pendingLabel="Extracting"
                     successLabel="Extracted"
                     resetAfter={1400}
@@ -1533,16 +1909,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         setExtractingMemories(false);
                       }
                     }}
-                    icon={<HugeiconsIcon icon={SparklesIcon} />}
+                    icon={<MarkSparkleIcon size={16} />}
                     data-testid="extract-daily-memory-btn"
                   >
                     Extract Now
-                  </GlassActionButton>
+                  </ActionButton>
                 </div>
               </div>
 
               {memoryError && (
-                <div className="rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">{memoryError}</div>
+                <div className="break-words rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">{memoryError}</div>
               )}
 
               {dailyExtractResult && (
@@ -1554,7 +1930,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="font-medium text-[var(--text-primary)]">
                       Extracted {dailyExtractResult.extractedCount} item{dailyExtractResult.extractedCount === 1 ? '' : 's'} ({dailyExtractResult.date})
                     </span>
-                    <GlassBadge dotColor="#10b981">Digest</GlassBadge>
+                    <Badge dotColor="#10b981">Digest</Badge>
                   </div>
                   {dailyExtractResult.summary && (
                     <p className="text-[12px] text-[var(--text-secondary)]">{dailyExtractResult.summary}</p>
@@ -1563,18 +1939,113 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-2">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[14px] font-medium text-[var(--text-primary)]">Dream &amp; Notifications</div>
+                  <div className="text-[12px] text-[var(--text-secondary)]">
+                    Dream runs overnight and when idle: it scans your chats, memories and open loops, proposes memories and panels, then briefs you on your next message. A soft chime and optional browser notification fire when Mark finishes work.
+                  </div>
+                  <div className="text-[12px] text-[var(--text-secondary)]" data-testid="dream-last-run">
+                    {dreamLast
+                      ? `Last Dream ${new Date(dreamLast.ranAt).toLocaleString()} · ${dreamLast.applied?.memories ?? 0} memory proposals · ${dreamLast.applied?.panels ?? 0} panels · ${dreamLast.applied?.briefing ?? 0} briefing items`
+                      : 'No Dream run yet — run one now or wait for tonight.'}
+                  </div>
+                </div>
+                <ActionButton
+                  size="md"
+                  material="tinted"
+                  className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+                  pendingLabel="Dreaming"
+                  successLabel="Dream done"
+                  resetAfter={2000}
+                  disabled={dreamRunning}
+                  onAction={async () => {
+                    setDreamRunning(true);
+                    setDreamError('');
+                    try {
+                      const res = await api.runDreamNow();
+                      flashSaved(res.summary);
+                      const last = await api.getDreamLast();
+                      setDreamLast(last.run || null);
+                    } catch (err) {
+                      setDreamError(err instanceof Error ? err.message : 'Dream failed');
+                    } finally {
+                      setDreamRunning(false);
+                    }
+                  }}
+                  icon={<MarkSparkleIcon size={16} />}
+                  data-testid="run-dream-btn"
+                >
+                  Run Dream Now
+                </ActionButton>
+              </div>
+              {dreamError && (
+                <div className="break-words rounded-xl bg-rose-500/15 px-3 py-2 text-[12px] text-rose-300">{dreamError}</div>
+              )}
+              <div className="flex flex-wrap items-center gap-5">
+                <Switch
+                  checked={autonomyEnabled}
+                  onChange={async (next) => {
+                    setAutonomyEnabled(next);
+                    try {
+                      await api.updateAutonomySettings({ enabled: next });
+                      flashSaved(next ? 'Dream enabled' : 'Dream paused');
+                    } catch {
+                      setAutonomyEnabled(!next);
+                    }
+                  }}
+                  size="sm"
+                  color="#10b981"
+                  label="Dream"
+                  labelSide="right"
+                />
+                <Switch
+                  checked={notifyPrefs.sound}
+                  onChange={(next) => {
+                    const merged = saveNotifyPrefs({ sound: next });
+                    setNotifyPrefs(merged);
+                    flashSaved(next ? 'Completion sound on' : 'Completion sound muted');
+                  }}
+                  size="sm"
+                  color="#10b981"
+                  label="Sound"
+                  labelSide="right"
+                />
+                <Switch
+                  checked={notifyPrefs.browser}
+                  onChange={async (next) => {
+                    if (!next) {
+                      setNotifyPrefs(saveNotifyPrefs({ browser: false }));
+                      return;
+                    }
+                    const perm = await requestBrowserNotificationPermission();
+                    if (perm === 'granted') {
+                      setNotifyPrefs(saveNotifyPrefs({ browser: true }));
+                      flashSaved('Browser notifications on');
+                    } else {
+                      flashSaved('Browser notification permission not granted');
+                    }
+                  }}
+                  size="sm"
+                  color="#10b981"
+                  label="Browser notifications"
+                  labelSide="right"
+                />
+              </div>
+            </div>
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-[14px] font-medium text-[var(--text-primary)]">User Profile</div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
-                    The compact dossier Lark carries into every chat
+                    The compact dossier Mark carries into every chat
                   </div>
                 </div>
-                <GlassActionButton
+                <ActionButton
                   size="md"
                   material="tinted"
-                  className="bg-[#3291FF] text-white"
+                  className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                   pendingLabel="Consolidating"
                   successLabel="Consolidated"
                   resetAfter={1400}
@@ -1592,10 +2063,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       setConsolidating(false);
                     }
                   }}
-                  icon={<HugeiconsIcon icon={Brain01Icon} />}
+                  icon={<HugeiconsIcon icon={Layers01Icon} size={16} strokeWidth={2.5} />}
                 >
                   Consolidate
-                </GlassActionButton>
+                </ActionButton>
               </div>
               {profileLines.length > 0 ? (
                 <ul className="space-y-1">
@@ -1603,7 +2074,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     const clean = line.replace(/^-\s*/, '');
                     const match = clean.match(/^\*\*(.+?):\*\*\s*([\s\S]*)$/);
                     return (
-                      <li key={i} className="text-[13px] leading-snug">
+                      <li key={i} className="break-words text-[13px] leading-snug">
                         {match ? (
                           <>
                             <span className="font-medium text-[var(--text-primary)]">{match[1]}:</span>{' '}
@@ -1618,12 +2089,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </ul>
               ) : (
                 <p className="text-[12px] text-[var(--text-secondary)]">
-                  Nothing yet — Lark builds this from your chats automatically.
+                  Nothing yet — Mark builds this from your chats automatically.
                 </p>
               )}
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4 space-y-3">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4 space-y-3">
               <div>
                 <div className="text-[14px] font-medium text-[var(--text-primary)]">Chat Précis &amp; Recall</div>
                 <div className="text-[12px] text-[var(--text-secondary)]">
@@ -1638,7 +2109,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 className="flex items-center gap-2"
               >
-                <GlassInput
+                <Input
                   size="md"
                   className="flex-1"
                   value={recallQuery}
@@ -1646,15 +2117,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   placeholder="Search past chats… e.g. 'things to buy' or 'headphones'"
                   aria-label="Search past chats"
                 />
-                <GlassButton
+                <Button
                   type="submit"
                   size="md"
                   material="tinted"
-                  className="bg-[#3291FF] text-white shrink-0"
+                  className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
                   disabled={recallLoading || !recallQuery.trim()}
                 >
                   {recallLoading ? 'Searching…' : 'Recall'}
-                </GlassButton>
+                </Button>
               </form>
 
               <div className="space-y-2">
@@ -1678,18 +2149,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {bullets.length > 0 ? (
                         <ul className="list-disc space-y-0.5 pl-4 text-[12.5px] text-[var(--text-secondary)]">
                           {bullets.slice(0, 4).map((b, i) => (
-                            <li key={i}>{b}</li>
+                            <li key={i} className="break-words">{b}</li>
                           ))}
                         </ul>
                       ) : (
-                        <p className="text-[12.5px] text-[var(--text-secondary)]">{session.precis}</p>
+                        <p className="break-words text-[12.5px] text-[var(--text-secondary)]">{session.precis}</p>
                       )}
                       {matched.slice(0, 4).map((m) => (
                         <div key={m.id} className="flex items-start gap-2 text-[12px]">
                           <span className="mt-0.5 shrink-0 rounded-md bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-secondary)]">
                             {m.role}
                           </span>
-                          <span className="text-[var(--text-primary)]">{m.content.slice(0, 260)}</span>
+                          <span className="min-w-0 break-words text-[var(--text-primary)]">{m.content.slice(0, 260)}</span>
                         </div>
                       ))}
                     </div>
@@ -1701,7 +2172,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-4">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-4">
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1712,30 +2183,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 className="flex items-center gap-2"
               >
-                <GlassInput
+                <Input
                   size="lg"
                   className="flex-1"
                   value={newMemoryText}
                   onValueChange={setNewMemoryText}
-                  placeholder="Add a permanent fact for Lark to remember…"
+                  placeholder="Add a permanent fact for Mark to remember…"
                   aria-label="New memory fact"
                 />
-                <GlassButton
+                <Button
                   type="submit"
                   size="lg"
                   material="tinted"
-                  className="bg-[#3291FF] text-white shrink-0"
+                  className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
                   disabled={!newMemoryText.trim()}
                 >
                   Save
-                </GlassButton>
+                </Button>
               </form>
             </div>
 
-            <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
+            <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel divide-y divide-[var(--stroke-secondary)] overflow-hidden">
               {displayedMemories.map((m) => (
                 <div key={m.id} className="flex items-start justify-between gap-3 px-4 py-3.5">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="rounded-md bg-[var(--fill-tertiary)] px-2 py-0.5 text-[10.5px] uppercase font-medium text-[var(--text-secondary)]">
                         {m.scope}
@@ -1750,40 +2221,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {m.sourceType || m.source}
                         </span>
                       )}
-                      {m.status === 'pending' && <GlassBadge dotColor="#f59e0b">Review</GlassBadge>}
+                      {m.status === 'pending' && <Badge dotColor="#f59e0b">Review</Badge>}
                     </div>
-                    <div className="mt-1 text-[13.5px] text-[var(--text-primary)]">{m.content}</div>
+                    <div className="mt-1 break-words text-[13.5px] text-[var(--text-primary)]">{m.content}</div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {m.status === 'pending' && (
-                      <GlassButton
+                      <Button
                         type="button"
                         size="sm"
                         material="tinted"
-                        className="bg-[#3291FF] text-white"
+                        className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                         onClick={() => onUpdateMemory(m.id, { status: 'accepted' })}
                       >
                         Approve
-                      </GlassButton>
+                      </Button>
                     )}
-                    <GlassButton
+                    <Button
                       type="button"
                       size="sm"
                       material="clear"
-                      className={`w-8 !px-0 ${m.pinned ? 'text-[#3291FF]' : ''}`}
+                      className={`w-8 !px-0 ${m.pinned ? 'text-[var(--color-info)]' : ''}`}
                       aria-label={m.pinned ? 'Unpin memory' : 'Pin memory'}
                       title={m.pinned ? 'Unpin (stop always including)' : 'Pin to always include'}
                       onClick={() => onUpdateMemory(m.id, { pinned: !m.pinned })}
-                      icon={<HugeiconsIcon icon={Brain01Icon} />}
+                      icon={<HugeiconsIcon icon={Layers01Icon} size={16} strokeWidth={2.5} />}
                     />
-                    <GlassButton
+                    <Button
                       type="button"
                       size="sm"
                       material="clear"
                       className="w-8 !px-0"
                       aria-label="Delete memory"
                       onClick={() => onDeleteMemory(m.id)}
-                      icon={<HugeiconsIcon icon={Delete01Icon} />}
+                      icon={<MarkDeleteIcon />}
                     />
                   </div>
                 </div>
@@ -1805,12 +2276,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               });
               flashSaved('Profile updated');
             }}
-            className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4"
+            className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-5 space-y-4"
           >
             <div>
               <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">Display Name</label>
-              <GlassInput
+              <Input
                 size="md"
+                className="w-full"
                 value={profileName}
                 onValueChange={setProfileName}
                 aria-label="Display Name"
@@ -1818,8 +2290,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div>
               <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">Honorific</label>
-              <GlassInput
+              <Input
                 size="md"
+                className="w-full"
                 value={profileHonorific}
                 onValueChange={setProfileHonorific}
                 aria-label="Honorific"
@@ -1827,17 +2300,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div>
               <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">City / Weather Location</label>
-              <GlassInput
+              <Input
                 size="md"
+                className="w-full"
                 value={profileLocation}
                 onValueChange={setProfileLocation}
                 aria-label="City or Weather Location"
               />
             </div>
             <div className="flex justify-end">
-              <GlassButton type="submit" size="md" material="tinted" className="bg-[#3291FF] text-white">
+              <Button type="submit" size="md" material="tinted" className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]">
                 Save Profile
-              </GlassButton>
+              </Button>
             </div>
           </form>
         )}
@@ -1850,32 +2324,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               await onUpdatePreferences({ soulPrompt: soulText });
               flashSaved('Soul updated');
             }}
-            className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-3"
+            className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-5 space-y-3"
           >
-            <div className="text-[14px] font-medium text-[var(--text-primary)]">Lark Soul &amp; Instructions</div>
+            <div className="text-[14px] font-medium text-[var(--text-primary)]">Mark Soul &amp; Instructions</div>
             <p className="text-[12.5px] text-[var(--text-secondary)]">
-              Defines Lark’s core demeanor, honorifics, and when it produces Generative UI widgets and Pages.
+              Defines Mark’s core demeanor, honorifics, and when it produces Generative UI widgets and Pages.
             </p>
             <textarea
               rows={6}
               value={soulText}
               onChange={(e) => setSoulText(e.target.value)}
-              className="w-full rounded-2xl bg-[var(--cell-bg)] p-3.5 text-[13.5px] leading-relaxed text-[var(--text-primary)] border border-[var(--stroke-secondary)] focus:outline-none"
+              aria-label="Mark Soul and Instructions"
+              className="w-full rounded-2xl bg-[var(--cell-bg)] p-3.5 text-[13.5px] leading-relaxed text-[var(--text-primary)] border border-[var(--stroke-secondary)] transition-colors duration-200 focus:outline-none focus-visible:border-[var(--stroke-composer)]"
             />
             <div className="flex justify-end">
-              <GlassButton type="submit" size="md" material="tinted" className="bg-[#3291FF] text-white">
+              <Button type="submit" size="md" material="tinted" className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]">
                 Save Soul
-              </GlassButton>
+              </Button>
             </div>
           </form>
         )}
 
         {/* API KEYS & MODELS */}
         {section === 'api-keys' && (
-          <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4">
+          <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-5 space-y-4">
             <div
               className="rounded-2xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3.5 space-y-2"
-              data-testid="lark-engine-card"
+              data-testid="mark-engine-card"
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1884,24 +2359,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                      Lark Engine (<span className="font-semibold">Anvaya.sh</span>)
+                      Mark Engine (<span className="font-semibold">Anvaya.sh</span>)
                     </div>
                     <div className="text-[11.5px] text-[var(--text-secondary)]">
-                      TUI &amp; GUI Stripped — Attached to Lark Glass UI
+                      TUI &amp; GUI Stripped — Attached to Mark UI
                     </div>
                   </div>
                 </div>
-                <GlassBadge dotColor={larkEngineStatus?.available ? '#10b981' : '#94a3b8'}>
-                  {larkEngineStatus === null ? 'Sync' : larkEngineStatus.available ? 'Online' : 'Idle'}
-                </GlassBadge>
+                <Badge dotColor={markEngineStatus?.ready ? '#10b981' : '#94a3b8'}>
+                  {!markEngineStatus ? 'Sync' : markEngineStatus.warming ? 'Warming up' :
+                    markEngineStatus.ready ? 'Online' : markEngineStatus.available ? 'Not ready' : 'Idle'}
+                </Badge>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-secondary)] pt-1 border-t border-[var(--stroke-secondary)]">
-                <span>Agent: <strong className="text-[var(--text-primary)]">Lark</strong></span>
+                <span>Agent: <strong className="text-[var(--text-primary)]">Mark</strong></span>
                 <span>·</span>
-                <span>Institute: <strong className="text-[var(--text-primary)]">{larkEngineStatus?.vendor || 'Anvaya.sh'}</strong></span>
+                <span>Institute: <strong className="text-[var(--text-primary)]">{markEngineStatus?.vendor || 'Anvaya.sh'}</strong></span>
                 <span>·</span>
                 <span className="tabular-nums">
-                  Toolsets: <strong className="text-[var(--text-primary)]">{larkEngineStatus?.toolsCount ?? '—'}</strong>
+                  Tools: <strong className="text-[var(--text-primary)]">{markEngineStatus?.toolsCount ?? '—'}</strong>
                 </span>
               </div>
             </div>
@@ -1921,13 +2397,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         : 'Sign in with Google Antigravity OAuth or paste refresh token'}
                   </div>
                 </div>
-                <GlassBadge dotColor={agyStatus?.oauth?.connected || agyStatus?.authenticated ? '#10b981' : '#94a3b8'}>
+                <Badge dotColor={agyStatus?.oauth?.connected || agyStatus?.authenticated ? '#10b981' : '#94a3b8'}>
                   {agyStatus?.oauth?.connected || agyStatus?.authenticated ? 'Active' : 'Setup'}
-                </GlassBadge>
+                </Badge>
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <GlassButtonGroup size="lg" material="clear" aria-label="Antigravity OAuth actions">
-                  <GlassButtonGroupItem
+                <ButtonGroup size="lg" material="clear" aria-label="Antigravity OAuth actions">
+                  <ButtonGroupItem
                     disabled={oauthBusy}
                     onClick={async () => {
                       setOauthBusy(true);
@@ -1943,12 +2419,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                   >
                     {agyStatus?.oauth?.connected ? 'Reconnect Google' : 'Connect Google Antigravity'}
-                  </GlassButtonGroupItem>
-                  <GlassButtonGroupItem onClick={() => setShowOauthImport((v) => !v)}>
+                  </ButtonGroupItem>
+                  <ButtonGroupItem onClick={() => setShowOauthImport((v) => !v)}>
                     {showOauthImport ? 'Hide Paste' : 'Paste Token'}
-                  </GlassButtonGroupItem>
+                  </ButtonGroupItem>
                   {agyStatus?.oauth?.connected && (
-                    <GlassButtonGroupItem
+                    <ButtonGroupItem
                       disabled={oauthBusy}
                       onClick={async () => {
                         setOauthBusy(true);
@@ -1963,28 +2439,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }}
                     >
                       Disconnect
-                    </GlassButtonGroupItem>
+                    </ButtonGroupItem>
                   )}
-                </GlassButtonGroup>
+                </ButtonGroup>
 
-                <GlassPopover>
-                  <GlassPopoverTrigger
+                <Popover>
+                  <PopoverTrigger
                     className="w-12 !px-0"
                     aria-label="OAuth details"
                   >
-                    <HugeiconsIcon icon={HelpCircleIcon} />
-                  </GlassPopoverTrigger>
-                  <GlassPopoverContent over="edge" side="bottom" className="w-80">
-                    <GlassPopoverTitle>Google Antigravity &amp; Keys</GlassPopoverTitle>
-                    <GlassPopoverDescription>
-                      Google Antigravity OAuth powers the Lark/Hermes agent harness. Add a Gemini API Key for direct Gemini 4 Live audio streaming, and a Groq API Key for Whisper transcription.
-                    </GlassPopoverDescription>
-                  </GlassPopoverContent>
-                </GlassPopover>
+                    <MarkInfoIcon />
+                  </PopoverTrigger>
+                  <PopoverContent over="edge" side="bottom" className="w-80">
+                    <PopoverTitle>Google Antigravity &amp; Keys</PopoverTitle>
+                    <PopoverDescription>
+                      Google Antigravity OAuth powers the Mark/Mark agent harness. Add a Gemini API Key for direct Gemini 4 Live audio streaming, and a Groq API Key for Whisper transcription.
+                    </PopoverDescription>
+                  </PopoverContent>
+                </Popover>
               </div>
               {showOauthImport && (
                 <div className="flex items-center gap-2 pt-1">
-                  <GlassInput
+                  <Input
                     size="md"
                     className="flex-1"
                     value={oauthTokenInput}
@@ -1992,11 +2468,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     placeholder="Paste callback URL or 1//... refresh_token"
                     aria-label="OAuth token or callback URL"
                   />
-                  <GlassButton
+                  <Button
                     type="button"
                     size="md"
                     material="tinted"
-                    className="bg-[#3291FF] text-white"
+                    className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                     disabled={oauthBusy || !oauthTokenInput.trim()}
                     onClick={async () => {
                       setOauthBusy(true);
@@ -2016,13 +2492,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                   >
                     Save Token
-                  </GlassButton>
+                  </Button>
                 </div>
               )}
-              {oauthError && <div className="text-[11.5px] text-rose-400">{oauthError}</div>}
+              {oauthError && <div className="break-words text-[11.5px] text-rose-400">{oauthError}</div>}
             </div>
 
-            <GlassSelect
+            <Select
               label="Active Agent Runtime"
               className="w-full"
               value={preferences.activeProvider}
@@ -2032,45 +2508,177 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 const defaultModel =
                   provider === 'antigravity'
                     ? 'gemini-4-hydrogen-low'
-                    : provider === 'lark-core'
-                      ? larkEngineStatus?.activeModel || 'gemini-4-hydrogen-low'
+                    : provider === 'mark-core'
+                      ? markEngineStatus?.activeModel || 'gemini-4-hydrogen-low'
                       : provider === 'openai'
                         ? 'gpt-4o'
                         : provider === 'anthropic'
                           ? 'claude-3-7-sonnet-latest'
                           : provider === 'gemini'
                             ? 'gemini-2.5-flash'
-                            : 'lark-agent-v3';
-                onUpdatePreferences({ activeProvider: provider, activeModel: defaultModel });
+                            : provider === 'custom'
+                              ? TOKENHARBOR_PROVIDER_PRESET.model
+                              : 'mark-agent-v3';
+                if (provider === 'custom') {
+                  setCustomProviderDraft({
+                    name: TOKENHARBOR_PROVIDER_PRESET.name,
+                    baseUrl: TOKENHARBOR_PROVIDER_PRESET.baseUrl,
+                    keyEnv: TOKENHARBOR_PROVIDER_PRESET.keyEnv,
+                    model: TOKENHARBOR_PROVIDER_PRESET.model,
+                  });
+                  onUpdatePreferences({
+                    activeProvider: provider,
+                    activeModel: TOKENHARBOR_PROVIDER_PRESET.model,
+                    customProvider: { ...TOKENHARBOR_PROVIDER_PRESET },
+                  });
+                } else {
+                  onUpdatePreferences({ activeProvider: provider, activeModel: defaultModel });
+                }
                 flashSaved('Runtime switched');
               }}
               options={[
-                { value: 'lark-core', label: 'Lark Core (Anvaya.sh — Headless Hermes)' },
+                { value: 'mark-core', label: 'Mark Core (Anvaya.sh — Headless Mark)' },
                 { value: 'antigravity', label: 'Google Antigravity (Background OAuth)' },
-                { value: 'built-in', label: 'Lark Built-In Autonomous Engine' },
+                { value: 'built-in', label: 'Mark Built-In Autonomous Engine' },
                 { value: 'openai', label: 'OpenAI (GPT-4o / o3)' },
                 { value: 'anthropic', label: 'Anthropic (Claude Sonnet / Opus)' },
                 { value: 'gemini', label: 'Google Gemini (2.5 Flash / Pro)' },
+                { value: 'custom', label: 'Custom provider (OpenAI-compatible) — TokenHarbor preset' },
               ]}
             />
 
             {preferences.activeProvider === 'antigravity' && agyStatus && agyStatus.models.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {agyStatus.models.map((m) => (
-                  <GlassButton
+                  <Button
                     key={m.id}
                     type="button"
                     size="sm"
                     material={preferences.activeModel === m.id ? 'tinted' : 'clear'}
-                    className={preferences.activeModel === m.id ? 'bg-[#3291FF] text-white' : ''}
+                    className={preferences.activeModel === m.id ? 'bg-[var(--fill-primary)] text-[var(--fill-primary-on)]' : ''}
                     onClick={() => {
                       onUpdatePreferences({ activeModel: m.id });
                       flashSaved('Model switched');
                     }}
                   >
                     {m.label}
-                  </GlassButton>
+                  </Button>
                 ))}
+              </div>
+            )}
+
+            {preferences.activeProvider === 'custom' && (
+              <div className="rounded-2xl border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3.5 space-y-3" data-testid="custom-provider-card">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-medium text-[var(--text-primary)]">Custom Provider</div>
+                    <div className="text-[12px] text-[var(--text-secondary)] truncate">
+                      {customProviderStatus
+                        ? `${customProviderStatus.name} · ${customProviderStatus.model} · key ${customProviderStatus.keyConfigured ? `configured (${customProviderStatus.keySource})` : 'not found'}`
+                        : 'OpenAI-compatible endpoint. Key is read from Mark agent config (~/.mark/.env).'}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    material="tinted"
+                    className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
+                    data-testid="add-tokenharbor-provider"
+                    onClick={async () => {
+                      setCustomProviderDraft({
+                        name: TOKENHARBOR_PROVIDER_PRESET.name,
+                        baseUrl: TOKENHARBOR_PROVIDER_PRESET.baseUrl,
+                        keyEnv: TOKENHARBOR_PROVIDER_PRESET.keyEnv,
+                        model: TOKENHARBOR_PROVIDER_PRESET.model,
+                      });
+                      setModelInput(TOKENHARBOR_PROVIDER_PRESET.model);
+                      await onUpdatePreferences({
+                        activeProvider: 'custom',
+                        activeModel: TOKENHARBOR_PROVIDER_PRESET.model,
+                        customProvider: { ...TOKENHARBOR_PROVIDER_PRESET },
+                      });
+                      api.getCustomProviderStatus().then((d) => setCustomProviderStatus(d)).catch(() => {});
+                      flashSaved('TokenHarbor provider added');
+                    }}
+                  >
+                    Add TokenHarbor
+                  </Button>
+                </div>
+                <p className="text-[11.5px] text-[var(--text-secondary)]">
+                  TokenHarbor preset: <code>https://tokenharbor.ai/v1</code> · model <code>deepseek-v4.1-flash:free</code>. The API key is taken from Mark agent config via env var{' '}
+                  <code>{TOKENHARBOR_PROVIDER_PRESET.keyEnv}</code> in <code>~/.mark/.env</code> — it is never copied into Mark&apos;s repo or database. Paste an override below only if you need a different key.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(
+                    [
+                      { id: 'name', label: 'Provider Name' },
+                      { id: 'baseUrl', label: 'Base URL' },
+                      { id: 'keyEnv', label: 'API Key Env Var (Mark ~/.mark/.env)' },
+                      { id: 'model', label: 'Custom Provider Model' },
+                    ] as const
+                  ).map((field) => (
+                    <div key={field.id}>
+                      <label className="mb-1.5 block text-[11.5px] uppercase tracking-wider text-[var(--text-secondary)]">{field.label}</label>
+                      <Input
+                        size="md"
+                        className="w-full"
+                        value={customProviderDraft[field.id]}
+                        onValueChange={(next) => setCustomProviderDraft((prev) => ({ ...prev, [field.id]: next }))}
+                        aria-label={field.label}
+                        data-testid={`custom-provider-${field.id}-input`}
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="md"
+                    material="clear"
+                    onClick={async () => {
+                      const slug = customProviderDraft.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom';
+                      await onUpdatePreferences({
+                        activeModel: customProviderDraft.model.trim() || TOKENHARBOR_PROVIDER_PRESET.model,
+                        customProvider: {
+                          name: customProviderDraft.name.trim(),
+                          slug,
+                          baseUrl: customProviderDraft.baseUrl.trim(),
+                          keyEnv: customProviderDraft.keyEnv.trim(),
+                          model: customProviderDraft.model.trim(),
+                        },
+                      });
+                      setModelInput(customProviderDraft.model.trim());
+                      api.getCustomProviderStatus().then((d) => setCustomProviderStatus(d)).catch(() => {});
+                      flashSaved('Custom provider saved');
+                    }}
+                  >
+                    Save Custom Provider
+                  </Button>
+                  <Button
+                    type="button"
+                    size="md"
+                    material="clear"
+                    disabled={customProviderTestBusy}
+                    data-testid="test-custom-provider"
+                    onClick={async () => {
+                      setCustomProviderTestBusy(true);
+                      setCustomProviderTestError('');
+                      setCustomProviderTestResult('');
+                      try {
+                        const res = await api.testCustomProvider();
+                        setCustomProviderTestResult(`${res.provider} · ${res.modelUsed}: ${res.reply}`);
+                      } catch (err) {
+                        setCustomProviderTestError(err instanceof Error ? err.message : 'Custom provider test failed');
+                      } finally {
+                        setCustomProviderTestBusy(false);
+                      }
+                    }}
+                  >
+                    {customProviderTestBusy ? 'Testing…' : 'Test Provider'}
+                  </Button>
+                </div>
+                {customProviderTestResult && <div className="break-words text-[12px] text-emerald-400">{customProviderTestResult}</div>}
+                {customProviderTestError && <div className="break-words text-[11.5px] text-rose-400">{customProviderTestError}</div>}
               </div>
             )}
 
@@ -2078,14 +2686,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div>
                 <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">Model Identifier</label>
                 <div className="flex items-center gap-2">
-                  <GlassInput
+                  <Input
                     size="md"
                     className="flex-1"
                     value={modelInput}
                     onValueChange={setModelInput}
                     aria-label="Model Identifier"
                   />
-                  <GlassButton
+                  <Button
                     type="button"
                     size="md"
                     material="clear"
@@ -2095,7 +2703,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                   >
                     Apply
-                  </GlassButton>
+                  </Button>
                 </div>
               </div>
 
@@ -2104,7 +2712,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Live Voice Model (Gemini Live Bidirectional Audio)
                 </label>
                 <div className="flex items-center gap-2">
-                  <GlassInput
+                  <Input
                     size="md"
                     className="flex-1"
                     value={liveModelInput}
@@ -2112,7 +2720,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     aria-label="Live Voice Model"
                     data-testid="live-model-input"
                   />
-                  <GlassButton
+                  <Button
                     type="button"
                     size="md"
                     material="clear"
@@ -2122,7 +2730,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                   >
                     Apply
-                  </GlassButton>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -2134,6 +2742,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   { id: 'gemini', label: 'GEMINI API KEY (Gemini 4 Live Audio)' },
                   { id: 'openai', label: 'OPENAI API KEY' },
                   { id: 'anthropic', label: 'ANTHROPIC API KEY' },
+                  { id: 'custom', label: 'CUSTOM PROVIDER API KEY (optional override — default: Mark ~/.mark/.env)' },
                 ] as const
               ).map((prov) => (
                 <div key={prov.id}>
@@ -2141,17 +2750,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {prov.label}
                   </label>
                   <div className="flex items-center gap-2">
-                    <GlassInput
+                    <Input
                       size="md"
                       className="flex-1"
                       type="password"
                       value={apiKeyDrafts[prov.id] || ''}
                       onValueChange={(next) => setApiKeyDrafts((prev) => ({ ...prev, [prov.id]: next }))}
-                      placeholder={`Enter ${prov.id} key (stored locally in data/lark.db)`}
+                      placeholder={`Enter ${prov.id} key (stored locally in data/mark.db)`}
                       aria-label={prov.label}
                       data-testid={`api-key-${prov.id}-input`}
                     />
-                    <GlassButton
+                    <Button
                       type="button"
                       size="md"
                       material="clear"
@@ -2161,7 +2770,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }}
                     >
                       Save
-                    </GlassButton>
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -2171,55 +2780,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* DATA & EXPORT */}
         {section === 'data' && (
-          <div className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4">
+          <div className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-5 space-y-4">
             <div className="text-[14px] font-medium text-[var(--text-primary)]">Personal Data Archive</div>
             <p className="text-[13px] text-[var(--text-secondary)]">
               Export every thread, generated card, Page, Home widget, scheduled task, and accepted memory in structured JSON.
             </p>
-            <GlassButton
+            <Button
               asChild
               size="lg"
               material="tinted"
-              className="bg-[#3291FF] text-white"
-              icon={<HugeiconsIcon icon={Download01Icon} />}
+              className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
+              icon={<MarkDownloadIcon />}
             >
-              <a href="/api/export" download="lark-data-export.json">
+              <a href="/api/export" download="mark-data-export.json">
                 Export All Data (.json)
               </a>
-            </GlassButton>
+            </Button>
           </div>
         )}
 
-        {/* COMPUTER USE, BROWSER & MICRO-VM (GlassAccordion tiles) */}
+        {/* COMPUTER USE, BROWSER & MICRO-VM (Accordion tiles) */}
         {section === 'computer-use' && (
           <div className="space-y-4" data-testid="computer-use-section">
             {computerUseError && (
-              <div className="rounded-2xl border border-rose-500/30 bg-rose-500/15 px-4 py-2.5 text-[12.5px] text-rose-300">
+              <div className="break-words rounded-2xl border border-rose-500/30 bg-rose-500/15 px-4 py-2.5 text-[12.5px] text-rose-300">
                 {computerUseError}
               </div>
             )}
 
-            <GlassAccordion variant="tiles" multiple defaultValue={['mode', 'microvm']}>
-              <GlassAccordionItem value="mode">
-                <GlassAccordionTrigger>
+            <Accordion variant="tiles" multiple defaultValue={['mode', 'microvm']}>
+              <AccordionItem value="mode">
+                <AccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Execution Target Mode</span>
-                    <span className="shrink-0 rounded-full bg-[#3291FF]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#3291FF]">
+                    <span className="shrink-0 rounded-full bg-[var(--fill-primary)]/20 px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-info)]">
                       {preferences.computerUseMode === 'browser-cdp'
-                        ? 'CDP'
+                        ? (isMarkBrowserEngine ? 'Gecko' : 'CDP')
                         : preferences.computerUseMode === 'host'
                           ? 'Host'
                           : 'VM'}
                     </span>
                   </div>
-                </GlassAccordionTrigger>
-                <GlassAccordionContent>
+                </AccordionTrigger>
+                <AccordionContent>
                   <div className="space-y-3 pt-1">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {(
                         [
                           { id: 'microvm', label: 'Micro-VM Isolated', desc: 'Sandboxed Docker Xvfb + Chromium' },
-                          { id: 'browser-cdp', label: 'Connected Browser', desc: 'Control active Chromium tabs via CDP' },
+                          { id: 'browser-cdp', label: 'Connected Browser', desc: isMarkBrowserEngine ? 'Control tabs in Mark Browser' : 'Control active Chromium tabs via CDP' },
                           { id: 'host', label: 'Full Host Computer', desc: 'Whole-desktop grim / hyprctl / ydotool' },
                         ] as const
                       ).map((m) => {
@@ -2257,30 +2866,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       })}
                     </div>
                   </div>
-                </GlassAccordionContent>
-              </GlassAccordionItem>
+                </AccordionContent>
+              </AccordionItem>
 
-              <GlassAccordionItem value="microvm">
-                <GlassAccordionTrigger>
+              <AccordionItem value="microvm">
+                <AccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Docker Micro-VM</span>
                     <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${computerUseStatus?.microvm?.running ? 'bg-emerald-500/20 text-emerald-400' : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'}`}>
                       {computerUseStatus?.microvm?.running ? 'Live' : 'Idle'}
                     </span>
                   </div>
-                </GlassAccordionTrigger>
-                <GlassAccordionContent>
+                </AccordionTrigger>
+                <AccordionContent>
                   <div className="space-y-3 pt-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[12px] text-[var(--text-secondary)]">
-                        {computerUseStatus?.microvm?.containerName || 'lark-microvm'} · CDP :{computerUseStatus?.microvm?.cdpPort ?? 9223}
+                        {computerUseStatus?.microvm?.containerName || 'mark-microvm'} · CDP :{computerUseStatus?.microvm?.cdpPort ?? 9223}
                       </span>
                       <div className="flex items-center gap-2">
-                        <GlassButton
+                        <Button
                           type="button"
                           size="sm"
                           material="tinted"
-                          className="bg-[#3291FF] text-white"
+                          className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                           disabled={vmBusy}
                           data-testid="microvm-toggle-btn"
                           onClick={async () => {
@@ -2303,13 +2912,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }}
                         >
                           {vmBusy ? 'Working…' : computerUseStatus?.microvm?.running ? 'Stop VM' : 'Start VM'}
-                        </GlassButton>
-                        <GlassButton
+                        </Button>
+                        <Button
                           type="button"
                           size="sm"
                           material="clear"
                           disabled={vmBusy}
-                          icon={<HugeiconsIcon icon={Camera01Icon} />}
+                          icon={<MarkCameraIcon />}
                           onClick={async () => {
                             setVmBusy(true);
                             setComputerUseError('');
@@ -2325,9 +2934,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }}
                         >
                           Screenshot
-                        </GlassButton>
+                        </Button>
                         {computerUseStatus?.microvm?.noVncUrl && (
-                          <GlassButton
+                          <Button
                             asChild
                             size="sm"
                             material="clear"
@@ -2337,7 +2946,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <a href={computerUseStatus.microvm.noVncUrl} target="_blank" rel="noreferrer">
                               noVNC
                             </a>
-                          </GlassButton>
+                          </Button>
                         )}
                       </div>
                     </div>
@@ -2369,7 +2978,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }}
                       className="flex items-center gap-2"
                     >
-                      <GlassInput
+                      <Input
                         size="md"
                         className="flex-1"
                         start={<HugeiconsIcon icon={ComputerTerminal01Icon} />}
@@ -2378,24 +2987,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         placeholder="Run command inside Micro-VM…"
                         aria-label="Micro-VM command"
                       />
-                      <GlassButton type="submit" size="md" material="clear" disabled={vmBusy}>
+                      <Button type="submit" size="md" material="clear" disabled={vmBusy}>
                         Run
-                      </GlassButton>
+                      </Button>
                     </form>
 
                     {vmExecResult && (
-                      <pre className="lark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-black/40 p-2.5 text-[11.5px] font-mono text-[var(--text-primary)] whitespace-pre-wrap">
+                      <pre className="mark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-black/40 p-2.5 text-[11.5px] font-mono text-[var(--text-primary)] whitespace-pre-wrap [overflow-wrap:anywhere]">
                         {vmExecResult.stdout || vmExecResult.stderr || `Exit ${vmExecResult.exitCode}`}
                       </pre>
                     )}
                   </div>
-                </GlassAccordionContent>
-              </GlassAccordionItem>
+                </AccordionContent>
+              </AccordionItem>
 
-              <GlassAccordionItem value="browser">
-                <GlassAccordionTrigger>
+              <AccordionItem value="browser">
+                <AccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
-                    <span>Interconnected Agent Browser (CDP)</span>
+                    <span>{isMarkBrowserEngine ? 'Mark Browser (Gecko)' : 'Agent Browser (Chromium CDP)'}</span>
                     <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${computerUseStatus?.browser?.connected || computerUseStatus?.zenBridge?.connected ? 'bg-emerald-500/20 text-emerald-400' : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'}`}>
                       {computerUseStatus?.zenBridge?.connected
                         ? 'Linked'
@@ -2404,20 +3013,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'Ready'}
                     </span>
                   </div>
-                </GlassAccordionTrigger>
-                <GlassAccordionContent>
+                </AccordionTrigger>
+                <AccordionContent>
                   <div className="space-y-3 pt-1">
-                    <GlassButtonGroup size="sm" material="clear" aria-label="Browser CDP actions">
-                      <GlassButtonGroupItem
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="group" aria-label="Browser engine">
+                      {(
+                        [
+                          { id: 'mark', label: 'Mark Browser (Gecko)', desc: 'Default. Mark’s dedicated isolated Gecko browser — separate from your personal browser. Verification pauses for you to complete manually.' },
+                          { id: 'chromium-cdp', label: 'Chromium CDP (legacy)', desc: 'Explicit legacy option. Isolated Chromium controlled via CDP.' },
+                        ] as const
+                      ).map((engineOption) => {
+                        const selected = browserEngine === engineOption.id;
+                        return (
+                          <div
+                            key={engineOption.id}
+                            role="button"
+                            tabIndex={0}
+                            data-testid={`browser-engine-${engineOption.id}`}
+                            onClick={async () => {
+                              await onUpdatePreferences({ browserEngine: engineOption.id });
+                              flashSaved(`Browser engine: ${engineOption.label}`);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                void onUpdatePreferences({ browserEngine: engineOption.id });
+                              }
+                            }}
+                            className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#3291FF]/60 bg-[var(--fill-tertiary)]'
+                                : 'border-[var(--stroke-secondary)] hover:bg-[var(--hover-wash)]'
+                            }`}
+                          >
+                            <div className="text-[13px] font-medium text-[var(--text-primary)]">{engineOption.label}</div>
+                            <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">{engineOption.desc}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <ButtonGroup size="sm" material="clear" aria-label="Browser actions">
+                      <ButtonGroupItem
                         disabled={browserBusy}
                         data-testid="launch-cdp-browser-btn"
                         onClick={async () => {
                           setBrowserBusy(true);
                           setComputerUseError('');
                           try {
-                            await api.launchConnectedBrowser();
+                            if (isMarkBrowserEngine) {
+                              const preview = await api.getAgentBrowserPreview(true);
+                              if (!preview.connected) throw new Error(preview.error || 'Mark Browser did not start');
+                              flashSaved('Mark Browser launched');
+                            } else {
+                              await api.launchConnectedBrowser();
+                              flashSaved('Agent Browser launched');
+                            }
                             await refreshComputerUse();
-                            flashSaved('Agent Browser launched');
                           } catch (err) {
                             setComputerUseError(err instanceof Error ? err.message : 'Failed to launch browser');
                           } finally {
@@ -2426,9 +3078,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }}
                       >
                         <HugeiconsIcon icon={Globe02Icon} />
-                        <span>{browserBusy ? 'Launching…' : 'Launch Agent Browser'}</span>
-                      </GlassButtonGroupItem>
-                      <GlassButtonGroupItem
+                        <span>{browserBusy ? 'Launching…' : isMarkBrowserEngine ? 'Launch Mark Browser' : 'Launch Agent Browser'}</span>
+                      </ButtonGroupItem>
+                      <ButtonGroupItem
                         data-testid="open-zen-bridge-btn"
                         onClick={async () => {
                           const r = await api.openZenDebugging();
@@ -2437,11 +3089,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }}
                       >
                         Sync / Load Zen Extension
-                      </GlassButtonGroupItem>
-                    </GlassButtonGroup>
+                      </ButtonGroupItem>
+                      <ButtonGroupItem
+                        disabled={zenSyncBusy || !computerUseStatus?.zenBridge?.connected}
+                        data-testid="sync-zen-session-btn"
+                        title={computerUseStatus?.zenBridge?.connected ? 'Copy signed-in Zen cookies into Mark Browser' : 'Connect Zen Bridge first (Sync / Load Zen Extension)'}
+                        onClick={async () => {
+                          setZenSyncBusy(true);
+                          setComputerUseError('');
+                          try {
+                            const r = await api.syncZenSession();
+                            if (!r.ok) throw new Error(r.error || 'Zen session sync failed');
+                            const data = (r.data ?? {}) as { zenSyncedCookies?: unknown; cookiesSynced?: unknown };
+                            const n = typeof data.zenSyncedCookies === 'number'
+                              ? data.zenSyncedCookies
+                              : typeof data.cookiesSynced === 'number'
+                                ? data.cookiesSynced
+                                : null;
+                            setZenSyncedCount(n);
+                            flashSaved(n != null ? `Synced ${n} signed-in cookie${n === 1 ? '' : 's'} to Mark Browser` : 'Zen session synced to Mark Browser');
+                            await refreshComputerUse();
+                          } catch (err) {
+                            setComputerUseError(err instanceof Error ? err.message : 'Zen session sync failed');
+                          } finally {
+                            setZenSyncBusy(false);
+                          }
+                        }}
+                      >
+                        <span>{zenSyncBusy ? 'Syncing…' : 'Sync signed-in session cookies'}</span>
+                      </ButtonGroupItem>
+                    </ButtonGroup>
 
+                    <div className="text-[12px] leading-relaxed text-[var(--text-secondary)] space-y-1" data-testid="sync-zen-session-guidance">
+                      {computerUseStatus?.zenBridge?.connected ? (
+                        <p>
+                          Zen Bridge is connected
+                          {(computerUseStatus?.zenBridge?.syncedCookiesCount ?? 0) > 0
+                            ? ` — ${computerUseStatus?.zenBridge?.syncedCookiesCount} signed-in cookies available from Zen`
+                            : ''}
+                          . Sync copies them into Mark Browser’s isolated Gecko profile (your Zen profile itself is never touched or driven).
+                        </p>
+                      ) : (
+                        <p>
+                          Zen Bridge is not connected yet — use “Sync / Load Zen Extension” above and enable it in Zen, then sync signed-in cookies here.
+                        </p>
+                      )}
+                      <p>
+                        Syncing signed-in cookies from Zen — and preferring web_search for research — avoids repeated “I am not a robot” checks. Real CAPTCHAs still pause for you to complete in the Browser workspace; Mark never solves them automatically.
+                      </p>
+                      {zenSyncedCount != null && (
+                        <p role="status" data-testid="sync-zen-session-status">
+                          {zenSyncedCount} signed-in cookie{zenSyncedCount === 1 ? '' : 's'} synced to Mark Browser.
+                        </p>
+                      )}
+                    </div>
+                    {isMarkBrowserEngine ? (
+                      <div className="text-[12px] text-[var(--text-secondary)]">
+                        CDP attach is for the legacy Chromium engine only. Mark Browser (Gecko) needs no CDP URL — launch it above, then use the Browser workspace to watch or take over.
+                      </div>
+                    ) : (
                     <div className="flex items-center gap-2">
-                      <GlassInput
+                      <Input
                         size="md"
                         className="flex-1"
                         value={cdpUrlInput}
@@ -2449,7 +3157,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         placeholder="http://127.0.0.1:9222"
                         aria-label="Browser CDP URL"
                       />
-                      <GlassButton
+                      <Button
                         type="button"
                         size="md"
                         material="clear"
@@ -2470,37 +3178,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }}
                       >
                         Attach CDP
-                      </GlassButton>
+                      </Button>
                     </div>
+                    )}
                   </div>
-                </GlassAccordionContent>
-              </GlassAccordionItem>
+                </AccordionContent>
+              </AccordionItem>
 
-              <GlassAccordionItem value="host">
-                <GlassAccordionTrigger>
+              <AccordionItem value="host">
+                <AccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2">
                     <span>Host Desktop Control &amp; Audit Log</span>
                     <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${preferences.hostControlAllowed ? 'bg-amber-500/20 text-amber-400' : 'bg-[var(--fill-tertiary)] text-[var(--text-secondary)]'}`}>
                       {preferences.hostControlAllowed ? 'Active' : 'Safe'}
                     </span>
                   </div>
-                </GlassAccordionTrigger>
-                <GlassAccordionContent>
+                </AccordionTrigger>
+                <AccordionContent>
                   <div className="space-y-3 pt-1">
+                    <div className="flex items-center justify-between gap-3 rounded-[16px] border border-[var(--stroke-primary)] bg-[var(--cell-bg)] p-3" data-testid="full-access-row">
+                      <div>
+                        <div className="text-[13px] font-medium text-[var(--text-primary)]">Full access</div>
+                        <div className="text-[12px] text-[var(--text-secondary)]">Coder + PA mode, like Codex full access: host shell, files anywhere, desktop and browser control without approval prompts. Emergency Stop below revokes it.</div>
+                      </div>
+                      <div className="shrink-0" data-testid="full-access-toggle">
+                        <Switch
+                          checked={Boolean(preferences.fullAccess)}
+                          aria-label="Full access"
+                          size="md"
+                          color="#f59e0b"
+                          onChange={async (next) => {
+                            if (next) {
+                              // Full Access is broader than Host Control and was
+                              // previously enabled with no confirmation at all.
+                              setFullAccessConfirmOpen(true);
+                              return;
+                            }
+                            await onUpdatePreferences({ fullAccess: false });
+                            await refreshComputerUse();
+                            flashSaved('Full access off');
+                          }}
+                        />
+                      </div>
+                    </div>
+
                     <div className="flex items-center justify-between gap-3">
                       <div className="text-[12px] text-[var(--text-secondary)]">
                         Off by default. Allows screen capture (grim), OCR (tesseract), window focus, and input.
                       </div>
-                      <div data-testid="host-control-toggle">
+                      <div className="shrink-0" data-testid="host-control-toggle">
                         <Switch
                           checked={Boolean(preferences.hostControlAllowed)}
-                          label=""
+                          aria-label="Host control"
                           size="md"
                           color="#f59e0b"
                           onChange={async (next) => {
                             if (!next) {
                               await onUpdatePreferences({
                                 hostControlAllowed: false,
+                                fullAccess: false,
                                 computerUseMode: preferences.computerUseMode === 'host' ? 'microvm' : preferences.computerUseMode,
                               });
                               await refreshComputerUse();
@@ -2514,22 +3250,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
 
                     <div data-testid="emergency-stop-btn">
-                      <GlassSlideToConfirm
+                      <SlideToConfirm
                         size="sm"
                         fillClassName="bg-rose-600 text-white"
                         pendingLabel="Halting…"
                         successLabel="Halted"
                         resetAfter={1600}
-                        icon={<HugeiconsIcon icon={Shield01Icon} />}
+                        icon={<HugeiconsIcon icon={LockIcon} size={16} />}
                         onConfirm={async () => {
-                          await onUpdatePreferences({ hostControlAllowed: false, computerUseMode: 'microvm' });
+                          await api.abortComputerUse().catch(() => {});
+                          await onUpdatePreferences({ hostControlAllowed: false, fullAccess: false, computerUseMode: 'microvm' });
                           await api.stopMicroVm().catch(() => {});
                           await refreshComputerUse();
                           flashSaved('Emergency Stop Executed');
                         }}
                       >
                         Slide for Emergency Stop All
-                      </GlassSlideToConfirm>
+                      </SlideToConfirm>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3" data-testid="computer-use-reset-row">
+                      <div className="text-[12px] text-[var(--text-secondary)]">
+                        Emergency Stop stays on until you reset it here. Resetting only clears the stop — it does not
+                        enable Host Control or Full Access.
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        material="clear"
+                        className="shrink-0"
+                        disabled={computerUseStatus?.aborted !== true}
+                        data-testid="computer-use-reset-abort-btn"
+                        onClick={async () => {
+                          await api.resetComputerUseAbort();
+                          await refreshComputerUse();
+                          flashSaved('Emergency Stop reset — Host Control remains off unless you enable it');
+                        }}
+                      >
+                        Reset Emergency Stop
+                      </Button>
                     </div>
 
                     <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
@@ -2537,19 +3296,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <HugeiconsIcon icon={Activity01Icon} className="size-3.5" />
                         Live Audit Log ({computerUseLogs.length})
                       </span>
-                      <GlassButton
+                      <Button
                         type="button"
                         size="sm"
                         material="clear"
                         className="w-8 !px-0"
                         aria-label="Refresh status"
                         onClick={() => void refreshComputerUse()}
-                        icon={<HugeiconsIcon icon={RefreshIcon} />}
+                        icon={<MarkRefreshIcon />}
                       />
                     </div>
 
                     <div
-                      className="lark-scroll max-h-[180px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]"
+                      className="mark-scroll max-h-[180px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]"
                       data-testid="computer-use-audit-log"
                     >
                       {computerUseLogs.length === 0 ? (
@@ -2560,14 +3319,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         computerUseLogs.map((log) => (
                           <div key={log.id} className="flex items-start justify-between gap-2 px-3 py-2 text-[11.5px]">
                             <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono font-medium text-[var(--text-primary)]">{log.action}</span>
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="min-w-0 truncate font-mono font-medium text-[var(--text-primary)]">{log.action}</span>
                                 <span className="rounded bg-[var(--fill-tertiary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                                   {log.mode}
                                 </span>
-                                <GlassBadge dotColor={!log.allowed ? '#f43f5e' : log.ok ? '#10b981' : '#f59e0b'}>
+                                <Badge dotColor={!log.allowed ? '#f43f5e' : log.ok ? '#10b981' : '#f59e0b'}>
                                   {!log.allowed ? 'Deny' : log.ok ? 'OK' : 'Warn'}
-                                </GlassBadge>
+                                </Badge>
                               </div>
                               {log.resultSummary && (
                                 <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
@@ -2583,28 +3342,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )}
                     </div>
                   </div>
-                </GlassAccordionContent>
-              </GlassAccordionItem>
+                </AccordionContent>
+              </AccordionItem>
 
-              <GlassAccordionItem value="handoff">
-                <GlassAccordionTrigger>
+              <AccordionItem value="handoff">
+                <AccordionTrigger>
                   <div className="flex w-full items-center justify-between pr-2" data-testid="handoff-specialties-section">
                     <span>Handoff² &amp; Specialties</span>
-                    <GlassBadge>{String(handoffRuns.length)}</GlassBadge>
+                    <span className="shrink-0 rounded-full bg-[var(--fill-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                      {handoffRuns.length}
+                    </span>
                   </div>
-                </GlassAccordionTrigger>
-                <GlassAccordionContent>
+                </AccordionTrigger>
+                <AccordionContent>
                   <div className="space-y-3 pt-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
                         <HugeiconsIcon icon={ZapIcon} className="size-3.5" />
                         Batched multi-step automation &amp; macros
                       </span>
-                      <GlassButton
+                      <Button
                         type="button"
                         size="sm"
                         material="tinted"
-                        className="bg-[#3291FF] text-white"
+                        className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]"
                         disabled={handoffBusy}
                         data-testid="run-sample-handoff-btn"
                         onClick={async () => {
@@ -2632,7 +3393,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }}
                       >
                         {handoffBusy ? 'Running…' : 'Run Sample Handoff'}
-                      </GlassButton>
+                      </Button>
                     </div>
 
                     {lastHandoffResult && (
@@ -2640,14 +3401,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <span className="font-medium text-[var(--text-primary)]">
                           Batch {lastHandoffResult.id.slice(0, 8)} · {lastHandoffResult.steps.length} steps
                         </span>
-                        <GlassBadge dotColor={lastHandoffResult.ok ? '#10b981' : '#f59e0b'}>
+                        <Badge dotColor={lastHandoffResult.ok ? '#10b981' : '#f59e0b'}>
                           {lastHandoffResult.ok ? 'Done' : 'Fail'}
-                        </GlassBadge>
+                        </Badge>
                       </div>
                     )}
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className="lark-scroll max-h-[140px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
+                      <div className="mark-scroll max-h-[140px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
                         {handoffRuns.length === 0 ? (
                           <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">No batched runs yet.</div>
                         ) : (
@@ -2662,7 +3423,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         )}
                       </div>
 
-                      <div className="lark-scroll max-h-[140px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
+                      <div className="mark-scroll max-h-[140px] overflow-y-auto rounded-xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] divide-y divide-[var(--stroke-secondary)]">
                         {specialties.length === 0 ? (
                           <div className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">No specialties yet.</div>
                         ) : (
@@ -2678,9 +3439,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     </div>
                   </div>
-                </GlassAccordionContent>
-              </GlassAccordionItem>
-            </GlassAccordion>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
           </div>
         )}
 
@@ -2692,7 +3453,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               await onUpdatePreferences({ projectLockPin: pinInput });
               flashSaved('PIN updated');
             }}
-            className="rounded-[22px] border border-[var(--stroke-primary)] glass-panel p-5 space-y-4"
+            className="rounded-[22px] border border-[var(--stroke-primary)] surface-panel p-5 space-y-4"
           >
             <div>
               <div className="text-[14px] font-medium text-[var(--text-primary)]">Project Lock PIN</div>
@@ -2700,7 +3461,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Used to unlock sensitive projects marked with Project Lock.
               </p>
               <div className="flex items-center gap-2">
-                <GlassInput
+                <Input
                   size="md"
                   className="w-48"
                   type="password"
@@ -2708,9 +3469,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onValueChange={setPinInput}
                   aria-label="Project Lock PIN"
                 />
-                <GlassButton type="submit" size="md" material="tinted" className="bg-[#3291FF] text-white">
+                <Button type="submit" size="md" material="tinted" className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)]">
                   Save PIN
-                </GlassButton>
+                </Button>
               </div>
             </div>
             <div className="border-t border-[var(--stroke-secondary)] pt-3 text-[12.5px] text-[var(--text-secondary)]">
@@ -2730,6 +3491,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           flashSaved('Host control enabled');
         }}
       />
+      <Dialog open={fullAccessConfirmOpen} onOpenChange={(next) => !next && setFullAccessConfirmOpen(false)}>
+        <DialogContent className="w-[min(92vw,440px)] !max-w-none" data-testid="full-access-confirm-modal">
+          <DialogTitle>Enable Full Access?</DialogTitle>
+          <DialogDescription>
+            Full Access is broader than Host Control: the agent can use the host shell, read and write files
+            anywhere, and control the desktop and browser without approval prompts.
+          </DialogDescription>
+          <p className="mt-3 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+            /cua tasks and computer control only need Host Control — Full Access is not required for them. You can
+            turn Full Access off again, or trigger Emergency Stop, at any time.
+          </p>
+          <DialogFooter>
+            <DialogClose variant="quiet" onClick={() => setFullAccessConfirmOpen(false)} data-testid="full-access-cancel-btn">
+              Keep Off
+            </DialogClose>
+            <Button
+              type="button"
+              size="md"
+              material="tinted"
+              className="bg-amber-500 font-semibold text-black"
+              data-testid="full-access-confirm-btn"
+              onClick={async () => {
+                setFullAccessConfirmOpen(false);
+                await onUpdatePreferences({ fullAccess: true });
+                await refreshComputerUse();
+                flashSaved('Full access on — agent can act freely on this machine');
+              }}
+            >
+              Enable Full Access
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

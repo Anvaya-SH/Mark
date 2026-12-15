@@ -1,3 +1,4 @@
+import { validPanelPath } from '../shared/panelIcon.ts';
 import type { HomeCard } from '../shared/types.ts';
 import { deleteHomeCard, getHomeCards, saveHomeCard } from './db.ts';
 import { sseBroker } from './sse.ts';
@@ -18,12 +19,14 @@ export interface HomePanelSummary {
 }
 
 export interface CreateHomePanelInput {
+  template?: 'hydration' | 'hacker_news' | 'counter';
   title?: string;
   prompt?: string;
   goal?: number;
   unit?: string;
   quickButtons?: number[];
   items?: Array<{ id?: string; label: string; block?: string; done?: boolean }>;
+  iconPath?: string;
   tsxBody?: string;
   widgetState?: Record<string, unknown>;
   icon?: 'drop' | 'spark' | 'flame' | 'github' | 'cart' | 'clock';
@@ -37,6 +40,7 @@ export interface UpdateHomePanelInput {
   unit?: string;
   quickButtons?: number[];
   addButtons?: number[];
+  iconPath?: string;
   tsxBody?: string;
   widgetStatePatch?: Record<string, unknown>;
   addItems?: Array<{ label: string; block?: string }>;
@@ -63,14 +67,14 @@ export function findHomePanel(opts: { panelId?: string; targetTitle?: string; qu
   const widgets = getHomeCards().filter((c) => c.kind === 'widget' && c.presentation);
   if (opts.panelId) {
     const byId = widgets.find((c) => c.id === opts.panelId);
-    if (byId) return byId;
+    return byId;
   }
 
   const rawTarget = (opts.targetTitle || opts.query || '').trim().toLowerCase();
-  if (!rawTarget) return widgets[0];
+  if (!rawTarget) return undefined;
 
   const exact = widgets.find((c) => (c.presentation?.header?.title || '').trim().toLowerCase() === rawTarget);
-  if (exact) return exact;
+  if (exact || opts.targetTitle) return exact;
 
   const cleanNeedle = rawTarget
     .replace(/\b(the|my|home|panel|widget|sidebar|tracker|card|from|on|to)\b/g, ' ')
@@ -326,7 +330,7 @@ function parseQuickButtons(text: string): number[] {
 
 export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<HomeCard> {
   const prompt = (input.prompt || input.title || 'Custom Pulse').trim();
-  const lower = prompt.toLowerCase();
+  const iconPath = validPanelPath(input.iconPath);
   const now = new Date().toISOString();
   const order = 10 + getHomeCards().filter((c) => c.kind === 'widget').length;
 
@@ -348,6 +352,7 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
         widgetState: input.widgetState || {},
         body: input.tsxBody.trim(),
         header: {
+          iconPath,
           title: cleanTitle,
           attributions: [{ symbol: input.icon || 'spark' }],
         },
@@ -360,7 +365,7 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
   }
 
   // Hydration / Water panel
-  if (/\b(water|hydration|drink)\b/i.test(`${lower} ${(input.title || '').toLowerCase()}`)) {
+  if (input.template === 'hydration') {
     const parsedGoal = parseNumericGoal(prompt);
     const goalMl = Number(input.goal || parsedGoal.goal || 2500);
     const unit = input.unit || parsedGoal.unit || 'ml';
@@ -390,7 +395,7 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
           ...(input.widgetState || {}),
         },
         body,
-        header: { title: cleanTitle, attributions: [{ symbol: input.icon || 'spark' }] },
+        header: { title: cleanTitle, iconPath, attributions: [{ symbol: input.icon || 'drop' }] },
         actions: [{ id: 'water-summary', label: 'Summarize today', placement: 'footer', prompt: `Summarize my ${cleanTitle} intake today` }],
         fallback: { title: cleanTitle, text: `0 / ${goalMl.toLocaleString()} ${unit} logged today` },
       },
@@ -399,22 +404,13 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
     };
   }
 
-  // Checklist / Deep-Work / Ship Night / Routine
-  if (input.items?.length || /\b(deep-?work|ship\s*night|lotus|schedule|checklist|routine|tasks?|todo)\b/i.test(lower)) {
-    const cleanTitle = input.title?.trim() || inferPanelTitle(prompt, /lotus/i.test(lower) ? 'Lotus Ship Night' : 'Daily Checklist');
-    const initialItems =
-      input.items && input.items.length > 0
-        ? input.items.map((it, idx) => ({
-            id: it.id || `c-${idx + 1}`,
-            block: it.block || 'Tasks',
-            label: it.label,
-          }))
-        : [
-            { id: 'c1', block: 'Morning', label: 'Review priorities & blockers' },
-            { id: 'c2', block: 'Core Sprint', label: 'Ship primary milestone' },
-            { id: 'c3', block: 'Core Sprint', label: 'Run tests & verify edge cases' },
-            { id: 'c4', block: 'Wrap-up', label: 'Clean commit & changelog' },
-          ];
+  if (input.items?.length) {
+    const cleanTitle = input.title?.trim() || inferPanelTitle(prompt, 'Checklist');
+    const initialItems = input.items.map((it, idx) => ({
+      id: it.id || `c-${idx + 1}`,
+      block: it.block || 'Tasks',
+      label: it.label,
+    }));
     const body = buildChecklistTsxBody();
     return {
       id: uid('hc-widget'),
@@ -426,7 +422,7 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
         openAtStart: true,
         widgetState: { items: initialItems, checkedIds: [], collapsedBlocks: [], ...(input.widgetState || {}) },
         body,
-        header: { title: cleanTitle, attributions: [{ symbol: input.icon || 'spark' }] },
+        header: { title: cleanTitle, iconPath, attributions: [{ symbol: input.icon || 'checklist' }] },
         actions: [{ id: 'dw-ask', label: 'Update in Chat', placement: 'footer', prompt: `Review my ${cleanTitle} progress` }],
         fallback: { title: cleanTitle, text: `0 of ${initialItems.length} done` },
       },
@@ -435,65 +431,8 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
     };
   }
 
-  // GitHub repo pulse
-  if (/github|repos?|ci build/i.test(lower)) {
-    const cleanTitle = input.title?.trim() || 'GitHub Pulse';
-    const body = `(() => {
-  const [filter, setFilter] = React.useState('all');
-  const repos = [
-    { name: 'Anvaya-SH/Padma', status: 'failing', prs: 2, note: 'npm audit · Nix CI', color: 'sourceDotOrange' },
-    { name: 'Anvaya-SH/Lark-Core', status: 'passing', prs: 1, note: 'all checks green', color: 'sourceDotTeal' },
-    { name: 'Anvaya-SH/SkyShader', status: 'passing', prs: 0, note: 'Ambient LUT v3.1', color: 'sourceDotBlue' }
-  ];
-  const visible = filter === 'all' ? repos : repos.filter(r => r.status === filter);
-  return (
-    <View style={widgetStyle('body')}>
-      <View style={[widgetStyle('rowBetween'), { alignItems: 'center' }]}>
-        <Pressable onPress={() => setFilter(filter === 'all' ? 'failing' : 'all')} style={widgetStyle('button')}>
-          <Text style={widgetStyle('buttonLabel')}>{filter === 'all' ? 'All repos (3)' : 'Needs attention (1)'}</Text>
-        </Pressable>
-        <Text style={[widgetStyle('entryMeta'), widgetStyle('factDelta')]}>3 open PRs</Text>
-      </View>
-      <View style={widgetStyle('stackSm')}>
-        {visible.map((r) => (
-          <Pressable
-            key={r.name}
-            onPress={() => onAction('prompt', { prompt: 'Check CI status and PRs for ' + r.name })}
-            style={widgetStyle('entryRow')}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-              <View style={[widgetStyle('sourceDot'), widgetStyle(r.color)]} />
-              <View style={{ flex: 1 }}>
-                <Text style={widgetStyle('entryTitle')}>{r.name}</Text>
-                <Text style={widgetStyle('entryMeta')}>{r.note}</Text>
-              </View>
-            </View>
-            <Text style={widgetStyle('entryTrailingSecondary')}>{r.prs > 0 ? r.prs + ' PR' : 'Clean'}</Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
-  );
-})()`;
-    return {
-      id: uid('hc-widget'),
-      kind: 'widget',
-      placement: { order, group: 'panels', dismissible: true },
-      presentation: {
-        requiredRuntimeVersion: '3.1.0',
-        app: true,
-        body,
-        header: { title: cleanTitle, attributions: [{ brand: 'GitHub' }] },
-        actions: [{ id: 'gh-ask', label: 'Ask about CI', placement: 'footer', prompt: 'Summarize failing CI checks and open PRs' }],
-        fallback: { title: cleanTitle, text: 'Live repo status' },
-      },
-      createdAt: now,
-      updatedAt: now,
-    };
-  }
-
   // Hacker News Live
-  if (/hacker\s*news|hn|stories|tech news/i.test(lower)) {
+  if (input.template === 'hacker_news') {
     const cleanTitle = input.title?.trim() || 'Hacker News Live';
     const stories = (await fetchHackerNewsTop(3)).map((s) => ({
       title: s.title.slice(0, 44) + (s.title.length > 44 ? '…' : ''),
@@ -532,7 +471,7 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
         requiredRuntimeVersion: '3.1.0',
         app: true,
         body,
-        header: { title: cleanTitle, attributions: [{ symbol: 'flame' }] },
+        header: { title: cleanTitle, iconPath, attributions: [{ symbol: 'flame' }] },
         actions: [{ id: 'hn-more', label: 'Full digest', placement: 'footer', prompt: 'Show me Hacker News top stories' }],
         fallback: { title: cleanTitle, text: 'Live top tech stories' },
       },
@@ -541,77 +480,7 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
     };
   }
 
-  // Habit / Streak daily 3-dot tracker
-  if (/\b(habit|streak)\b/i.test(lower)) {
-    const cleanTitle =
-      input.title?.trim() ||
-      prompt
-        .replace(/^(create|build|make|add)\s+(a\s+)?(home\s+)?(panel|widget)\s*:?\s*(for|to|about|tracking)?\s*/i, '')
-        .replace(/^[:\s-]+/, '')
-        .slice(0, 32) ||
-      'Daily Habit';
-    const prettyTitle = cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
-    const body = `(() => {
-  const st = widgetState || {};
-  const done = Array.isArray(st.done) ? st.done : [true, false, false];
-  const labels = Array.isArray(st.labels) ? st.labels : ['Morning check-in', 'Focused deep sprint', 'Evening review'];
-  const completed = done.filter(Boolean).length;
-  const toggleIdx = (idx) => {
-    const next = done.map((v, i) => (i === idx ? !v : v));
-    setWidgetState({ ...st, done: next, labels });
-  };
-  return (
-    <View style={widgetStyle('body')}>
-      <View style={[widgetStyle('factsRow'), { justifyContent: 'space-between', alignItems: 'center' }]}>
-        <View>
-          <Text style={widgetStyle('metric')}>{completed}/{labels.length}</Text>
-          <Text style={widgetStyle('entryMeta')}>Completed today</Text>
-        </View>
-        <View style={{ flexDirection: 'row', gap: 5 }}>
-          {[1,1,1,1,0,1,1].map((ok, i) => (
-            <View key={i} style={[widgetStyle('streakDot'), ok ? widgetStyle('streakDotFilled') : null]} />
-          ))}
-        </View>
-      </View>
-      <View style={widgetStyle('stackSm')}>
-        {labels.map((lbl, idx) => (
-          <Pressable
-            key={lbl}
-            onPress={() => toggleIdx(idx)}
-            style={widgetStyle('entryRow')}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-              <View style={[widgetStyle('sourceDot'), widgetStyle(done[idx] ? 'sourceDotTeal' : 'sourceDotQuiet')]} />
-              <Text style={widgetStyle('entryTitle')}>{lbl}</Text>
-            </View>
-            <Text style={[widgetStyle('entryMeta'), widgetStyle('factDelta')]}>{done[idx] ? 'Done' : 'Tap'}</Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
-  );
-})()`;
-    return {
-      id: uid('hc-widget'),
-      kind: 'widget',
-      placement: { order, group: 'panels', dismissible: true },
-      presentation: {
-        requiredRuntimeVersion: '3.1.0',
-        app: true,
-        openAtStart: true,
-        widgetState: { done: [true, false, false], labels: ['Morning check-in', 'Focused deep sprint', 'Evening review'], ...(input.widgetState || {}) },
-        body,
-        header: { title: prettyTitle, attributions: [{ symbol: input.icon || 'spark' }] },
-        actions: [{ id: 'habit-ask', label: 'Ask in Chat', placement: 'footer', prompt: `Update my ${prettyTitle} panel` }],
-        fallback: { title: prettyTitle, text: `${prettyTitle} live panel` },
-      },
-      createdAt: now,
-      updatedAt: now,
-    };
-  }
-
   // Generic parameterized counter / goal / tracker panel with widgetState support
-  const parsedGoal = parseNumericGoal(prompt);
   const cleanTitle =
     input.title?.trim() ||
     inferPanelTitle(
@@ -621,8 +490,11 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
         .replace(/^[:\s-]+/, '')
         .slice(0, 30) || 'Custom Pulse'
     );
-  const goal = Number(input.goal || parsedGoal.goal || 5);
-  const unit = input.unit || parsedGoal.unit || 'done';
+  const goal = Number(input.goal);
+  if (input.template !== 'counter' || !Number.isFinite(goal) || goal <= 0 || !input.unit?.trim()) {
+    throw new Error('Custom panels require tsx_body. Only use template=counter with goal and unit for an explicit numeric tracker. Ask the user for missing information.');
+  }
+  const unit = input.unit.trim();
   const body = `(() => {
   const st = widgetState || {};
   const count = Math.max(0, Number(st.count || 0));
@@ -705,7 +577,7 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
       openAtStart: true,
       widgetState: { count: 0, goal, unit, notes: [], ...(input.widgetState || {}) },
       body,
-      header: { title: cleanTitle, attributions: [{ symbol: input.icon || 'spark' }] },
+      header: { title: cleanTitle, iconPath, attributions: [{ symbol: input.icon || 'target' }] },
       actions: [{ id: 'custom-ask', label: 'Ask in Chat', placement: 'footer', prompt: `Update my ${cleanTitle} panel` }],
       fallback: { title: cleanTitle, text: `${cleanTitle} live panel` },
     },
@@ -715,14 +587,18 @@ export async function buildHomePanelCard(input: CreateHomePanelInput): Promise<H
 }
 
 export async function createHomePanelLive(input: CreateHomePanelInput): Promise<{ card: HomeCard; tempId: string }> {
-  const tempId = uid('skel');
-  const previewTitle = (input.title || input.prompt || 'New panel').slice(0, 44);
-  sseBroker.broadcastUserEvent('home_panel_building', { tempId, title: previewTitle });
   const card = await buildHomePanelCard(input);
+  return publishHomePanel(card);
+}
+
+export function publishHomePanel(card: HomeCard) {
+  const tempId = uid('skel');
+  const previewTitle = card.presentation!.header.title;
   const check = validateWidgetTsx(card.presentation!.body);
   if (!check.ok) {
     throw new Error(`Widget compile failed: ${check.error}`);
   }
+  sseBroker.broadcastUserEvent('home_panel_building', { tempId, title: previewTitle });
   saveHomeCard(card);
   sseBroker.broadcastUserEvent('home_panel_updated', { card, tempId });
   sseBroker.broadcastUserEvent('home_cards_updated', { cardId: card.id });
@@ -748,6 +624,8 @@ export function updateHomePanelLive(input: UpdateHomePanelInput): {
   const prevState = { ...(prevPres.widgetState || {}) } as Record<string, unknown>;
   const instr = (input.instructions || '').trim();
   const changes: string[] = [];
+
+  if (validPanelPath(input.iconPath)) changes.push('updated panel icon');
 
   // 1. Optional TSX upgrade
   let nextBody = prevPres.body;
@@ -851,6 +729,7 @@ export function updateHomePanelLive(input: UpdateHomePanelInput): {
       widgetState: prevState,
       header: {
         ...prevPres.header,
+        iconPath: validPanelPath(input.iconPath) ?? prevPres.header.iconPath,
         title: nextTitle,
       },
       fallback: {

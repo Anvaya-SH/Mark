@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { ResolvedTheme, ThemePreference } from '@shared/types';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ResolvedTheme, ThemePreference, WallpaperMode } from '@shared/types';
+import { fixedWallpaperTheme } from '@shared/wallpaper';
+import { LOW_BATTERY_LEVEL, usePerf, useReducedMotionPreference } from '../lib/perf';
 
 export interface SkyTelemetry {
   lum: number;
@@ -13,7 +15,7 @@ export interface SkyTelemetry {
 }
 
 interface SkyCanvasProps {
-  wallpaperMode: 'ambient' | 'sky' | 'twilight' | 'kerr';
+  wallpaperMode: WallpaperMode;
   grainOverlay?: boolean;
   themePreference: ThemePreference;
   simHour: number | null;
@@ -27,6 +29,177 @@ interface SkyCanvasProps {
 
 const GRAIN_SVG_URI = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E")`;
 
+/** Non-finite telemetry values (missing/garbled sky status) fall back, never poison theme state. */
+function finiteOr(value: unknown, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+const clampNum = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+
+interface BatteryLike {
+  level: number;
+  charging: boolean;
+  addEventListener: (type: string, cb: () => void) => void;
+  removeEventListener: (type: string, cb: () => void) => void;
+}
+
+type SkyFrameProps = Pick<SkyCanvasProps, 'themePreference' | 'simHour' | 'simWmoCode' | 'simCloud' | 'lat' | 'lon'> & {
+  night: boolean;
+  onTelemetry: (telemetry: SkyTelemetry) => void;
+};
+
+function SkyFrame({ night, themePreference, simHour, simWmoCode, simCloud, lat, lon, onTelemetry }: SkyFrameProps) {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const { skyFps, skyDpr } = usePerf();
+  const reduceMotion = useReducedMotionPreference();
+  const [lowBattery, setLowBattery] = useState(false);
+
+  // Low discharging battery: cap the sky at the low tier's 20fps / 1.0 DPR
+  // until charging resumes or the level rises above the threshold.
+  useEffect(() => {
+    const nav = navigator as Navigator & { getBattery?: () => Promise<BatteryLike> };
+    if (typeof nav.getBattery !== 'function') return;
+    let disposed = false;
+    let battery: BatteryLike | null = null;
+    const update = () => {
+      if (battery) setLowBattery(!battery.charging && battery.level <= LOW_BATTERY_LEVEL);
+    };
+    nav
+      .getBattery()
+      .then((b) => {
+        if (disposed) return;
+        battery = b;
+        update();
+        b.addEventListener('levelchange', update);
+        b.addEventListener('chargingchange', update);
+      })
+      .catch(() => {
+        // Battery API unavailable/denied — tier profile alone governs.
+      });
+    return () => {
+      disposed = true;
+      battery?.removeEventListener('levelchange', update);
+      battery?.removeEventListener('chargingchange', update);
+    };
+  }, []);
+
+  const effectiveSkyFps = lowBattery ? Math.min(skyFps, 20) : skyFps;
+  const effectiveSkyDpr = lowBattery ? Math.min(skyDpr, 1) : skyDpr;
+  const [ready, setReady] = useState(false);
+  const send = useCallback((msg: Record<string, unknown>) => {
+    iframeRef.current?.contentWindow?.postMessage({ target: 'mark-sky', ...msg }, window.location.origin);
+  }, []);
+
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.source !== iframeRef.current?.contentWindow || ev.origin !== window.location.origin) return;
+      const d = ev.data;
+      if (!d || d.source !== 'mark-sky') return;
+      if (d.type === 'config' || d.type === 'status') setReady(true);
+      if (d.type === 'status') {
+        onTelemetry({
+          lum: clampNum(finiteOr(d.lum, 0.25), 0, 1),
+          day: Boolean(d.day),
+          place: String(d.place || 'Anushaktinagar, Mumbai, IN'),
+          cond: String(d.cond || 'Haze'),
+          tempF: finiteOr(d.tempF, 78),
+          cloud: clampNum(finiteOr(d.cloud, 25), 0, 100),
+          hour: ((finiteOr(d.hour, 7) % 24) + 24) % 24,
+          timeText: String(d.timeText || ''),
+        });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [onTelemetry]);
+
+  useEffect(() => {
+    if (!ready) return;
+    send({ cmd: 'setFps', value: effectiveSkyFps });
+    send({ cmd: 'setScale', value: effectiveSkyDpr });
+  }, [ready, send, effectiveSkyFps, effectiveSkyDpr]);
+
+  // Stop repainting the backdrop while the app is hidden or unfocused.
+  useEffect(() => {
+    if (!ready) return;
+    const setPaused = (paused: boolean) => send({ cmd: 'setPaused', value: paused });
+    const syncVisibility = () => setPaused(document.hidden || !document.hasFocus());
+    const onBlur = () => setPaused(true);
+    const onPageHide = () => setPaused(true);
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', syncVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', syncVisibility);
+    syncVisibility();
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', syncVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', syncVisibility);
+    };
+  }, [ready, send]);
+
+  useEffect(() => {
+    if (!ready || night) return;
+    if (simHour != null) {
+      send({ cmd: 'setHour', value: simHour, fade: true });
+    } else {
+      send({ cmd: 'setLive', value: true });
+    }
+  }, [ready, night, send, simHour]);
+
+  useEffect(() => {
+    if (ready) send({ cmd: 'setSim', value: simWmoCode ?? null });
+  }, [ready, send, simWmoCode]);
+
+  useEffect(() => {
+    if (ready) send({ cmd: 'setCloud', value: simCloud ?? -1 });
+  }, [ready, send, simCloud]);
+
+  useEffect(() => {
+    if (ready && Number.isFinite(lat) && Number.isFinite(lon)) send({ cmd: 'setCoords', lat, lon });
+  }, [ready, send, lat, lon]);
+
+  return (
+    <>
+      <div
+        id="skyph"
+        aria-hidden="true"
+        className="absolute inset-0 [background-size:100%_100%]"
+        style={{
+          backgroundImage: night
+            ? "url('/wallpaper/mark-night-sky.svg')"
+            : themePreference === 'light'
+              ? 'linear-gradient(180deg, #5d86b8 0%, #9ab4d3 48%, #d7c7be 82%, #e8c7b8 100%)'
+              : 'linear-gradient(180deg, #1b3252 0%, #3d5270 38%, #6d5f72 72%, #8e696c 100%)',
+        }}
+      >
+        {night && (
+          <img
+            src="/wallpaper/mark-moon.png"
+            alt=""
+            className="absolute left-[77%] top-[26%] w-[clamp(30px,5.5vmin,56px)] -translate-x-1/2 -translate-y-1/2"
+          />
+        )}
+      </div>
+      <iframe
+        ref={iframeRef}
+        onLoad={() => send({ cmd: 'ping' })}
+        src={night ? '/wallpaper/sky.html?scene=night' : '/wallpaper/sky.html'}
+        title={night ? 'Live Sky at Night' : 'Mark Dynamic Sky'}
+        className={`absolute inset-0 h-full w-full border-0 pointer-events-none ${ready ? 'opacity-100' : 'opacity-0'} ${
+          reduceMotion ? '' : 'transition-opacity duration-700 motion-reduce:transition-none'
+        }`}
+        tabIndex={-1}
+        aria-hidden="true"
+      />
+    </>
+  );
+}
+
 export const SkyCanvas: React.FC<SkyCanvasProps> = ({
   wallpaperMode,
   grainOverlay = true,
@@ -39,114 +212,56 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
   onResolvedThemeChange,
   onTelemetry,
 }) => {
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [skyReady, setSkyReady] = useState(false);
+  const perf = usePerf();
   const [lastLum, setLastLum] = useState(0.22);
   const [resolvedLocal, setResolvedLocal] = useState<ResolvedTheme>('dark');
-
-  const sendSky = (msg: Record<string, unknown>) => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    win.postMessage({ target: 'lark-sky', ...msg }, '*');
-  };
-
-  useEffect(() => {
-    const onMessage = (ev: MessageEvent) => {
-      const d = ev.data;
-      if (!d || d.source !== 'lark-sky') return;
-      if (d.type === 'config') {
-        setSkyReady(true);
-      } else if (d.type === 'status') {
-        setSkyReady(true);
-        if (typeof d.lum === 'number') setLastLum(d.lum);
-        onTelemetry?.({
-          lum: Number(d.lum ?? 0.25),
-          day: Boolean(d.day),
-          place: String(d.place || 'Thane'),
-          cond: String(d.cond || 'Haze'),
-          tempF: Number(d.tempF ?? 78),
-          cloud: Number(d.cloud ?? 25),
-          hour: Number(d.hour ?? 7),
-          timeText: String(d.timeText || ''),
-        });
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+  const night = wallpaperMode === 'sky-night';
+  const live = wallpaperMode === 'sky' || night;
+  const reportTelemetry = useCallback((telemetry: SkyTelemetry) => {
+    if (Number.isFinite(telemetry.lum)) setLastLum(telemetry.lum);
+    onTelemetry?.(telemetry);
   }, [onTelemetry]);
 
-  // Compute resolved theme from preference + sky telemetry / OS color scheme
-  useEffect(() => {
+  useLayoutEffect(() => {
     const compute = (): ResolvedTheme => {
-      if (themePreference === 'dark') return 'dark';
-      if (themePreference === 'light') return 'light';
+      const fixed = fixedWallpaperTheme(wallpaperMode);
+      if (fixed) return fixed;
+      if (themePreference === 'dark' || themePreference === 'light') return themePreference;
       if (themePreference === 'system') {
         return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
       }
-      if (wallpaperMode === 'ambient' || wallpaperMode === 'twilight' || wallpaperMode === 'kerr') {
-        return 'dark';
-      }
-      // Auto mode for WebGL physical sky: dark smoked glass in dawn/twilight/night, crisp light in bright daylight
-      return lastLum >= 0.56 ? 'light' : 'dark';
+      return wallpaperMode === 'sky' && lastLum >= 0.56 ? 'light' : 'dark';
     };
-
     const resolved = compute();
     setResolvedLocal(resolved);
     onResolvedThemeChange(resolved);
     const root = document.documentElement;
-    root.classList.remove('theme-light', 'theme-dark');
-    root.classList.add(resolved === 'light' ? 'theme-light' : 'theme-dark');
+    root.classList.toggle('theme-light', resolved === 'light');
+    root.classList.toggle('theme-dark', resolved === 'dark');
     root.classList.toggle('dark', resolved === 'dark');
-    root.setAttribute('data-theme', resolved);
+    root.dataset.theme = resolved;
     root.style.colorScheme = resolved;
   }, [wallpaperMode, themePreference, lastLum, onResolvedThemeChange]);
 
-  // Sync wallpaper hour & weather overrides smoothly when theme or simulator changes
-  useEffect(() => {
-    if (!skyReady) return;
-    if (simHour !== null) {
-      sendSky({ cmd: 'setHour', value: simHour, fade: true, appearanceChange: true });
-    } else if (themePreference === 'light') {
-      sendSky({ cmd: 'setHour', value: 12.8, fade: true, appearanceChange: true });
-    } else if (themePreference === 'dark') {
-      sendSky({ cmd: 'setHour', value: 21.5, fade: true, appearanceChange: true });
-    } else if (themePreference === 'system') {
-      const sysLight = window.matchMedia('(prefers-color-scheme: light)').matches;
-      sendSky({ cmd: 'setHour', value: sysLight ? 12.8 : 21.5, fade: true, appearanceChange: true });
-    } else {
-      sendSky({ cmd: 'setLive', value: true, appearanceChange: true });
-    }
-  }, [skyReady, themePreference, simHour]);
-
-  useEffect(() => {
-    if (!skyReady) return;
-    sendSky({ cmd: 'setSim', value: simWmoCode });
-  }, [skyReady, simWmoCode]);
-
-  useEffect(() => {
-    if (!skyReady) return;
-    sendSky({ cmd: 'setCloud', value: simCloud ?? -1 });
-  }, [skyReady, simCloud]);
-
-  useEffect(() => {
-    if (!skyReady) return;
-    sendSky({ cmd: 'setCoords', lat, lon });
-  }, [skyReady, lat, lon]);
-
-  const imageSrc =
-    wallpaperMode === 'kerr'
-      ? resolvedLocal === 'light'
-        ? '/wallpaper/lark-light-blackhole.jpg'
-        : '/wallpaper/lark-dark-celestial.jpg'
-      : wallpaperMode === 'twilight'
-        ? '/wallpaper/lark-ambient-bg.jpg'
-        : resolvedLocal === 'light'
-          ? '/wallpaper/lark-light-landscape.jpg'
-          : '/wallpaper/lark-dark-blackhole.jpg';
+  const imageSrc = wallpaperMode === 'mountain'
+    ? '/wallpaper/mark-light-landscape.jpg'
+    : '/wallpaper/mark-ambient-bg.jpg';
 
   return (
     <div id="sky-root" className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
-      {wallpaperMode !== 'sky' ? (
+      {live ? (
+        <SkyFrame
+          key={wallpaperMode}
+          night={night}
+          themePreference={themePreference}
+          simHour={simHour}
+          simWmoCode={simWmoCode}
+          simCloud={simCloud}
+          lat={lat}
+          lon={lon}
+          onTelemetry={reportTelemetry}
+        />
+      ) : (
         <div className={`absolute inset-0 ${resolvedLocal === 'light' ? 'bg-[#f4eee3]' : 'bg-[#0b0c10]'}`}>
           <img
             src={imageSrc}
@@ -184,29 +299,6 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
             />
           </svg>
         </div>
-      ) : (
-        <>
-          <div
-            id="skyph"
-            aria-hidden="true"
-            className="absolute inset-0 transition-opacity duration-700"
-            style={{
-              opacity: skyReady ? 0 : 1,
-              background:
-                themePreference === 'light'
-                  ? 'linear-gradient(180deg, #5d86b8 0%, #9ab4d3 48%, #d7c7be 82%, #e8c7b8 100%)'
-                  : 'linear-gradient(180deg, #1b3252 0%, #3d5270 38%, #6d5f72 72%, #8e696c 100%)',
-            }}
-          />
-          <iframe
-            ref={iframeRef}
-            src="/wallpaper/sky.html"
-            title="Lark Dynamic Sky"
-            className="h-full w-full border-0 block pointer-events-none"
-            tabIndex={-1}
-            aria-hidden="true"
-          />
-        </>
       )}
 
       {/* Organic Granular Matte Film-Grain Overlay across every backdrop */}
@@ -219,8 +311,18 @@ export const SkyCanvas: React.FC<SkyCanvasProps> = ({
             backgroundImage: GRAIN_SVG_URI,
             backgroundRepeat: 'repeat',
             backgroundSize: '180px 180px',
-            mixBlendMode: resolvedLocal === 'light' ? 'multiply' : 'soft-light',
-            opacity: resolvedLocal === 'light' ? 0.14 : 0.22,
+            mixBlendMode: perf.grainBlend
+              ? resolvedLocal === 'light'
+                ? 'multiply'
+                : 'soft-light'
+              : 'normal',
+            opacity: perf.grainBlend
+              ? resolvedLocal === 'light'
+                ? 0.14
+                : 0.22
+              : resolvedLocal === 'light'
+                ? 0.07
+                : 0.1,
           }}
         />
       )}

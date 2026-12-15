@@ -1,5 +1,6 @@
 export type ThemePreference = 'auto' | 'system' | 'dark' | 'light';
 export type ResolvedTheme = 'dark' | 'light';
+export type WallpaperMode = 'mountain' | 'twilight' | 'sky' | 'sky-night';
 
 export type MessageRole = 'user' | 'assistant' | 'system';
 
@@ -104,7 +105,7 @@ export interface OrderSummaryData {
   lines: { label: string; amount: string }[];
   total: { label: string; figure: string };
   payment?: {
-    larkCard?: { last4: string; brand: string };
+    markCard?: { last4: string; brand: string };
     merchantSavedCard?: { last4: string; brand: string };
   };
   cancelled?: boolean;
@@ -131,7 +132,7 @@ export interface ChoicesData {
 
 export interface CallTranscriptLine {
   id: string;
-  speaker: 'lark' | 'callee';
+  speaker: 'mark' | 'callee';
   text: string;
   final: boolean;
   atMs: number;
@@ -174,15 +175,61 @@ export interface SiteReference {
   commentsCount?: number;
 }
 
+/** Checkpoint-safe step tools; must stay in sync with ALLOWED_STEP_TOOLS in server/taskRuns.ts. */
+export const TOOL_RUN_TOOLS = ['web_search', 'browse_page', 'terminal', 'generate_widget', 'create_page', 'memory', 'call', 'calendar', 'connector'] as const;
+export type ToolRunTool = (typeof TOOL_RUN_TOOLS)[number];
+
 export interface ToolRunStep {
   id: string;
-  tool: 'web_search' | 'browse_page' | 'terminal' | 'generate_widget' | 'create_page' | 'memory' | 'call' | 'calendar' | 'connector';
+  tool: ToolRunTool;
   label: string;
   detail?: string;
   status: 'running' | 'done' | 'error';
   output?: string;
   durationMs?: number;
 }
+
+export interface LiveRunState {
+  active: boolean;
+  narrative: string;
+  steps: ToolRunStep[];
+}
+
+export interface ConversationSnapshot {
+  conversationId: string;
+  messages: ChatMessage[];
+  liveRun: LiveRunState;
+  taskRuns: TaskRun[];
+}
+
+/** Long-horizon task run started from the composer with mode:'task'. */
+export type TaskRunStatus = 'running' | 'stopping' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+
+export interface TaskRun {
+  id: string;
+  conversationId: string;
+  status: TaskRunStatus;
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  userMessageId: string;
+  messageId?: string;
+  steps?: ToolRunStep[];
+  error?: string;
+  resumedFrom?: string;
+  /** Learned workflow this run was started from, when executed via /learn. */
+  workflowId?: string;
+  workflowName?: string;
+  /** Core failure code for an incomplete turn. */
+  code?: string;
+  /** Bounded, scrubbed model text from an incomplete turn. */
+  partialText?: string;
+  /** A tool may have run without a confirmed external result. */
+  executedToolOutcomeUnknown?: boolean;
+}
+
+export type SendMessageMode = 'chat' | 'task';
 
 export interface LinkUnfurl {
   url: string;
@@ -293,6 +340,7 @@ export interface ChatMessage {
   isOnboarding?: boolean;
   kindTag?: 'collection' | 'guided' | 'receipt' | 'standard';
   prompts?: string[];
+  metadata?: Record<string, unknown>;
 }
 
 export interface ProactivityCardPayload {
@@ -314,13 +362,14 @@ export interface ProactivityCardPayload {
 export interface WidgetPresentation {
   requiredRuntimeVersion: string;
   app?: boolean;
-  body: string; // JSX/TSX expression returned by LarkRemoteWidget
+  body: string; // JSX/TSX expression returned by MarkRemoteWidget
   ownTopLine?: boolean;
   foldExempt?: boolean;
   openAtStart?: boolean;
   siteOrigin?: string;
   header: {
     title?: string;
+    iconPath?: string;
     attributions?: Array<{ brand: string; iconUrl?: string } | { symbol: string }>;
   };
   actions: Array<{
@@ -423,6 +472,16 @@ export interface ConnectorItem {
   configFields?: { key: string; label: string; secret?: boolean; value?: string }[];
 }
 
+export type MemoryKind =
+  | 'identity'
+  | 'preference'
+  | 'fact'
+  | 'project'
+  | 'contact'
+  | 'routine'
+  | 'reminder'
+  | 'goal';
+
 export interface MemoryItem {
   id: string;
   content: string;
@@ -433,6 +492,22 @@ export interface MemoryItem {
   extractedDate?: string;
   confidence?: number;
   createdAt: string;
+  /** Semantic category used for intent-aware retrieval. */
+  kind?: MemoryKind;
+  /** Stable key so a newer mention supersedes an older one (e.g. "pref:theme"). */
+  subjectKey?: string;
+  /** 0..1 salience used to rank retrieval. */
+  importance?: number;
+  /** Pinned memories are always injected into the agent context. */
+  pinned?: boolean;
+  accessCount?: number;
+  lastAccessedAt?: string;
+  /** Last time this fact was reinforced by user activity. */
+  lastSeenAt?: string;
+  sourceConversationId?: string;
+  sourceMessageId?: string;
+  tags?: string[];
+  updatedAt?: string;
 }
 
 export interface WalletCardData {
@@ -460,9 +535,12 @@ export interface WalletCardData {
 }
 
 export interface BillingSummary {
-  plan: 'pro' | 'pro2' | 'pro3';
+  // 'free'/'pro4' are the Mark plan ids server/usageMeter.ts meters against
+  // (multipliers 1x/2x/10x/20x on the 1000-credit base); 'pro' is the legacy
+  // UI tier name kept for stored rows.
+  plan: 'free' | 'pro' | 'pro2' | 'pro3' | 'pro4';
   planLabel: string;
-  multiplier: '1x' | '10x' | '20x';
+  multiplier: '1x' | '2x' | '10x' | '20x';
   usagePercent: number;
   usedCredits: number;
   totalCredits: number;
@@ -474,6 +552,23 @@ export interface BillingSummary {
 
 export type ComputerUseMode = 'microvm' | 'browser-cdp' | 'host';
 
+export interface CustomProviderConfig {
+  name?: string;
+  slug?: string;
+  baseUrl?: string;
+  /** Env var name holding the key in Mark config (~/.mark/.env). The secret itself is never stored here. */
+  keyEnv?: string;
+  model?: string;
+}
+
+export const TOKENHARBOR_PROVIDER_PRESET: Required<CustomProviderConfig> = {
+  name: 'TokenHarbor',
+  slug: 'tokenharbor',
+  baseUrl: 'https://tokenharbor.ai/v1',
+  keyEnv: 'MARK_CUSTOM_TOKENHARBOR_AI_A6EC2F6B_API_KEY',
+  model: 'deepseek-v4.1-flash:free',
+};
+
 export interface UserPreferences {
   name: string;
   preferredHonorific: string;
@@ -484,36 +579,43 @@ export interface UserPreferences {
   lat: number;
   lon: number;
   theme: ThemePreference;
-  wallpaperMode: 'ambient' | 'sky' | 'twilight' | 'kerr';
+  wallpaperMode: WallpaperMode;
   grainOverlay?: boolean;
   skySimHour: number | null; // null = live clock
   skySimWmoCode: number | null; // null = live weather
   skySimCloud: number | null;
   soulPrompt: string;
-  activeProvider: 'antigravity' | 'lark-core' | 'built-in' | 'openai' | 'anthropic' | 'gemini';
+  activeProvider: 'antigravity' | 'mark-core' | 'built-in' | 'openai' | 'anthropic' | 'gemini' | 'custom';
   activeModel: string;
+  customProvider?: CustomProviderConfig;
   liveModel?: string;
   apiKeys: {
     openai?: string;
     anthropic?: string;
     gemini?: string;
     groq?: string;
+    custom?: string;
   };
   projectLockPin?: string;
   hostControlAllowed?: boolean;
+  /** Codex-style full access: materializes to host control + host mode (see db.updatePreferences). */
+  fullAccess?: boolean;
   computerUseMode?: ComputerUseMode;
+  browserEngine?: 'mark' | 'chromium-cdp';
   connectedBrowserCdpUrl?: string;
   dailyMemoryAutoExtract?: boolean;
   lastDailyMemoryAt?: number;
   selectedProjectRootDefault?: string;
-  harkFlags?: Record<string, boolean>;
+  markFlags?: Record<string, boolean>;
 }
 
-export interface LarkCoreStatus {
-  engine: 'lark-core';
+export interface MarkCoreStatus {
+  engine: 'mark-core';
   vendor: 'Anvaya.sh';
   available: boolean;
   headless: boolean;
+  ready?: boolean;
+  warming?: boolean;
   version?: string;
   pythonPath?: string;
   activeModel?: string;
@@ -577,9 +679,10 @@ export interface BrowserTabInfo {
 }
 
 export interface BrowserStatus {
+  verificationRequired?: boolean;
   connected: boolean;
   cdpUrl: string;
-  mode: 'microvm' | 'browser-cdp' | 'zen-bridge' | 'lark-firefox';
+  mode: 'microvm' | 'browser-cdp' | 'zen-bridge' | 'mark-firefox';
   browserVersion?: string;
   tabs: BrowserTabInfo[];
   error?: string;
@@ -599,17 +702,22 @@ export interface BrowserActionPayload {
     | 'hover_selector'
     | 'wait_for_selector'
     | 'sync_from_zen'
+    | 'cursor_click'
+    | 'cursor_type'
     | 'screenshot';
   tabId?: string;
+  x?: number;
+  y?: number;
   url?: string;
   selector?: string;
   text?: string;
   key?: string;
   deltaY?: number;
-  engine?: 'chromium-cdp' | 'lark-firefox' | 'zen' | 'microvm';
+  engine?: 'mark' | 'chromium-cdp' | 'mark-firefox' | 'zen' | 'microvm';
 }
 
 export interface BrowserActionResult {
+  verificationRequired?: boolean;
   ok: boolean;
   action: string;
   summary?: string;
@@ -620,6 +728,49 @@ export interface BrowserActionResult {
   data?: unknown;
   error?: string;
 }
+
+export interface AgentBrowserStatus extends BrowserStatus {
+  /** True while the agent (or user) has recently been driving this browser. */
+  active: boolean;
+  lastActivityAt?: string | null;
+  lastSource?: string | null;
+  lastAction?: string | null;
+  zenSyncedCookies?: number;
+}
+
+export interface AgentBrowserPreview {
+  tabs?: BrowserTabInfo[];
+  tabId?: string;
+  verificationRequired?: boolean;
+  connected: boolean;
+  active: boolean;
+  cdpUrl: string;
+  url?: string;
+  title?: string;
+  viewport?: { width: number; height: number };
+  screenshotBase64?: string | null;
+  cursor?: { x: number; y: number; width: number; height: number };
+  /** Epoch ms of the last physical cursor press — previews pulse on change. */
+  cursorPressedAt?: number | null;
+  capturedAt?: string;
+  lastActivityAt?: string | null;
+  lastSource?: string | null;
+  lastAction?: string | null;
+  error?: string;
+}
+
+export type AgentBrowserInput = {
+  tabId?: string;
+  kind: 'click' | 'dblclick' | 'mouse_move' | 'wheel' | 'key' | 'text' | 'insert_text' | 'history' | 'reload' | 'cursor_click' | 'cursor_type';
+  x?: number;
+  y?: number;
+  deltaY?: number;
+  clickCount?: number;
+  key?: string;
+  text?: string;
+  delta?: number;
+  modifiers?: number;
+};
 
 export interface ComputerUseActionPayload {
   mode?: ComputerUseMode;
@@ -939,4 +1090,104 @@ export interface HandoffRunEntry {
   blockedReason?: string;
   summary?: string;
   createdAt: number;
+}
+
+export interface SessionPrecis {
+  conversationId: string;
+  title: string;
+  /** One-line gist of the whole chat. */
+  summary: string;
+  /** Small bulleted précis of what was said and done in the chat. */
+  bullets: string[];
+  /** Salient keywords for retrieval. */
+  topics: string[];
+  /** Named people, products, places, or files mentioned. */
+  entities: string[];
+  /** Unfinished threads worth following up. */
+  openThreads: string[];
+  messageCount: number;
+  updatedAt: string;
+}
+
+export interface ConversationSummaryItem {
+  id: string;
+  title: string;
+  projectId?: string | null;
+  precis: string;
+  bullets?: string[];
+  topics?: string[];
+  messageCount: number;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export type LearnedWorkflowSource = 'text' | 'show' | 'mixed';
+
+export interface LearnedWorkflowTarget {
+  role?: string;
+  name?: string;
+  label?: string;
+  placeholder?: string;
+  testId?: string;
+  id?: string;
+  cssSelector?: string;
+  textSnippet?: string;
+  tagName?: string;
+  frameUrl?: string;
+  x?: number;
+  y?: number;
+  viewport?: { width: number; height: number };
+}
+
+export interface LearnedWorkflowStep {
+  id: string;
+  kind:
+    | 'navigate'
+    | 'click'
+    | 'fill'
+    | 'fill_secret'
+    | 'press'
+    | 'scroll'
+    | 'select'
+    | 'submit'
+    | 'new_tab'
+    | 'tab_switch'
+    | 'pause_for_verification'
+    | 'agent_note';
+  label: string;
+  url?: string;
+  value?: string;
+  key?: string;
+  deltaY?: number;
+  tabId?: string;
+  secretHint?: string;
+  target?: LearnedWorkflowTarget;
+  timestamp?: number;
+}
+
+export interface LearnedWorkflow {
+  id: string;
+  name: string;
+  slug: string;
+  aliases: string[];
+  description: string;
+  source: LearnedWorkflowSource;
+  instructions: string;
+  steps: LearnedWorkflowStep[];
+  parameters: string[];
+  createdAt: number;
+  updatedAt: number;
+  lastRunAt?: number | null;
+  runCount: number;
+}
+
+export interface LearnRecordingState {
+  active: boolean;
+  sessionId: string | null;
+  startedAt: number | null;
+  tabId: string | null;
+  stepCount: number;
+  steps: LearnedWorkflowStep[];
+  pausedForVerification?: boolean;
+  error?: string | null;
 }

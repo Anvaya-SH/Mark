@@ -12,7 +12,13 @@ import type {
   ComputerUseMode,
   ComputerUseStatus,
 } from '../shared/types.ts';
-import { getPreferences, logComputerUseAction, updatePreferences } from './db.ts';
+import {
+  getComputerUseEmergencyStopped,
+  getPreferences,
+  logComputerUseAction,
+  setComputerUseEmergencyStopped,
+  updatePreferences,
+} from './db.ts';
 import { scrubSensitiveText, scrubUnknown } from './dlp.ts';
 import {
   MICROVM_CDP_PORT,
@@ -24,20 +30,27 @@ import {
 import { detokenizeVaultBundleForSystem } from './vault.ts';
 import { extractDomainHost } from './vaultCrypto.ts';
 import { getSyncedCookiesForPlaywright, getZenBridgeStatus, sendZenCommand } from './zenBridge.ts';
+import { cuaClickViewport, cuaDaemonReady, cuaMoveRealPointer, cuaScrollViewport, cuaTypeText } from './cursorDriver.ts';
+import { getMarkPage, markBrowserStatus } from './markBrowser.ts';
+import { guardMarkPage } from './markHandoff.ts';
+import { runMarkAction } from './markBrowserActions.ts';
+import { noteExternalCursor, syncAgentBrowserFromZen } from './agentBrowser.ts';
+import { requireBackendPythonBin, requireBackendScript } from './backendPath.ts';
 
-const PYTHON_BIN =
-  process.env.LARK_PYTHON_BIN || '/home/anvaya/.hermes/hermes-agent/venv/bin/python';
-const BRIDGE_SCRIPT = path.resolve(process.cwd(), 'lark-backend/computer_use_bridge.py');
+// Bridge interpreter/script are resolved at call time via backendPath
+// (backend/.venv/bin/python + backend/computer_use_bridge.py).
 const MISE_PLAYWRIGHT_ENTRY =
-  '/home/anvaya/.local/share/mise/installs/playwright/latest/node_modules/playwright/index.mjs';
+  path.join(os.homedir(), '.local/share/mise/installs/playwright/latest/node_modules/playwright/index.mjs');
 const DEFAULT_CDP_URL = 'http://127.0.0.1:9222';
 const HOST_DISABLED_ERROR =
   'Host computer control is disabled — enable explicit permission in Settings > Computer Use';
 
-let computerUseAborted = false;
+// Emergency Stop state is durable (SQLite KV via db.ts), never in-memory:
+// an engaged stop survives restarts and is cleared only by the explicit
+// resetComputerUseAbort() call below — never automatically on load/startup.
 
 export function abortComputerUse(): { aborted: boolean } {
-  computerUseAborted = true;
+  setComputerUseEmergencyStopped(true);
   try {
     logComputerUseAction({
       mode: getPreferences().computerUseMode || 'microvm',
@@ -53,12 +66,25 @@ export function abortComputerUse(): { aborted: boolean } {
 }
 
 export function resetComputerUseAbort(): { aborted: boolean } {
-  computerUseAborted = false;
+  // Deliberate reset only: callers must invoke this explicitly (the route
+  // guard/confirmation lives with the HTTP layer); nothing resets on load.
+  setComputerUseEmergencyStopped(false);
+  try {
+    logComputerUseAction({
+      mode: getPreferences().computerUseMode || 'microvm',
+      action: 'reset_abort',
+      allowed: true,
+      ok: true,
+      resultSummary: 'Emergency stop reset by explicit request',
+    });
+  } catch {
+    // Ignore DB log errors during reset (the durable flag is already set).
+  }
   return { aborted: false };
 }
 
 export function isComputerUseAborted(): boolean {
-  return computerUseAborted;
+  return getComputerUseEmergencyStopped();
 }
 
 function normalizeCdpUrl(raw?: string | null): string {
@@ -72,8 +98,8 @@ async function runPythonBridge(
   useCdpFlag = false,
   timeoutMs = 15000,
 ): Promise<Record<string, unknown>> {
-  const python = fs.existsSync(PYTHON_BIN) ? PYTHON_BIN : 'python3';
-  const args = [BRIDGE_SCRIPT, '--stdin'];
+  const python = requireBackendPythonBin();
+  const args = [requireBackendScript('computer_use_bridge.py'), '--stdin'];
   if (useCdpFlag) args.push('--cdp');
 
   return new Promise((resolve, reject) => {
@@ -82,6 +108,9 @@ async function runPythonBridge(
       env: process.env,
     });
 
+    // A failed spawn / killed bridge can surface EPIPE on stdin; without a
+    // listener that async error would crash the server instead of rejecting.
+    child.stdin.on('error', () => {});
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -118,8 +147,13 @@ async function runPythonBridge(
   });
 }
 
-let persistentFirefoxContext: any = null;
-const LARK_FIREFOX_PROFILE_DIR = path.join(os.homedir(), '.config', 'lark-agent-firefox');
+export function useMarkBrowser(): boolean {
+  return getPreferences().browserEngine !== 'chromium-cdp';
+}
+
+export function routesToMark(engine?: BrowserActionPayload['engine']): boolean {
+  return engine === 'mark' || engine === 'mark-firefox' || (!engine && useMarkBrowser());
+}
 
 export async function loadPlaywright(): Promise<{ chromium: any; firefox?: any } | null> {
   try {
@@ -142,15 +176,56 @@ export async function loadPlaywright(): Promise<{ chromium: any; firefox?: any }
   return null;
 }
 
+// Legacy CDP-path challenge detector. Deliberately fail-closed: structural
+// tokens (plain recaptcha/hcaptcha/turnstile, not only the cf-/g-/h- class
+// spellings) catch iframe srcs like google.com/recaptcha/api2/anchor and
+// newassets.hcaptcha.com/captcha that the old substring list missed, and
+// the strong prompt phrases mirror server/browserChallenge.ts.
+const CAPTCHA_STRONG_TEXT =
+  /i(?: am|'m|’m) not a robot|you(?: are|’re|'re) not a robot|are you (?:a robot|human)|verify (?:that )?you(?: are|’re|'re) (?:a )?human|confirm (?:that )?you(?: are|’re|'re) (?:a )?human|prove (?:that )?you(?: are|’re|'re) (?:a )?human|checking your browser before accessing|unusual traffic from your computer network|enable javascript and cookies to continue/;
+
 export function detectCaptchaText(text: string, htmlSnippet = ''): boolean {
   const combined = `${text}\n${htmlSnippet}`.toLowerCase();
   return (
-    combined.includes('verify you are human') ||
-    combined.includes('cf-turnstile') ||
-    combined.includes('g-recaptcha') ||
-    combined.includes('h-captcha') ||
-    combined.includes('checking your browser before accessing')
+    CAPTCHA_STRONG_TEXT.test(combined) ||
+    combined.includes('recaptcha') ||
+    combined.includes('hcaptcha') ||
+    combined.includes('turnstile') ||
+    combined.includes('challenges.cloudflare.com')
   );
+}
+
+/**
+ * Profile-isolation gate for the legacy Chromium launch: a caller-supplied
+ * userDataDir must never point at the user's own browser profiles (Chrome/
+ * Chromium/Brave/Zen/Firefox) or at the home directory itself. Returns a
+ * refusal message, or null when the dir is acceptable (including the
+ * default, where the bridge uses Mark's isolated profile). Temporary
+ * directories (tests) remain allowed.
+ */
+export function legacyProfileDirRefusal(userDataDir?: string | null): string | null {
+  const raw = typeof userDataDir === 'string' ? userDataDir.trim() : '';
+  if (!raw) return null;
+  const home = os.homedir();
+  const expanded = raw === '~' ? home : raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw;
+  const resolved = path.resolve(expanded);
+  const userProfileRoots = [
+    path.join(home, '.config', 'google-chrome'),
+    path.join(home, '.config', 'google-chrome-beta'),
+    path.join(home, '.config', 'google-chrome-unstable'),
+    path.join(home, '.config', 'google-chrome-canary'),
+    path.join(home, '.config', 'chromium'),
+    path.join(home, '.config', 'BraveSoftware'),
+    path.join(home, '.config', 'zen'),
+    path.join(home, '.zen'),
+    path.join(home, '.mozilla'),
+  ];
+  const refused =
+    resolved === home ||
+    resolved === path.parse(resolved).root ||
+    userProfileRoots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+  if (!refused) return null;
+  return 'Refusing to launch the legacy agent browser with a user browser profile directory — use Mark\'s isolated profile or a temporary directory.';
 }
 
 export async function getBrowserStatus(
@@ -218,15 +293,42 @@ export async function launchConnectedBrowser(options?: {
   cdpPort?: number;
   startUrl?: string;
   userDataDir?: string;
+  headed?: boolean;
 }): Promise<BrowserStatus> {
+  if (useMarkBrowser()) {
+    try {
+      if (isComputerUseAborted()) throw new Error('Computer Use is paused by Emergency Stop');
+      await getMarkPage();
+      if (options?.startUrl) {
+        const result = await runMarkAction({ action: 'navigate', url: options.startUrl });
+        if (!result.ok) return { ...await markBrowserStatus(), error: result.error, verificationRequired: result.verificationRequired };
+      }
+      return await markBrowserStatus();
+    } catch (err) {
+      return { connected: false, mode: 'mark-firefox', cdpUrl: '', tabs: [], error: String(err) };
+    }
+  }
   const port = options?.cdpPort ?? 9222;
   const cdpUrl = `http://127.0.0.1:${port}`;
+  const profileRefusal = legacyProfileDirRefusal(options?.userDataDir);
+  if (profileRefusal) {
+    logComputerUseAction({
+      mode: 'browser-cdp',
+      action: 'launch_browser',
+      detail: { cdpPort: port, cdpUrl },
+      allowed: false,
+      ok: false,
+      resultSummary: profileRefusal,
+    });
+    return { connected: false, cdpUrl, mode: 'browser-cdp', tabs: [], error: profileRefusal };
+  }
   const res = await runPythonBridge(
     {
       action: 'launch',
       cdpPort: port,
       url: options?.startUrl,
       userDataDir: options?.userDataDir,
+      headed: options?.headed ?? process.env.MARK_AGENT_BROWSER_HEADED === '1',
     },
     true,
     12000,
@@ -275,11 +377,211 @@ export async function attachBrowserCdp(cdpUrl?: string): Promise<BrowserStatus> 
   return status;
 }
 
+/* ------------------------------------------------------------------ */
+/* Physical cursor input (CUA driver / OS-level when available, else   */
+/* Playwright mouse/keyboard). Selector actions move the real cursor   */
+/* to the element centre and press/type — no DOM .click()/fill().      */
+/* ------------------------------------------------------------------ */
+
+let lastMousePos: { x: number; y: number } | null = null;
+
+function sleepMsCU(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function physicalMoveMouse(page: any, x: number, y: number, cdpUrl?: string): Promise<void> {
+  if (cdpUrl && (await cuaDaemonReady())) {
+    const moved = await cuaMoveRealPointer(cdpUrl, x, y).catch(() => false);
+    if (moved) {
+      lastMousePos = { x: Math.round(x), y: Math.round(y) };
+      noteExternalCursor(x, y);
+      return;
+    }
+  }
+  const vp = page.viewportSize() || { width: 1280, height: 800 };
+  const from = lastMousePos || { x: Math.round(vp.width / 2), y: Math.round(vp.height / 2) };
+  const dx = x - from.x;
+  const dy = y - from.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const steps = Math.max(8, Math.min(24, Math.round(dist / 28)));
+  const perpX = -dy / dist;
+  const perpY = dx / dist;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const jitter = Math.sin(i * 1.7) * Math.min(3, dist / 60);
+    const px = i === steps ? x : Math.max(0, Math.round(from.x + dx * e + perpX * jitter));
+    const py = i === steps ? y : Math.max(0, Math.round(from.y + dy * e + perpY * jitter));
+    await page.mouse.move(px, py);
+    await sleepMsCU(14 + (i % 3) * 6);
+  }
+  lastMousePos = { x: Math.round(x), y: Math.round(y) };
+  noteExternalCursor(x, y);
+}
+
+async function physicalClickAt(page: any, x: number, y: number, doubleClick = false, cdpUrl?: string): Promise<void> {
+  await physicalMoveMouse(page, x, y, cdpUrl);
+  if (cdpUrl && (await cuaDaemonReady())) {
+    const clicked = await cuaClickViewport(cdpUrl, x, y, doubleClick ? 2 : 1);
+    if (clicked) { noteExternalCursor(x, y, true); return; }
+  }
+  await sleepMsCU(130);
+  await page.mouse.down();
+  noteExternalCursor(x, y, true);
+  await sleepMsCU(90);
+  await page.mouse.up();
+  if (doubleClick) {
+    await sleepMsCU(120);
+    await page.mouse.down();
+    await sleepMsCU(90);
+    await page.mouse.up();
+  }
+}
+
+async function typeHumanViaKeyboard(page: any, text: string, cdpUrl?: string): Promise<void> {
+  if (cdpUrl && (await cuaDaemonReady())) {
+    const chunks: string[] = [];
+    let cur = '';
+    for (const word of text.split(/(?<=[\s])/)) {
+      if (cur && cur.length + word.length > 14) { chunks.push(cur); cur = word; } else { cur += word; }
+    }
+    if (cur) chunks.push(cur);
+    let typed = 0;
+    let failed = false;
+    for (const chunk of chunks) {
+      const ok = await cuaTypeText(cdpUrl, chunk);
+      if (!ok) { failed = true; break; }
+      typed += chunk.length;
+      await sleepMsCU(130 + ((typed * 37) % 120));
+    }
+    if (!failed) return;
+    text = text.slice(typed);
+    if (!text) return;
+  }
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch === '\n') await page.keyboard.press('Enter');
+    else await page.keyboard.type(ch);
+    await sleepMsCU(30 + ((i * 37) % 47));
+    if (i > 0 && i % 14 === 0) await sleepMsCU(160);
+  }
+}
+
+async function selectorCenter(page: any, selector: string): Promise<{ x: number; y: number }> {
+  const loc = page.locator(selector).first();
+  await loc.scrollIntoViewIfNeeded({ timeout: 8000 }).catch(() => {});
+  const box = await loc.boundingBox();
+  if (!box) throw new Error(`Element not found or not visible: ${selector}`);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+export interface CdpTabTarget {
+  id: string;
+  type?: string;
+  url?: string;
+}
+
+export type TabPageSelection = { page: any } | { error: string };
+
+/**
+ * Select the page whose CDP target id exactly equals tabId.
+ * Fail-closed: a stale/missing/duplicate/non-page target, a target with no
+ * matching page, or ambiguous page matches all return an error instead of
+ * falling back to pages[0]. Dependencies are injectable for isolated tests;
+ * production supplies the CDP /json/list and per-page Target.getTargetInfo
+ * implementations below.
+ *
+ * Scope: the runBrowserAction Chromium-CDP/Micro-VM path only. The legacy
+ * Zen-engine branch, the agentBrowser preview/input APIs
+ * (server/agentBrowser.ts), and the cursor routes (server/index.ts) are
+ * preexisting manual surfaces with no tabId routing; they are unchanged
+ * and unreachable with a supplied tabId through this entry point (the
+ * zen engine is refused at runBrowserAction entry).
+ */
+export async function selectPageByTabId(
+  pages: any[],
+  tabId: string,
+  deps: {
+    listTargets: () => Promise<CdpTabTarget[]>;
+    targetIdOf: (page: any) => Promise<string | null>;
+  },
+): Promise<TabPageSelection> {
+  let targets: CdpTabTarget[];
+  try {
+    targets = await deps.listTargets();
+  } catch (err) {
+    return {
+      error: `tabId resolution failed: could not list CDP targets (${err instanceof Error ? err.message : String(err)}); refusing to fall back to another tab`,
+    };
+  }
+  const matches = targets.filter((t) => t.id === tabId);
+  if (matches.length === 0) {
+    return {
+      error: `tabId ${tabId} not found in the Mark isolated browser session; refusing to fall back to another tab (stale or mismatched tabId)`,
+    };
+  }
+  if (matches.length > 1) {
+    return { error: `tabId ${tabId} matches multiple CDP targets; refusing to guess` };
+  }
+  const target = matches[0];
+  if (target.type && target.type !== 'page') {
+    return {
+      error: `tabId ${tabId} is a ${target.type} CDP target, not a page; refusing to fall back to another tab`,
+    };
+  }
+  const matched: any[] = [];
+  for (const page of pages) {
+    let tid: string | null = null;
+    try {
+      tid = await deps.targetIdOf(page);
+    } catch {
+      tid = null;
+    }
+    if (tid === tabId) matched.push(page);
+  }
+  if (matched.length === 1) return { page: matched[0] };
+  if (matched.length === 0) {
+    return {
+      error: `tabId ${tabId} exists in CDP but no page in this browser context matches it; refusing to fall back to another tab`,
+    };
+  }
+  return { error: `tabId ${tabId} matches multiple pages; refusing to guess` };
+}
+
+async function listCdpPageTargets(cdpUrl: string): Promise<CdpTabTarget[]> {
+  const res = await fetch(`${cdpUrl}/json/list`, { signal: AbortSignal.timeout(2500) });
+  if (!res.ok) throw new Error(`CDP responded HTTP ${res.status}`);
+  const list = (await res.json()) as Array<{ id?: string; type?: string; url?: string }>;
+  if (!Array.isArray(list)) return [];
+  return list.map((t) => ({ id: String(t.id || ''), type: t.type, url: t.url }));
+}
+
+async function pageCdpTargetId(page: any): Promise<string | null> {
+  const ctx = page?.context?.();
+  if (!ctx?.newCDPSession) return null;
+  let session: any = null;
+  try {
+    session = await ctx.newCDPSession(page);
+    const info = await session.send('Target.getTargetInfo');
+    const id = info?.targetInfo?.targetId;
+    return typeof id === 'string' && id ? id : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      await session?.detach?.();
+    } catch {
+      // already detached
+    }
+  }
+}
+
 export async function runBrowserAction(
   payload: BrowserActionPayload,
   cdpUrlOverride?: string,
 ): Promise<BrowserActionResult> {
-  if (computerUseAborted) {
+  if (isComputerUseAborted()) {
     return {
       ok: false,
       action: payload.action,
@@ -287,22 +589,66 @@ export async function runBrowserAction(
     };
   }
 
-  // Sync session tabs & cookies from running Zen Companion Bridge into Lark browser pool
+  const tabId = typeof payload.tabId === 'string' ? payload.tabId.trim() : '';
+  // A supplied tabId names a CDP target inside the already-authorized
+  // Mark isolated browser (or selected Micro-VM) context only. It must
+  // never be forwarded to the Zen/user browser engine, and open_tab
+  // cannot name its own not-yet-created tab — both fail closed here,
+  // before any Zen bridge command, Playwright launch, or Python bridge
+  // fallback can act on a different target.
+  if (tabId && payload.engine === 'zen') {
+    return {
+      ok: false,
+      action: payload.action,
+      error: 'tabId names a CDP target in the Mark isolated browser session; refusing to route it to the Zen/user browser (engine zen) or fall back to another tab',
+    };
+  }
+  if (tabId && payload.action === 'open_tab') {
+    return {
+      ok: false,
+      action: payload.action,
+      error: 'tabId cannot be used with open_tab (that tab does not exist yet); open the tab first, then list_tabs and retry with its id',
+    };
+  }
+
+  // Explicit Zen session sync only: pull signed-in cookies from the Zen
+  // Bridge extension and, for the default Mark (Gecko) engine, inject them
+  // into an already-running Mark Browser context. This generic/agent path
+  // NEVER launches Gecko: launching is reserved for the explicit
+  // user-facing POST /api/zen-bridge/sync-session route, which calls
+  // syncAgentBrowserFromZen({ launchIfNeeded: true }) directly. Legacy/CDP
+  // engines keep the previous behaviour (cookies handed to CDP injection).
   if (payload.action === 'sync_from_zen') {
-    const zenRes = await sendZenCommand({ action: 'sync_from_zen' }, 12000);
-    if (zenRes.ok !== true) {
+    const synced = await syncAgentBrowserFromZen({
+      engine: cdpUrlOverride ? 'chromium-cdp' : payload.engine,
+      launchIfNeeded: false,
+    });
+    if (!synced.ok) {
       return {
         ok: false,
         action: 'sync_from_zen',
-        error: String(zenRes.error || 'Zen Companion Bridge unreachable'),
+        error: synced.error,
+        data: {
+          cookiesSynced: 0,
+          zenSyncedCookies: synced.zenSyncedCookies,
+          markBrowserSyncedCookies: synced.zenSyncedCookies,
+          launchedMarkBrowser: synced.launchedMarkBrowser,
+          ...(synced.originsCount !== undefined ? { originsCount: synced.originsCount } : {}),
+        },
       };
     }
     return {
       ok: true,
       action: 'sync_from_zen',
-      tabs: Array.isArray(zenRes.tabs) ? (zenRes.tabs as BrowserTabInfo[]) : [],
-      summary: `Synced ${zenRes.cookiesSynced ?? 0} cookies across ${zenRes.originsCount ?? 0} origins from Zen Browser`,
-      data: zenRes,
+      tabs: synced.tabs ?? [],
+      summary: synced.summary ?? ('Synced ' + synced.zenSyncedCookies + ' cookies from Zen Browser'),
+      data: {
+        cookiesSynced: synced.cookiesSynced,
+        zenSyncedCookies: synced.zenSyncedCookies,
+        markBrowserSyncedCookies: synced.zenSyncedCookies,
+        launchedMarkBrowser: synced.launchedMarkBrowser,
+        ...(synced.originsCount !== undefined ? { originsCount: synced.originsCount } : {}),
+      },
     };
   }
 
@@ -322,6 +668,20 @@ export async function runBrowserAction(
     };
   }
 
+  if (!cdpUrlOverride && routesToMark(payload.engine)) {
+    let result: BrowserActionResult;
+    try {
+      result = await runMarkAction(payload);
+    } catch (err) {
+      result = { ok: false, action: payload.action, error: scrubSensitiveText(String(err)) };
+    }
+    logComputerUseAction({
+      mode: 'browser-cdp', action: payload.action, allowed: true, ok: result.ok,
+      detail: { engine: 'mark', tabId }, resultSummary: result.summary || result.error,
+    });
+    return result;
+  }
+
   const prefs = getPreferences();
   const cdpUrl = normalizeCdpUrl(
     cdpUrlOverride ||
@@ -330,7 +690,7 @@ export async function runBrowserAction(
         : prefs.connectedBrowserCdpUrl || DEFAULT_CDP_URL),
   );
 
-  if (payload.action === 'list_tabs' && payload.engine !== 'lark-firefox') {
+  if (payload.action === 'list_tabs') {
     const status = await getBrowserStatus(cdpUrl, 'browser-cdp');
     return {
       ok: status.connected,
@@ -368,25 +728,9 @@ export async function runBrowserAction(
   let browser: any = null;
   let shouldCloseBrowser = false;
   try {
-    let context: any;
-    if (payload.engine === 'lark-firefox' && pw.firefox) {
-      if (!persistentFirefoxContext) {
-        fs.mkdirSync(LARK_FIREFOX_PROFILE_DIR, { recursive: true });
-        persistentFirefoxContext = await pw.firefox.launchPersistentContext(LARK_FIREFOX_PROFILE_DIR, {
-          headless: false,
-          viewport: { width: 1366, height: 860 },
-        });
-        persistentFirefoxContext.on('close', () => {
-          persistentFirefoxContext = null;
-        });
-      }
-      context = persistentFirefoxContext;
-    } else {
-      browser = await pw.chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
-      shouldCloseBrowser = true;
-      const contexts = browser.contexts();
-      context = contexts[0] || (await browser.newContext());
-    }
+    browser = await pw.chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
+    shouldCloseBrowser = true;
+    const context = browser.contexts()[0] || (await browser.newContext());
 
     // Apply any user-synced Zen session cookies cleanly into the isolated browser context
     const zenCookies = getSyncedCookiesForPlaywright();
@@ -396,18 +740,6 @@ export async function runBrowserAction(
 
     const pages: any[] = context.pages();
     let page = pages[0];
-
-    if (payload.action === 'list_tabs') {
-      const ffTabs: BrowserTabInfo[] = [];
-      for (let idx = 0; idx < pages.length; idx++) {
-        ffTabs.push({
-          id: String(idx),
-          title: await pages[idx].title().catch(() => ''),
-          url: pages[idx].url(),
-        });
-      }
-      return { ok: true, action: 'list_tabs', tabs: ffTabs, summary: `${ffTabs.length} open Lark Firefox tab(s)` };
-    }
 
     if (payload.action === 'open_tab') {
       page = await context.newPage();
@@ -434,7 +766,16 @@ export async function runBrowserAction(
       return result;
     }
 
-    if (!page) {
+    if (tabId) {
+      const selection = await selectPageByTabId(pages, tabId, {
+        listTargets: () => listCdpPageTargets(cdpUrl),
+        targetIdOf: pageCdpTargetId,
+      });
+      if ('error' in selection) {
+        return { ok: false, action: payload.action, error: selection.error };
+      }
+      page = selection.page;
+    } else if (!page) {
       page = await context.newPage();
     }
 
@@ -451,7 +792,9 @@ export async function runBrowserAction(
         title: document.title || '',
         url: window.location.href || '',
         text: (document.body?.innerText || '').slice(0, 2500),
-        html: (document.body?.innerHTML || '').slice(0, 2500),
+        // HTML is only used for challenge detection; 2500 chars is consumed
+        // by head/nav markup before any captcha iframe, so scan wider.
+        html: (document.body?.innerHTML || '').slice(0, 20000),
       }))
       .catch(() => ({ title: '', url: page.url(), text: '', html: '' }));
 
@@ -483,27 +826,37 @@ export async function runBrowserAction(
       case 'navigate':
         summary = `Navigated to ${pageMeta.url} (${pageMeta.title})`;
         break;
-      case 'click_selector':
+      case 'click_selector': {
         if (!payload.selector) {
           return { ok: false, action: 'click_selector', error: 'selector is required' };
         }
-        await page.locator(payload.selector).first().click({ timeout: 8000 });
-        summary = `Clicked ${payload.selector}`;
+        const c = await selectorCenter(page, payload.selector);
+        await physicalClickAt(page, c.x, c.y, false, cdpUrl);
+        summary = `Cursor-clicked ${payload.selector}`;
         break;
-      case 'fill_selector':
+      }
+      case 'fill_selector': {
         if (!payload.selector) {
           return { ok: false, action: 'fill_selector', error: 'selector is required' };
         }
-        await page.locator(payload.selector).first().fill(payload.text ?? '', { timeout: 8000 });
-        summary = `Filled ${payload.selector}`;
+        const c = await selectorCenter(page, payload.selector);
+        await physicalClickAt(page, c.x, c.y, false, cdpUrl);
+        await page.keyboard.press('Control+a');
+        await page.keyboard.press('Backspace');
+        await typeHumanViaKeyboard(page, payload.text ?? '', cdpUrl);
+        summary = `Cursor-typed into ${payload.selector}`;
         break;
-      case 'hover_selector':
+      }
+      case 'hover_selector': {
         if (!payload.selector) {
           return { ok: false, action: 'hover_selector', error: 'selector is required' };
         }
-        await page.locator(payload.selector).first().hover({ timeout: 8000 });
-        summary = `Hovered ${payload.selector}`;
+        const c = await selectorCenter(page, payload.selector);
+        await physicalMoveMouse(page, c.x, c.y, cdpUrl);
+        await sleepMsCU(250);
+        summary = `Cursor-hovered ${payload.selector}`;
         break;
+      }
       case 'wait_for_selector':
         if (!payload.selector) {
           return { ok: false, action: 'wait_for_selector', error: 'selector is required' };
@@ -518,10 +871,14 @@ export async function runBrowserAction(
         await page.keyboard.press(payload.key);
         summary = `Pressed ${payload.key}`;
         break;
-      case 'scroll':
-        await page.mouse.wheel(0, payload.deltaY ?? 400);
+      case 'scroll': {
+        const vp = page.viewportSize() || { width: 1280, height: 800 };
+        await physicalMoveMouse(page, vp.width / 2, vp.height / 2, cdpUrl);
+        const cuaScrolled = await cuaDaemonReady().then((ready) => (ready ? cuaScrollViewport(cdpUrl, vp.width / 2, vp.height / 2, payload.deltaY ?? 400) : false));
+        if (!cuaScrolled) await page.mouse.wheel(0, payload.deltaY ?? 400);
         summary = `Scrolled ${payload.deltaY ?? 400}px`;
         break;
+      }
       case 'aria_snapshot': {
         const axYaml = await page
           .locator('body')
@@ -557,7 +914,7 @@ export async function runBrowserAction(
     logComputerUseAction({
       mode: 'browser-cdp',
       action: payload.action,
-      detail: { url: pageMeta.url, selector: payload.selector },
+      detail: { url: pageMeta.url, selector: payload.selector, ...(tabId ? { tabId } : {}) },
       allowed: true,
       ok: true,
       resultSummary: scrubSensitiveText(summary),
@@ -570,7 +927,16 @@ export async function runBrowserAction(
       title: pageMeta.title,
       summary: scrubSensitiveText(summary),
       screenshotBase64,
-      data,
+      data: {
+        ...(tabId ? { tabId } : {}),
+        ...(typeof data === 'object' && data ? (data as Record<string, unknown>) : {}),
+        ...(lastMousePos
+          ? {
+              cursorFx: lastMousePos.x / Math.max(1, page.viewportSize()?.width || 1280),
+              cursorFy: lastMousePos.y / Math.max(1, page.viewportSize()?.height || 800),
+            }
+          : {}),
+      },
     };
   } catch (err) {
     const msg = scrubSensitiveText(err instanceof Error ? err.message : String(err));
@@ -699,9 +1065,13 @@ export async function blindFillVaultTarget(params: {
 
   let browser: any = null;
   try {
-    browser = await pw.chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
-    const context = browser.contexts()[0];
-    const page = context?.pages()?.[0];
+    const mark = params.target === 'browser' && useMarkBrowser();
+    if (!mark) browser = await pw.chromium.connectOverCDP(cdpUrl, { timeout: 6000 });
+    const page = mark ? await getMarkPage() : browser.contexts()[0]?.pages()?.[0];
+    if (mark) {
+      const gate = await guardMarkPage(page);
+      if (!gate.allowed) return { ok: false, error: gate.message };
+    }
     if (!page) {
       return { ok: false, error: 'No active tab open in target browser to receive Vault credentials' };
     }
@@ -817,7 +1187,7 @@ export async function getComputerUseStatus(): Promise<ComputerUseStatus> {
 
   const [microvm, browser] = await Promise.all([
     getMicroVmStatus(),
-    getBrowserStatus(
+    activeMode !== 'microvm' && useMarkBrowser() ? markBrowserStatus() : getBrowserStatus(
       activeMode === 'microvm'
         ? `http://127.0.0.1:${MICROVM_CDP_PORT}`
         : prefs.connectedBrowserCdpUrl || DEFAULT_CDP_URL,
@@ -828,7 +1198,7 @@ export async function getComputerUseStatus(): Promise<ComputerUseStatus> {
   return {
     activeMode,
     hostControlAllowed,
-    aborted: computerUseAborted,
+    aborted: isComputerUseAborted(),
     microvm,
     browser,
     zenBridge: getZenBridgeStatus(),
@@ -853,7 +1223,7 @@ export async function runComputerUseAction(
   const prefs = getPreferences();
   const mode: ComputerUseMode = payload.mode || prefs.computerUseMode || 'microvm';
 
-  if (computerUseAborted) {
+  if (isComputerUseAborted()) {
     return {
       ok: false,
       mode,
@@ -976,16 +1346,25 @@ export async function runComputerUseAction(
 
   // Browser CDP scope
   if (mode === 'browser-cdp') {
-    const bPayload: BrowserActionPayload =
-      payload.action === 'browser_action' && payload.browser
-        ? payload.browser
-        : payload.action === 'screenshot'
-          ? { action: 'screenshot' }
-          : payload.action === 'key' && payload.key
-            ? { action: 'press_key', key: payload.key }
-            : payload.action === 'scroll'
-              ? { action: 'scroll', deltaY: payload.deltaY }
-              : { action: 'list_tabs' };
+    let bPayload: BrowserActionPayload;
+    if (payload.action === 'browser_action' && payload.browser) {
+      bPayload = payload.browser;
+    } else if (payload.action === 'screenshot') {
+      bPayload = { action: 'screenshot' };
+    } else if (payload.action === 'key' && payload.key) {
+      bPayload = { action: 'press_key', key: payload.key };
+    } else if (payload.action === 'scroll') {
+      bPayload = { action: 'scroll', deltaY: payload.deltaY };
+    } else {
+      return {
+        ok: false,
+        mode: 'browser-cdp',
+        action: payload.action,
+        allowed: true,
+        statusCode: 400,
+        error: `Action '${payload.action}' is not supported in browser-cdp mode or is missing required arguments`,
+      };
+    }
 
     const bRes = await runBrowserAction(bPayload);
     return {

@@ -1,0 +1,7 @@
+name: web-mark
+version: 1.0.0
+description: "Mark sovereign web search and extraction. Zero API keys: parallel multi-engine fusion (Bing RSS, Wikipedia, Hacker News, GitHub, arXiv, Stack Exchange, keyless MCP ring) with local clean Markdown extraction."
+author: Mark
+kind: backend
+provides_web_providers:
+  - mark

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">Mark — Stave</title>
+  <path fill="#14161E" d="M128 2C72 2 44 2 23 23S2 72 2 128s0 84 21 105S72 254 128 254s84 0 105-21S254 184 254 128s0-84-21-105S184 2 128 2Z"/>
+  <g fill="#F7F8FA" transform="skewX(-15) translate(34 0)">
+    <rect x="55" y="89" width="42" height="102" rx="21"/>
+    <rect x="107" y="44" width="42" height="147" rx="21"/>
+    <rect x="159" y="72" width="42" height="119" rx="21"/>
+  </g>
+</svg>

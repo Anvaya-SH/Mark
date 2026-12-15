@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Cancel01Icon,
@@ -23,22 +23,69 @@ import type {
   ZenBridgeStatus,
 } from '@shared/types';
 import { api, type TerminalSessionItem } from '../lib/api';
-import { GlassBadge } from './liquid-glass/glass-badge';
-import { GlassButton } from './liquid-glass/glass-button';
-import { GlassButtonGroup, GlassButtonGroupItem } from './liquid-glass/glass-button-group';
+import { AgentBrowserView } from './AgentBrowserView';
+import { Badge } from './ui/Button';
+import { Button } from './ui/Button';
+import { ButtonGroup, ButtonGroupItem } from './ui/Button';
 import {
-  GlassDialog,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogTitle,
-} from './liquid-glass/glass-dialog';
-import { GlassInput } from './liquid-glass/glass-input';
-import { GlassSlideToConfirm } from './liquid-glass/glass-slide-to-confirm';
-import { GlassTabs } from './liquid-glass/glass-tabs';
-import { toast } from './liquid-glass/glass-toast';
-import { Switch } from './liquid-glass/controls/Switch';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from './ui/overlays';
+import { Input } from './ui/fields';
+import { SlideToConfirm } from './ui/fields';
+import { Tabs } from './ui/fields';
+import { toast } from './ui/overlays';
+import { Switch } from './ui/fields';
 
 export type WorkspacePaneTab = 'terminal' | 'browser' | 'host-vault';
+
+export const WORKSPACE_TAB_VALUES: readonly WorkspacePaneTab[] = ['terminal', 'browser', 'host-vault'];
+
+const SANDBOX_TAB_VALUES = ['host'] as const;
+
+/** Focusable candidates inside the workspace panel (mirrors SearchModal's trap). */
+export const WORKSPACE_FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function getWorkspaceFocusableElements(container: ParentNode | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(WORKSPACE_FOCUSABLE_SELECTOR)).filter((el) => {
+    if ((el as HTMLButtonElement).disabled) return false;
+    if (el.tabIndex < 0) return false;
+    if (el.getAttribute?.('aria-hidden') === 'true') return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+    return true;
+  });
+}
+
+/** Tab trap: wraps at both ends; focus outside the panel enters at an end. -1 when nothing is focusable. */
+export function trapWorkspaceTabIndex(count: number, currentIndex: number, shiftKey: boolean): number {
+  if (count <= 0) return -1;
+  if (currentIndex < 0) return shiftKey ? count - 1 : 0;
+  if (shiftKey) return currentIndex === 0 ? count - 1 : currentIndex - 1;
+  return currentIndex === count - 1 ? 0 : currentIndex + 1;
+}
+
+/**
+ * Tab-list arrow navigation (WAI APG, automatic activation): ArrowRight/Down and
+ * ArrowLeft/Up wrap around the list, Home/End jump to the ends. -1 for other keys
+ * or an empty list; focus outside the list enters at the nearest end.
+ */
+export function nextTabListIndex(count: number, currentIndex: number, key: string): number {
+  if (count <= 0) return -1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  if (key !== 'ArrowRight' && key !== 'ArrowDown' && key !== 'ArrowLeft' && key !== 'ArrowUp') return -1;
+  const delta = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1;
+  if (currentIndex < 0) return delta > 0 ? 0 : count - 1;
+  return (currentIndex + delta + count) % count;
+}
+
+export function isWorkspaceEscapeKey(key: string): boolean {
+  return key === 'Escape' || key === 'Esc';
+}
 
 interface SovereignWorkspaceModalProps {
   open: boolean;
@@ -65,14 +112,14 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
   const [tab, setTab] = useState<WorkspacePaneTab>(initialTab);
   const [sessions, setSessions] = useState<TerminalSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [sandboxMode, setSandboxMode] = useState<'bwrap' | 'host' | 'microvm'>('bwrap');
+  const hostOnly = preferences.fullAccess === true && preferences.hostControlAllowed === true;
+  const [selectedMode, setSelectedMode] = useState<TerminalSessionItem['sandbox']>('host');
+  const sandboxMode = hostOnly ? 'host' : selectedMode;
   const [cmdInput, setCmdInput] = useState('');
   const [termBusy, setTermBusy] = useState(false);
 
   const [cuStatus, setCuStatus] = useState<ComputerUseStatus | null>(null);
   const [zenStatus, setZenStatus] = useState<ZenBridgeStatus | null>(null);
-  const [browserUrlInput, setBrowserUrlInput] = useState('https://github.com');
-  const [browserScreenshot, setBrowserScreenshot] = useState<string | null>(null);
   const [hostOutput, setHostOutput] = useState<string>('');
   const [hostScreenshot, setHostScreenshot] = useState<string | null>(null);
   const [hostBusy, setHostBusy] = useState(false);
@@ -89,6 +136,169 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
 
   const termLogRef = useRef<HTMLPreElement>(null);
 
+  // Dialog focus contract (mirrors SearchModal): the shared Dialog only closes
+  // on Escape — no trap, initial focus or restore — so the workspace panel
+  // traps Tab itself, lands on the selected tab on open, and restores the
+  // opener's focus on close.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const workspaceTabsRef = useRef<HTMLDivElement>(null);
+  const sandboxTabsRef = useRef<HTMLDivElement>(null);
+  const outsideFocusRef = useRef<HTMLElement | null>(null);
+  const closingRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const titleId = useId().replace(/[^a-zA-Z0-9]/g, '');
+  const panelIdBase = `workspace-${titleId}`;
+
+  // Remember the last element focused outside the panel, so close can restore it.
+  // (The modal stays mounted in App, so this also catches the opener click/shortcut.)
+  useEffect(() => {
+    const record = (e: FocusEvent) => {
+      if (openRef.current || closingRef.current) return;
+      if (e.target instanceof HTMLElement) outsideFocusRef.current = e.target;
+    };
+    document.addEventListener('focusin', record, true);
+    return () => document.removeEventListener('focusin', record, true);
+  }, []);
+
+  const restoreFocus = useCallback(() => {
+    const target = outsideFocusRef.current;
+    if (target && target.isConnected && typeof target.focus === 'function') {
+      target.focus({ preventScroll: true });
+    }
+  }, []);
+
+  // Close + restore focus first, so the trap's focusin guard cannot pull focus
+  // back into the exiting panel.
+  const handleClose = useCallback(() => {
+    closingRef.current = true;
+    restoreFocus();
+    onCloseRef.current();
+  }, [restoreFocus]);
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      closingRef.current = false;
+      // Land on the selected workspace tab; fall back to the first focusable.
+      const panel = panelRef.current;
+      if (panel && (!document.activeElement || !panel.contains(document.activeElement))) {
+        const selectedTab = panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+        (selectedTab ?? getWorkspaceFocusableElements(panel)[0])?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    // Closes that bypass handleClose (shared Dialog backdrop click) still restore focus.
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      restoreFocus();
+      // Re-arm outside-focus tracking for the next session (handleClose set this).
+      closingRef.current = false;
+    }
+  }, [open, restoreFocus]);
+
+  // Dialog keyboard contract: Tab trapped in the panel, Escape closes (capture
+  // phase + stopPropagation so the shared Dialog's Escape cannot double-close),
+  // and Arrow/Home/End move between tabs once focus is on a tab button — the
+  // shared Tabs primitive has no roving tabindex or arrow handling of its own.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isWorkspaceEscapeKey(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleClose();
+        return;
+      }
+      const panel = panelRef.current;
+      if (!panel) return;
+      if (e.key === 'Tab') {
+        const focusables = getWorkspaceFocusableElements(panel);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const idx = focusables.indexOf(document.activeElement as HTMLElement);
+        const atEdge = idx < 0 || (e.shiftKey ? idx === 0 : idx === focusables.length - 1);
+        if (atEdge) {
+          e.preventDefault();
+          focusables[trapWorkspaceTabIndex(focusables.length, idx, e.shiftKey)]?.focus({ preventScroll: true });
+        }
+        return;
+      }
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active.getAttribute?.('role') !== 'tab') return;
+      const workspaceTabs = workspaceTabsRef.current;
+      if (workspaceTabs?.contains(active)) {
+        const tabs = Array.from(workspaceTabs.querySelectorAll<HTMLElement>('[role="tab"]'));
+        const next = nextTabListIndex(tabs.length, tabs.indexOf(active), e.key);
+        if (next >= 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const value = WORKSPACE_TAB_VALUES[next];
+          if (value) setTab(value);
+          tabs[next]?.focus({ preventScroll: true });
+        }
+        return;
+      }
+      const sandboxTabs = sandboxTabsRef.current;
+      if (sandboxTabs?.contains(active)) {
+        const tabs = Array.from(sandboxTabs.querySelectorAll<HTMLElement>('[role="tab"]'));
+        const next = nextTabListIndex(tabs.length, tabs.indexOf(active), e.key);
+        if (next >= 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const value = SANDBOX_TAB_VALUES[next];
+          if (value) setSelectedMode(value);
+          tabs[next]?.focus({ preventScroll: true });
+        }
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (closingRef.current) return;
+      const panel = panelRef.current;
+      const t = e.target;
+      if (!panel || !(t instanceof Node) || panel.contains(t)) return;
+      const selectedTab = panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      (selectedTab ?? getWorkspaceFocusableElements(panel)[0])?.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, [open, handleClose]);
+
+  // Roving tabindex + tab/tabpanel wiring for the shared Tabs primitive, which
+  // renders every tab in the Tab order with no ids or aria-controls. Only the
+  // selected tab stays tabbable; arrows (above) move focus and selection.
+  useEffect(() => {
+    if (!open) return;
+    const wrap = workspaceTabsRef.current;
+    if (!wrap) return;
+    wrap.querySelectorAll<HTMLElement>('[role="tab"]').forEach((el, i) => {
+      const value = WORKSPACE_TAB_VALUES[i];
+      if (!value) return;
+      el.tabIndex = value === tab ? 0 : -1;
+      el.id = `${panelIdBase}-tab-${value}`;
+      el.setAttribute('aria-controls', `${panelIdBase}-panel-${value}`);
+    });
+  }, [open, tab, panelIdBase]);
+
+  useEffect(() => {
+    if (!open || tab !== 'terminal' || hostOnly) return;
+    const wrap = sandboxTabsRef.current;
+    if (!wrap) return;
+    wrap.querySelectorAll<HTMLElement>('[role="tab"]').forEach((el, i) => {
+      const value = SANDBOX_TAB_VALUES[i];
+      if (value) el.tabIndex = value === sandboxMode ? 0 : -1;
+    });
+  }, [open, tab, hostOnly, sandboxMode]);
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -103,9 +313,6 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
         api.getApprovals('pending').catch(() => ({ approvals: [] })),
       ]);
       setSessions(termRes.sessions || []);
-      if (termRes.sessions?.length && !activeSessionId) {
-        setActiveSessionId(termRes.sessions[0].id);
-      }
       if (cuRes) setCuStatus(cuRes);
       if (zenRes) setZenStatus(zenRes);
       setVaultSecrets(secRes.secrets || []);
@@ -114,7 +321,7 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
     } catch {
       // ignore transient polling noise
     }
-  }, [activeSessionId]);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -125,9 +332,6 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
         const d = JSON.parse(ev.data) as { sessions?: TerminalSessionItem[] };
         if (Array.isArray(d.sessions)) {
           setSessions(d.sessions);
-          if (d.sessions[0]) {
-            setActiveSessionId((prev) => prev || d.sessions![0].id);
-          }
         }
       } catch {
         // ignore
@@ -164,10 +368,14 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
     return () => es.close();
   }, [open, refreshAll]);
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) || sessions[0] || null,
-    [sessions, activeSessionId]
+  // A running PTY cannot change its isolation when the mode changes.
+  const modeSessions = useMemo(
+    () => sessions.filter((session) => session.sandbox === sandboxMode),
+    [sessions, sandboxMode]
   );
+  const activeSession = modeSessions.find((s) => s.id === activeSessionId)
+    ?? modeSessions.find((s) => s.running)
+    ?? modeSessions[0];
 
   useEffect(() => {
     const el = termLogRef.current;
@@ -176,14 +384,13 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
     }
   }, [activeSession?.buffer, tab]);
 
-  const handleStartSession = async (overrideSandbox?: 'bwrap' | 'host' | 'microvm') => {
+  const handleStartSession = async () => {
     setTermBusy(true);
     try {
-      const sb = overrideSandbox || sandboxMode;
-      const res = await api.createTerminalSession({ sandbox: sb });
+      const res = await api.createTerminalSession({ sandbox: sandboxMode });
       setSessions((prev) => [res.session, ...prev.filter((s) => s.id !== res.session.id)]);
       setActiveSessionId(res.session.id);
-      toast.success(`Started ${sb} PTY session`);
+      toast.success(`Started ${sandboxMode} PTY session`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to start PTY');
     } finally {
@@ -216,40 +423,60 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
 
   const handleEmergencyStop = async () => {
     await api.abortComputerUse().catch(() => {});
-    await onUpdatePreferences({ hostControlAllowed: false, computerUseMode: 'microvm' }).catch(() => {});
+    await onUpdatePreferences({ hostControlAllowed: false, fullAccess: false, computerUseMode: 'microvm' }).catch(() => {});
     await refreshAll();
     toast.error('Emergency Stop triggered — Host control & PTY sessions halted');
   };
 
+  // Actual running engine wins over the preference when status reports it:
+  // Gecko reports mode 'mark-firefox'; legacy Chromium reports 'browser-cdp'.
+  const browserEngine: 'mark' | 'chromium-cdp' =
+    cuStatus?.browser?.mode === 'mark-firefox'
+      ? 'mark'
+      : cuStatus?.browser?.mode === 'browser-cdp'
+        ? 'chromium-cdp'
+        : (preferences.browserEngine ?? 'mark');
+  const isMarkBrowser = browserEngine === 'mark';
+
   return (
-    <GlassDialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <GlassDialogContent
-        className="w-[min(95vw,980px)] !max-w-none h-[min(90dvh,840px)] flex flex-col !p-0 overflow-hidden"
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        style={{ maxWidth: 980 }}
+        aria-labelledby={titleId}
+        aria-describedby={`${titleId}-description`}
+        className="w-full h-[min(90dvh,840px)] flex flex-col !p-0 overflow-hidden"
         data-testid="sovereign-workspace-modal"
       >
-        <GlassDialogTitle className="sr-only">Sovereign Workspace</GlassDialogTitle>
-        <GlassDialogDescription className="sr-only">
+      <div ref={panelRef} className="flex h-full min-h-0 flex-col overscroll-contain" data-testid="sovereign-workspace-panel">
+        <DialogTitle id={titleId} className="sr-only">Sovereign Workspace</DialogTitle>
+        <DialogDescription id={`${titleId}-description`} className="sr-only">
           Terminal PTY, Browser &amp; Zen Bridge, and Model-Blind Security Vault
-        </GlassDialogDescription>
+        </DialogDescription>
 
         {/* Top Bar (48px row: lg buttons + lg tabs + md slide-to-confirm) */}
         <div
           data-testid="overlay-top-bar"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--stroke-secondary)] px-5 py-3.5"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--stroke-secondary)] px-3 py-2.5 sm:justify-between sm:px-5 sm:py-3.5"
         >
-          <GlassButton
+          <Button
             type="button"
             size="lg"
             material="clear"
-            className="w-12 !px-0 shrink-0"
-            onClick={onClose}
+            className="order-1 w-12 !px-0 shrink-0"
+            onClick={handleClose}
             aria-label="Close Workspace"
             data-testid="workspace-close-btn"
             icon={<HugeiconsIcon icon={Minimize01Icon} />}
           />
 
-          <GlassTabs<WorkspacePaneTab>
+          <div
+            ref={workspaceTabsRef}
+            data-testid="workspace-tabs"
+            className="order-3 flex w-full min-w-0 max-w-full justify-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:order-2 sm:w-auto sm:flex-none"
+          >
+          <Tabs<WorkspacePaneTab>
             aria-label="Workspace panes"
+            className="max-w-full shrink-0"
             size="lg"
             value={tab}
             onValueChange={setTab}
@@ -262,21 +489,32 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
               },
               {
                 value: 'browser',
-                label: 'Browser & Zen',
+                label: (
+                  <>
+                    <span className="sm:hidden">Browser</span>
+                    <span className="hidden sm:inline">Browser &amp; Zen</span>
+                  </>
+                ),
                 icon: <HugeiconsIcon icon={Globe02Icon} />,
                 'aria-label': 'Browser and Zen',
               },
               {
                 value: 'host-vault',
-                label: 'Host & Vault',
+                label: (
+                  <>
+                    <span className="sm:hidden">Vault</span>
+                    <span className="hidden sm:inline">Host &amp; Vault</span>
+                  </>
+                ),
                 icon: <HugeiconsIcon icon={Shield02Icon} />,
                 'aria-label': 'Host and Vault',
               },
             ]}
           />
 
-          <div className="w-56 shrink-0" data-testid="workspace-emergency-stop">
-            <GlassSlideToConfirm
+          </div>
+          <div className="order-2 min-w-0 flex-1 sm:order-3 sm:w-56 sm:flex-none" data-testid="workspace-emergency-stop">
+            <SlideToConfirm
               size="md"
               fillClassName="bg-rose-600 text-white"
               pendingLabel="Halting…"
@@ -286,68 +524,74 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
               onConfirm={handleEmergencyStop}
             >
               Emergency Stop
-            </GlassSlideToConfirm>
+            </SlideToConfirm>
           </div>
         </div>
 
         {/* Pane Content */}
         {tab === 'terminal' && (
-          <div className="flex flex-1 min-h-0 flex-col p-5 gap-3" data-testid="workspace-terminal-pane">
+          <div role="tabpanel" id={`${panelIdBase}-panel-terminal`} aria-labelledby={`${panelIdBase}-tab-terminal`} className="flex flex-1 min-h-0 flex-col p-3 gap-3 sm:p-5" data-testid="workspace-terminal-pane">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <GlassTabs<'bwrap' | 'microvm' | 'host'>
-                aria-label="Sandbox mode"
-                size="sm"
-                value={sandboxMode}
-                onValueChange={setSandboxMode}
-                options={[
-                  { value: 'bwrap', label: 'Bubblewrap' },
-                  { value: 'microvm', label: 'Micro-VM' },
-                  { value: 'host', label: 'Host Shell' },
-                ]}
-              />
+              {hostOnly ? (
+                <span className="text-sm font-medium" data-testid="host-shell-mode">Host Shell</span>
+              ) : (
+                <div ref={sandboxTabsRef} className="min-w-0 max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <Tabs<'bwrap' | 'microvm' | 'host'>
+                  aria-label="Sandbox mode"
+                  className="max-w-full max-sm:[&_button]:min-h-11"
+                  size="sm"
+                  value={sandboxMode}
+                  onValueChange={setSelectedMode}
+                  options={[
+                    { value: 'host', label: 'Host Shell' },
+                  ]}
+                />
+                </div>
+              )}
 
               <div className="flex items-center gap-2">
-                <GlassButton
+                <Button
                   type="button"
                   size="sm"
                   material="tinted"
-                  className="bg-[#3291FF] text-white"
+                  className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] max-sm:min-h-11"
                   disabled={termBusy}
                   onClick={() => void handleStartSession()}
                   data-testid="new-terminal-session-btn"
                   icon={<HugeiconsIcon icon={PlusSignIcon} />}
                 >
                   New Shell
-                </GlassButton>
+                </Button>
                 {activeSession?.running && (
-                  <GlassButton
+                  <Button
                     type="button"
                     size="sm"
                     material="clear"
+                    className="max-sm:min-h-11"
                     onClick={() => void api.signalTerminal(activeSession.id, 'SIGINT')}
                   >
                     Ctrl+C
-                  </GlassButton>
+                  </Button>
                 )}
               </div>
             </div>
 
-            {sessions.length > 0 && (
+            {modeSessions.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
-                {sessions.map((s) => (
-                  <GlassButtonGroup key={s.id} size="sm" material={s.id === activeSession?.id ? 'tinted' : 'clear'} aria-label={`Terminal ${s.title}`}>
-                    <GlassButtonGroupItem onClick={() => setActiveSessionId(s.id)}>
+                {modeSessions.map((s) => (
+                  <ButtonGroup key={s.id} size="sm" className="max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11" material={s.id === activeSession?.id ? 'tinted' : 'clear'} aria-label={`Terminal ${s.title}`}>
+                    <ButtonGroupItem onClick={() => setActiveSessionId(s.id)}>
                       <span className="font-mono">
                         {s.title} · {s.sandbox} {s.running ? '●' : '○'}
                       </span>
-                    </GlassButtonGroupItem>
-                    <GlassButtonGroupItem
+                    </ButtonGroupItem>
+                    <ButtonGroupItem
                       aria-label={`Close ${s.title}`}
                       onClick={() => void api.closeTerminalSession(s.id).then(refreshAll)}
                     >
                       <HugeiconsIcon icon={Cancel01Icon} />
-                    </GlassButtonGroupItem>
-                  </GlassButtonGroup>
+                    </ButtonGroupItem>
+                  </ButtonGroup>
                 ))}
               </div>
             )}
@@ -355,17 +599,18 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
             <pre
               ref={termLogRef}
               data-testid="terminal-output-view"
-              className="lark-scroll flex-1 min-h-0 overflow-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-4 font-mono text-[12.5px] leading-[1.45] text-[#e7eaf0] whitespace-pre-wrap select-text"
+              className="mark-scroll flex-1 min-h-0 overflow-auto rounded-2xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-4 font-mono text-[12.5px] leading-[1.45] text-[#e7eaf0] whitespace-pre-wrap select-text"
             >
               {activeSession
                 ? stripAnsiForDisplay(activeSession.buffer) || `Connected to ${activeSession.title} (${activeSession.cwd}). Ready.`
-                : 'Click "New Shell" or type a command below to start a persistent Bubblewrap/Host POSIX PTY.'}
+                : 'Click "New Shell" or type a command below to start a persistent shell.'}
             </pre>
 
-            <form onSubmit={handleRunCommand} className="flex items-center gap-2">
-              <GlassInput
+            <form onSubmit={handleRunCommand} className="flex min-w-0 items-center gap-2">
+              <Input
                 size="lg"
-                className="flex-1"
+                className="flex-1 min-w-0"
+                inputClassName="max-sm:text-[16px]"
                 start={<span className="font-mono text-xs">$</span>}
                 value={cmdInput}
                 onValueChange={(next) => setCmdInput(next)}
@@ -373,160 +618,53 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                 aria-label="Terminal command"
                 data-testid="terminal-command-input"
               />
-              <GlassButton
+              <Button
                 type="submit"
                 size="lg"
                 material="tinted"
-                className="bg-[#3291FF] text-white shrink-0"
+                className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] shrink-0"
                 disabled={termBusy}
                 data-testid="terminal-send-btn"
               >
                 Run
-              </GlassButton>
+              </Button>
             </form>
           </div>
         )}
 
         {tab === 'browser' && (
-          <div className="lark-scroll flex-1 min-h-0 overflow-y-auto p-5 space-y-4" data-testid="workspace-browser-pane">
-            {/* Zen Companion Sync */}
-            <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
+          <div role="tabpanel" id={`${panelIdBase}-panel-browser`} aria-labelledby={`${panelIdBase}-tab-browser`} className="flex flex-1 min-h-0 flex-col gap-4 overflow-hidden p-3 max-sm:overflow-auto sm:p-5 [@media(max-height:760px)]:overflow-auto" data-testid="workspace-browser-pane">
+            {/* Controlled agent browser — Mark Browser (Gecko) by default; legacy Chromium CDP only when explicitly selected */}
+            <div className="flex min-h-fit flex-1 flex-col gap-3 rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                    Zen Browser Companion &amp; Session Sync
+                    {isMarkBrowser
+                      ? 'Mark Browser'
+                      : 'Mark Agent Browser — its own Chromium, synced with Zen'}
                   </div>
                   <div className="text-[12px] text-[var(--text-secondary)]">
-                    {zenStatus?.connected
-                      ? `Connected live · ${zenStatus.activeTabs.length} Zen tab(s) · ${zenStatus.syncedCookiesCount} session cookies mirrored`
-                      : `Native Host ready · Load extensions/lark-zen-bridge in Zen to drive logged-in tabs directly`}
+                    {isMarkBrowser ? 'Gecko · Private Mark profile' : 'Chromium · Zen session sync'}
                   </div>
                 </div>
-                <GlassBadge dotColor={zenStatus?.connected ? '#10b981' : '#94a3b8'}>
-                  {zenStatus?.connected ? 'Live' : 'Ready'}
-                </GlassBadge>
-              </div>
-
-              <div className="text-[11.5px] font-mono text-[var(--text-secondary)] break-all">
-                Extension: {zenStatus?.extensionDir} · Profiles: {zenStatus?.zenProfilesFound?.join(', ') || 'none detected'}
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <GlassButton
-                  type="button"
-                  size="sm"
-                  material="tinted"
-                  className="bg-[#3291FF] text-white"
-                  onClick={async () => {
-                    const r = await api.openZenDebugging();
-                    toast(r.note || 'Opened Zen debugging page');
-                    await refreshAll();
-                  }}
-                >
-                  Open Zen about:debugging
-                </GlassButton>
-                <GlassButton
+                <Button
                   type="button"
                   size="sm"
                   material="clear"
-                  onClick={async () => {
-                    try {
-                      const r = await api.syncZenSession();
-                      toast.success(r.summary || 'Synced Zen session');
-                      await refreshAll();
-                    } catch (err) {
-                      toast.error(err instanceof Error ? err.message : 'Enable Lark Bridge in Zen first');
-                    }
-                  }}
-                >
-                  Sync Logged-In Zen Cookies
-                </GlassButton>
-              </div>
-            </div>
-
-            {/* Controlled Chromium CDP & Lark Firefox */}
-            <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-[14px] font-semibold text-[var(--text-primary)]">
-                    Lark Agent Browser (Chromium CDP &amp; Playwright Firefox)
-                  </div>
-                  <div className="text-[12px] text-[var(--text-secondary)]">
-                    {cuStatus?.browser?.connected
-                      ? `CDP Connected · ${cuStatus.browser.tabs.length} tab(s) at ${cuStatus.browser.cdpUrl}`
-                      : 'Launch managed Chromium CDP or persistent Firefox with synced Zen cookies'}
-                  </div>
-                </div>
-                <GlassButton
-                  type="button"
-                  size="sm"
-                  material="clear"
-                  className="w-8 !px-0"
+                  className="w-8 !px-0 max-sm:w-11 max-sm:min-h-11"
                   aria-label="Refresh browser status"
                   onClick={() => void refreshAll()}
                   icon={<HugeiconsIcon icon={RefreshIcon} />}
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <GlassInput
-                  size="md"
-                  className="flex-1 min-w-[220px]"
-                  value={browserUrlInput}
-                  onValueChange={(next) => setBrowserUrlInput(next)}
-                  placeholder="https://..."
-                  aria-label="Target URL"
-                />
-                <GlassButtonGroup size="md" material="clear" aria-label="Browser actions">
-                  <GlassButtonGroupItem
-                    onClick={async () => {
-                      const r = await api.launchConnectedBrowser({ startUrl: browserUrlInput });
-                      if (r.connected) toast.success('Agent Chromium ready');
-                      else toast.error(r.error || 'Launch failed');
-                      await refreshAll();
-                    }}
-                  >
-                    Launch Chromium
-                  </GlassButtonGroupItem>
-                  <GlassButtonGroupItem
-                    onClick={async () => {
-                      const r = await api.browserAction({
-                        action: 'open_tab',
-                        engine: 'lark-firefox',
-                        url: browserUrlInput,
-                      });
-                      if (r.ok) toast.success(r.summary || 'Opened Lark Firefox tab');
-                      else toast.error(r.error || 'Failed');
-                      await refreshAll();
-                    }}
-                  >
-                    Open Firefox
-                  </GlassButtonGroupItem>
-                  <GlassButtonGroupItem
-                    onClick={async () => {
-                      const r = await api.browserAction({ action: 'screenshot' });
-                      if (r.screenshotBase64) setBrowserScreenshot(r.screenshotBase64);
-                      else toast.error(r.error || 'Capture failed');
-                    }}
-                  >
-                    Screenshot
-                  </GlassButtonGroupItem>
-                </GlassButtonGroup>
-              </div>
-
-              {browserScreenshot && (
-                <img
-                  src={`data:image/jpeg;base64,${browserScreenshot}`}
-                  alt="Controlled browser view"
-                  className="max-h-[260px] w-full rounded-xl border border-[var(--stroke-secondary)] object-contain bg-black/50"
-                />
-              )}
+              <AgentBrowserView browserEngine={browserEngine} />
             </div>
           </div>
         )}
 
         {tab === 'host-vault' && (
-          <div className="lark-scroll flex-1 min-h-0 overflow-y-auto p-5 space-y-4" data-testid="workspace-host-vault-pane">
+          <div role="tabpanel" id={`${panelIdBase}-panel-host-vault`} aria-labelledby={`${panelIdBase}-tab-host-vault`} className="mark-scroll min-h-0 flex-1 space-y-4 overflow-y-auto p-3 sm:p-5" data-testid="workspace-host-vault-pane">
             {/* Host Desktop Control */}
             <div className="rounded-2xl border border-[var(--stroke-secondary)] bg-[var(--cell-bg)] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -546,6 +684,7 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                   onChange={async (next) => {
                     await onUpdatePreferences({
                       hostControlAllowed: next,
+                      fullAccess: next ? preferences.fullAccess : false,
                       computerUseMode: next ? 'host' : 'microvm',
                     });
                     await refreshAll();
@@ -558,8 +697,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                 />
               </div>
 
-              <GlassButtonGroup size="sm" material="clear" aria-label="Host computer diagnostics">
-                <GlassButtonGroupItem
+              <ButtonGroup size="sm" material="clear" className="max-sm:[&_button]:min-h-11" aria-label="Host computer diagnostics">
+                <ButtonGroupItem
                   disabled={hostBusy}
                   onClick={async () => {
                     setHostBusy(true);
@@ -574,8 +713,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                   }}
                 >
                   List Windows
-                </GlassButtonGroupItem>
-                <GlassButtonGroupItem
+                </ButtonGroupItem>
+                <ButtonGroupItem
                   disabled={hostBusy}
                   onClick={async () => {
                     setHostBusy(true);
@@ -590,8 +729,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                   }}
                 >
                   OCR Screen
-                </GlassButtonGroupItem>
-                <GlassButtonGroupItem
+                </ButtonGroupItem>
+                <ButtonGroupItem
                   disabled={hostBusy}
                   onClick={async () => {
                     setHostBusy(true);
@@ -606,8 +745,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                   }}
                 >
                   Capture Screen
-                </GlassButtonGroupItem>
-              </GlassButtonGroup>
+                </ButtonGroupItem>
+              </ButtonGroup>
 
               {hostScreenshot && (
                 <img
@@ -617,7 +756,7 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                 />
               )}
               {hostOutput && (
-                <pre className="lark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-3 font-mono text-[11.5px] text-[#e7eaf0] whitespace-pre-wrap">
+                <pre className="mark-scroll max-h-[140px] overflow-auto rounded-xl border border-[var(--stroke-secondary)] bg-[#0c0e14] p-3 font-mono text-[11.5px] text-[#e7eaf0] whitespace-pre-wrap">
                   {hostOutput}
                 </pre>
               )}
@@ -635,8 +774,8 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                       <div className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">{apr.title}</div>
                       <div className="truncate text-[11.5px] text-[var(--text-secondary)]">{apr.description}</div>
                     </div>
-                    <GlassButtonGroup size="sm" material="clear" aria-label={`Approval for ${apr.title}`}>
-                      <GlassButtonGroupItem
+                    <ButtonGroup size="sm" material="clear" className="max-sm:[&_button]:min-h-11" aria-label={`Approval for ${apr.title}`}>
+                      <ButtonGroupItem
                         onClick={async () => {
                           await api.resolveApproval(apr.id, true);
                           await refreshAll();
@@ -644,16 +783,16 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                         }}
                       >
                         Approve
-                      </GlassButtonGroupItem>
-                      <GlassButtonGroupItem
+                      </ButtonGroupItem>
+                      <ButtonGroupItem
                         onClick={async () => {
                           await api.resolveApproval(apr.id, false);
                           await refreshAll();
                         }}
                       >
                         Deny
-                      </GlassButtonGroupItem>
-                    </GlassButtonGroup>
+                      </ButtonGroupItem>
+                    </ButtonGroup>
                   </div>
                 ))}
               </div>
@@ -674,10 +813,11 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                   </div>
                 </div>
                 {keyStorage?.secretToolAvailable && keyStorage.storage !== 'keychain' && (
-                  <GlassButton
+                  <Button
                     type="button"
                     size="sm"
                     material="clear"
+                    className="max-sm:min-h-11"
                     icon={<HugeiconsIcon icon={Key01Icon} />}
                     onClick={async () => {
                       const r = await api.migrateVaultKeyToKeychain();
@@ -687,7 +827,7 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                     }}
                   >
                     Wrap KEK in Keyring
-                  </GlassButton>
+                  </Button>
                 )}
               </div>
 
@@ -702,16 +842,16 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                           <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
                             {sec.handle || sec.label}
                           </span>
-                          {sec.hasTotp && <GlassBadge dotColor="#10b981">TOTP</GlassBadge>}
+                          {sec.hasTotp && <Badge dotColor="#10b981">TOTP</Badge>}
                         </div>
                         <div className="text-[11px] font-mono text-[var(--text-secondary)]">
                           {sec.domain || 'unbound'} · {sec.maskedLoginId ? `${sec.maskedLoginId} · ` : ''}{sec.maskedValue}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        <GlassButtonGroup size="sm" material="clear" aria-label={`Blind-fill ${sec.label}`}>
+                        <ButtonGroup size="sm" material="clear" className="max-sm:[&_button]:min-h-11" aria-label={`Blind-fill ${sec.label}`}>
                           {(['browser', 'zen', 'desktop'] as const).map((tgt) => (
-                            <GlassButtonGroupItem
+                            <ButtonGroupItem
                               key={tgt}
                               onClick={async () => {
                                 try {
@@ -724,14 +864,14 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                               }}
                             >
                               Fill {tgt}
-                            </GlassButtonGroupItem>
+                            </ButtonGroupItem>
                           ))}
-                        </GlassButtonGroup>
-                        <GlassButton
+                        </ButtonGroup>
+                        <Button
                           type="button"
                           size="sm"
                           material="clear"
-                          className="w-8 !px-0"
+                          className="w-8 !px-0 max-sm:w-11 max-sm:min-h-11"
                           aria-label={`Delete ${sec.label}`}
                           onClick={() => void api.deleteVaultSecret(sec.id).then(refreshAll)}
                           icon={<HugeiconsIcon icon={Delete01Icon} />}
@@ -772,58 +912,69 @@ export const SovereignWorkspaceModal: React.FC<SovereignWorkspaceModalProps> = (
                 }}
                 className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--stroke-secondary)]"
               >
-                <GlassInput
+                <Input
                   size="md"
+                  className="max-sm:h-11"
+                  inputClassName="max-sm:text-[16px]"
                   value={vLabel}
                   onValueChange={setVLabel}
                   placeholder="Label (e.g. GitHub)"
                   aria-label="Vault label"
                 />
-                <GlassInput
+                <Input
                   size="md"
+                  className="max-sm:h-11"
+                  inputClassName="max-sm:text-[16px]"
                   value={vDomain}
                   onValueChange={setVDomain}
                   placeholder="Bound Domain (e.g. github.com)"
                   aria-label="Bound domain"
                 />
-                <GlassInput
+                <Input
                   size="md"
+                  className="max-sm:h-11"
+                  inputClassName="max-sm:text-[16px]"
                   value={vLoginId}
                   onValueChange={setVLoginId}
                   placeholder="Login ID / Email (never visible to AI)"
                   aria-label="Login ID"
                 />
-                <GlassInput
+                <Input
                   size="md"
                   type="password"
+                  className="max-sm:h-11"
+                  inputClassName="max-sm:text-[16px]"
                   value={vPassword}
                   onValueChange={setVPassword}
                   placeholder="Password / Secret"
                   aria-label="Password or Secret"
                 />
-                <GlassInput
+                <Input
                   size="md"
                   type="password"
+                  className="max-sm:h-11"
+                  inputClassName="max-sm:text-[16px]"
                   value={vTotp}
                   onValueChange={setVTotp}
                   placeholder="2FA TOTP Base32 or otpauth:// (optional)"
                   aria-label="TOTP secret"
                 />
-                <GlassButton
+                <Button
                   type="submit"
                   size="md"
                   material="tinted"
-                  className="bg-[#3291FF] text-white"
+                  className="bg-[var(--fill-primary)] text-[var(--fill-primary-on)] max-sm:min-h-11"
                   disabled={vBusy || !vLabel.trim() || !vPassword.trim()}
                   icon={<HugeiconsIcon icon={Tick01Icon} />}
                 >
                   Save Blind Login
-                </GlassButton>
+                </Button>
               </form>
             </div>
           </div>
         )}
-      </GlassDialogContent>
-    </GlassDialog>
+      </div>
+      </DialogContent>
+    </Dialog>
   );
 };

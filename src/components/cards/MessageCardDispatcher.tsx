@@ -1,8 +1,7 @@
 import React from 'react';
 import type { ChatMessage } from '@shared/types';
-import { HugeiconsIcon } from '@hugeicons/react';
-import { Clock01Icon } from '@hugeicons/core-free-icons';
-import { GlassButton } from '../liquid-glass/glass-button';
+import { MarkClockIcon } from '../MarkIcons';
+import { Button } from '../ui/Button';
 import { ProductCards } from './ProductCards';
 import { CalendarCard, CodeCard, FlightListCard, TableCard } from './DataCards';
 import { ChartCard, MetricsGridCard, TimelineCard } from './MetricAndVisualCards';
@@ -54,17 +53,18 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
   if (!p) return null;
 
   const scheduledOrnament = p.ornament?.scheduledTaskName && (
-    <div className="mb-2">
-      <GlassButton
+    <div className="mb-2 min-w-0 max-w-full">
+      <Button
         type="button"
         size="sm"
         material="clear"
-        icon={<HugeiconsIcon icon={Clock01Icon} />}
+        className="min-h-11 max-w-full"
+        icon={<MarkClockIcon size={14} />}
         onClick={() => p.ornament?.scheduledTaskId && onOpenScheduledTask?.(p.ornament.scheduledTaskId)}
         data-testid="scheduled-task-pill"
       >
-        {p.ornament.scheduledTaskName}
-      </GlassButton>
+        <span className="min-w-0 truncate" title={p.ornament.scheduledTaskName}>{p.ornament.scheduledTaskName}</span>
+      </Button>
     </div>
   );
 
