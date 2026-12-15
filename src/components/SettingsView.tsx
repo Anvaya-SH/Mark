@@ -397,6 +397,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dreamRunning, setDreamRunning] = useState(false);
   const [dreamError, setDreamError] = useState('');
   const [autonomyEnabled, setAutonomyEnabled] = useState(true);
+  const [vibeEnabled, setVibeEnabled] = useState(true);
   const [notifyPrefs, setNotifyPrefs] = useState<NotifyPrefs>(() => loadNotifyPrefs());
   const [recallQuery, setRecallQuery] = useState('');
   const [recallLoading, setRecallLoading] = useState(false);
@@ -519,6 +520,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       .getAutonomySettings()
       .then((res) => {
         if (active) setAutonomyEnabled(res.settings?.dream?.enabled ?? true);
+        if (active) setVibeEnabled(res.settings?.vibeEnabled ?? true);
       })
       .catch(() => {});
     return () => {
@@ -1989,7 +1991,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={async (next) => {
                     setAutonomyEnabled(next);
                     try {
-                      await api.updateAutonomySettings({ enabled: next });
+                      await api.updateAutonomySettings({ dream: { enabled: next } });
                       flashSaved(next ? 'Dream enabled' : 'Dream paused');
                     } catch {
                       setAutonomyEnabled(!next);
@@ -2000,6 +2002,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   label="Dream"
                   labelSide="right"
                 />
+                <Switch
+                  checked={vibeEnabled}
+                  onChange={async (next) => {
+                    setVibeEnabled(next);
+                    try {
+                      await api.updateAutonomySettings({ vibeEnabled: next });
+                      flashSaved(next ? 'Vibe matching on' : 'Vibe matching off');
+                    } catch {
+                      setVibeEnabled(!next);
+                    }
+                  }}
+                  size="sm"
+                  color="#10b981"
+                  label="Vibe matching"
+                  labelSide="right"
+                />
+                <p className="w-full text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                  Mark infers how you like answers — brevity, directness, humour, formality — from your own messages and memories, then mirrors it naturally. Inferred only, never announced. Turn off anytime; nothing is inferred while off.
+                </p>
                 <Switch
                   checked={notifyPrefs.sound}
                   onChange={(next) => {

@@ -406,12 +406,12 @@ export const api = {
     }),
 
   getAutonomySettings: () =>
-    jsonFetch<{ settings: { dream: { enabled: boolean }; backgroundBudgetCredits: number } }>('/api/autonomy/settings'),
+    jsonFetch<{ settings: { dream: { enabled: boolean }; vibeEnabled: boolean; backgroundBudgetCredits: number } }>('/api/autonomy/settings'),
 
-  updateAutonomySettings: (dream: { enabled?: boolean }) =>
-    jsonFetch<{ settings: { dream: { enabled: boolean } } }>('/api/autonomy/settings', {
+  updateAutonomySettings: (patch: { dream?: { enabled?: boolean }; vibeEnabled?: boolean }) =>
+    jsonFetch<{ settings: { dream: { enabled: boolean }; vibeEnabled: boolean } }>('/api/autonomy/settings', {
       method: 'PUT',
-      body: JSON.stringify({ dream }),
+      body: JSON.stringify(patch),
     }),
 
   getNotifications: (limit = 30) =>

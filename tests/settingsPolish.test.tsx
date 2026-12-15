@@ -252,7 +252,9 @@ describe('Dream & Notifications panel stays working', () => {
 
   it('wiring is unchanged: dream run, autonomy toggle, sound + browser prefs', () => {
     expect(settingsSrc).toContain('api.runDreamNow()');
-    expect(settingsSrc).toContain('api.updateAutonomySettings({ enabled: next })');
+    expect(settingsSrc).toContain('api.updateAutonomySettings({ dream: { enabled: next } })');
+    expect(settingsSrc).toContain('api.updateAutonomySettings({ vibeEnabled: next })');
+    expect(settingsSrc).toContain('label="Vibe matching"');
     expect(settingsSrc).toContain('saveNotifyPrefs({ sound: next })');
     expect(settingsSrc).toContain('saveNotifyPrefs({ browser: false })');
     expect(settingsSrc).toContain('requestBrowserNotificationPermission()');

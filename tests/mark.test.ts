@@ -15,6 +15,7 @@ import {
   getMemories,
   saveMemory,
   saveMessage,
+  updatePreferences,
 } from '../server/db';
 import { buildAgentMemoryContext } from '../server/memoryContext';
 import { rankMemories, selectDiverseMemories, temporalFreshnessHint } from '../server/memoryRetrieval';
@@ -898,7 +899,8 @@ describe('Mark Backend API & Agent Synthesis', () => {
     await fetch(`${baseUrl}/api/vault/secrets/${sec.id}`, { method: 'DELETE' });
   });
 
-  it('runs persistent Bubblewrap/Host POSIX PTY sessions with guardrails and exposes Niri + Zen + Sovereign Python tools', async () => {
+  it('runs persistent Host POSIX PTY sessions (legacy sandbox requests map to host) with guardrails and exposes Niri + Zen + Sovereign Python tools', async () => {
+    updatePreferences({ hostControlAllowed: true, computerUseMode: 'host' });
     const blockedRes = await fetch(`${baseUrl}/api/terminal/sessions/test-guard/exec`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -908,14 +910,17 @@ describe('Mark Backend API & Agent Synthesis', () => {
     const blockedBody = await blockedRes.json();
     expect(blockedBody.blocked).toBe(true);
 
+    // Host-only policy: a legacy bwrap request maps to the host shell and
+    // elevated commands auto-approve there (no 409 approval gate).
     const askRes = await fetch(`${baseUrl}/api/terminal/sessions/test-guard/exec`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: 'sudo whoami', sandbox: 'bwrap' }),
+      body: JSON.stringify({ command: 'sudo -n whoami', sandbox: 'bwrap' }),
     });
-    expect(askRes.status).toBe(409);
+    expect(askRes.status).toBe(200);
     const askBody = await askRes.json();
-    expect(askBody.needsApproval).toBe(true);
+    expect(askBody.needsApproval).toBeFalsy();
+    expect(askBody.sandbox).toBe('host');
 
     const exec1Res = await fetch(`${baseUrl}/api/terminal/sessions/test-pty-bwrap/exec`, {
       method: 'POST',
@@ -925,6 +930,7 @@ describe('Mark Backend API & Agent Synthesis', () => {
     expect(exec1Res.status).toBe(200);
     const exec1Body = await exec1Res.json();
     expect(exec1Body.ok).toBe(true);
+    expect(exec1Body.sandbox).toBe('host');
     expect(exec1Body.output).toContain('Mark');
 
     const exec2Res = await fetch(`${baseUrl}/api/terminal/sessions/test-pty-bwrap/exec`, {

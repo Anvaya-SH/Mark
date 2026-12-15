@@ -54,6 +54,8 @@ export interface AutonomySettings {
   dream: DreamScheduleSettings;
   quietHours: { startHour: number; endHour: number } | null;
   backgroundBudgetCredits: number;
+  /** Vibe inference prompt fragment (server/vibeHook.ts). Default on; opt-out in Settings. */
+  vibeEnabled: boolean;
 }
 
 const SETTINGS_KEY = 'autonomySettings';
@@ -98,6 +100,7 @@ export function getAutonomySettings(): AutonomySettings {
     dream: sanitizeDreamSettings(raw.dream),
     quietHours: sanitizeQuietHours(raw.quietHours),
     backgroundBudgetCredits: sanitizeNonNegative(raw.backgroundBudgetCredits, 100000),
+    vibeEnabled: typeof raw.vibeEnabled === 'boolean' ? raw.vibeEnabled : true,
   };
 }
 
@@ -114,6 +117,7 @@ export function updateAutonomySettings(patch: Partial<AutonomySettings>): Autono
     dream: sanitizeDreamSettings(merged.dream),
     quietHours: sanitizeQuietHours(merged.quietHours),
     backgroundBudgetCredits: sanitizeNonNegative(merged.backgroundBudgetCredits, 100000),
+    vibeEnabled: typeof merged.vibeEnabled === 'boolean' ? merged.vibeEnabled : true,
   };
   kvPort.set(SETTINGS_KEY, next);
   return next;

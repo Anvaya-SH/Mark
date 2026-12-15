@@ -490,3 +490,9 @@ Vitest 1270/1270, Python 335/335, isolated UI QA). Detail: ARCHITECTURE.md §15.
 Deferred on purpose: two-memory/two-scheduler consolidation (§4.5), skill
 auto-creation from dream proposals (logged in dream_runs counts only),
 calendar/file sensors, non-HN panel refresh templates.
+
+
+## Implementation status update (2026-12-15)
+
+- **Vibe matching (new):** `AutonomySettings.vibeEnabled` (default true, sanitised on read and write in `server/autonomyStores.ts`) gates `server/vibeHook.ts`, which registers the agent system-prompt hook at boot and appends a cached, capped (1600 chars) inferred-style fragment built from recent user messages (`server/vibeProfile.ts`) and communication memories (`server/memoryVibe.ts`). Settings -> Memory -> Dream & Notifications exposes the "Vibe matching" Switch with opt-out copy. Briefing exactly-once, Dream caps, tiers/budget, and sensor phases are unchanged by this addition. See ARCHITECTURE.md section 16.
+- Embedder remains unconfigured (hybrid ranker still a documented no-op in production); two-memory split remains documented debt.

@@ -1796,7 +1796,7 @@ export function getPreferences(): UserPreferences {
   // computer-use mode. Gate machinery itself is unchanged — every check
   // still reads through getPreferences() as before.
   const rawStored = stored as Partial<UserPreferences> & { fastTierMigrated?: boolean; fullAccessPermanentMigrated?: boolean; liveModelMigrated?: boolean };
-  const isEphemeralDb = process.env.MARK_DB_PATH === ':memory:' || process.env.LARK_DB_PATH === ':memory:' || process.env.VITEST === 'true';
+  const isEphemeralDb = process.env.MARK_DB_PATH === ':memory:' || process.env.VITEST === 'true';
   if (!rawStored.fullAccessPermanentMigrated && !isEphemeralDb) {
     setKv('preferences', {
       ...stored,

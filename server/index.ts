@@ -59,6 +59,7 @@ import {
   updateHomeCardWidgetState,
   updatePreferences,
   updateWallet,
+  withTransaction,
 } from './db.ts';
 import { getMarkContext, getMarkPage, markBrowserStatus, selectMarkPage } from './markBrowser.ts';
 import { resumeMarkPage } from './markHandoff.ts';
@@ -112,7 +113,7 @@ import {
   agentCursorType,
   syncAgentBrowserFromZen,
 } from './agentBrowser.ts';
-import { callCustomProviderChat, customProviderStatus, resolveCustomProvider } from './customProvider.ts';
+import { callCustomProviderChat, CustomProviderError, customProviderStatus, resolveCustomProvider } from './customProvider.ts';
 import {
   createHomePanelLive,
   listHomePanels,
@@ -445,6 +446,18 @@ app.post('/api/custom-provider/test', async (req, res) => {
       reply: reply.content.slice(0, 500),
     });
   } catch (err) {
+    if (err instanceof CustomProviderError) {
+      const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 502;
+      res.status(status).json({
+        ok: false,
+        error: err.message,
+        kind: err.kind,
+        status: err.status ?? null,
+        retryable: err.retryable,
+        providerCode: err.providerCode ?? null,
+      });
+      return;
+    }
     res.status(502).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 });
@@ -1411,8 +1424,10 @@ app.post('/api/conversations/:convId/order/:msgId/pay', (req, res) => {
     presentation: { ...msg.presentation, order: { ...order, status: 'paid' } },
   };
   // A retry must see either the previous balance and an unpaid order or both changes.
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  // Use the shared transaction helper (txDepth-aware): a manual BEGIN here
+  // would bypass txDepth and make updateWallet's own BEGIN IMMEDIATE throw
+  // "cannot start a transaction within a transaction" (500 on every pay).
+  withTransaction(() => {
     updateWallet({
       balanceCents: wallet.balanceCents - cents,
       rewardsCents: wallet.rewardsCents + cashback,
@@ -1430,11 +1445,7 @@ app.post('/api/conversations/:convId/order/:msgId/pay', (req, res) => {
       ],
     });
     saveMessage(updated);
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
   sseBroker.emit(`conv:${convId}`, 'message_updated', updated);
   sseBroker.broadcastUserEvent('wallet_updated');
   res.json({ message: updated, wallet: getWallet() });
