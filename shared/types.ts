@@ -263,6 +263,37 @@ export interface ChartSeriesPoint {
   hint?: string;
 }
 
+
+export interface QuizQuestionData {
+  question: string;
+  options: string[];
+  answer: number;
+  explanation?: string;
+}
+export interface ItineraryDayData {
+  day: string;
+  date?: string;
+  title?: string;
+  items: { time?: string; title: string; detail?: string }[];
+}
+export interface KanbanColumnData {
+  id: string;
+  title: string;
+  cards: { id?: string; title: string; tag?: string }[];
+}
+export interface OutlineNodeData {
+  title: string;
+  children?: OutlineNodeData[];
+}
+export interface GenAiFormFieldData {
+  name: string;
+  label: string;
+  type?: 'text' | 'email' | 'number' | 'date' | 'select' | 'textarea';
+  options?: string[];
+  placeholder?: string;
+  required?: boolean;
+}
+
 export interface MessagePresentation {
   kind:
     | 'text'
@@ -288,7 +319,23 @@ export interface MessagePresentation {
     | 'website_hero'
     | 'site_comments'
     | 'connect_connector'
-    | 'declined';
+    | 'declined'
+    | 'quiz'
+    | 'itinerary'
+    | 'pros_cons'
+    | 'faq'
+    | 'kanban'
+    | 'steps'
+    | 'countdown'
+    | 'poll'
+    | 'rating'
+    | 'form'
+    | 'places'
+    | 'playlist'
+    | 'video'
+    | 'diff'
+    | 'quote'
+    | 'outline';
   url?: string;
   title?: string;
   subtitle?: string;
@@ -320,6 +367,22 @@ export interface MessagePresentation {
   siteComments?: { projectId: string; threads: SiteCommentThread[] };
   connector?: { id: string; name: string; domain?: string; reason: string; connected?: boolean };
   declined?: { reason?: string; messageIds: string[] };
+  quiz?: { title?: string; questions: QuizQuestionData[] };
+  itinerary?: { title?: string; destination?: string; days: ItineraryDayData[] };
+  prosCons?: { title?: string; pros: string[]; cons: string[]; verdict?: string };
+  faq?: { title?: string; items: { q: string; a: string }[] };
+  kanban?: { title?: string; columns: KanbanColumnData[] };
+  steps?: { title?: string; steps: { title: string; detail?: string; minutes?: number }[] };
+  countdown?: { title?: string; targetAt: string; note?: string };
+  poll?: { question: string; options: { label: string; votes?: number }[] };
+  rating?: { question: string; max?: number };
+  form?: { title?: string; fields: GenAiFormFieldData[]; submitLabel?: string };
+  places?: { title?: string; places: { name: string; detail?: string; url?: string; rating?: string }[] };
+  playlist?: { title?: string; tracks: { title: string; artist?: string; duration?: string; url?: string }[] };
+  video?: { title?: string; url: string };
+  diff?: { title?: string; lines: { type: 'add' | 'del' | 'ctx'; text: string }[] };
+  quote?: { text: string; author?: string; source?: string };
+  outline?: { title?: string; nodes: OutlineNodeData[] };
   ornament?: { badge?: string; scheduledTaskId?: string; scheduledTaskName?: string };
   ctaButton?: { label: string; brand?: string; actionPrompt?: string; connectConnectorId?: string };
   triggeredChip?: { verb: string; text: string; brand?: string };

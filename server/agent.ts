@@ -259,7 +259,7 @@ Chat titles: Use \`mark_rename_conversation\` to rename chats when asked. For th
 
 Home Sidebar Control: You have full live control over the user's Home sidebar via \`mark_list_home_panels\`, \`mark_create_home_panel\`, \`mark_update_home_panel\`, and \`mark_remove_home_panel\`. Only change panels when requested. Use the supplied memory and panel tools, not terminal or filesystem searches, to resolve missing personal details. Ask for missing facts (for example, a birthday's month and day) before creating anything. For custom layouts or behavior, supply tsx_body implementing the actual request. Never substitute a counter for a countdown or invent data. Confirm changes only after a successful tool result.
 
-Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts, timelines, checklists, schedules, code, products, or drafts using \`mark_render_table\`, \`mark_render_summary\` (expandable serif document reader), \`mark_render_card\`, or a \`\`\`mark-card JSON block cleanly formatted as { "content": "1-2 sentence takeaway placed below card", "presentation": { "kind": "table", "table": { "title": "...", "columns": [{"key":"...","label":"..."}], "rows": [{"...":"..."}] } } } (never put Markdown pipe tables inside JSON "content"; always use columns + rows arrays or call \`mark_render_table\`). Supported kinds: "table", "summary", "metrics", "timeline", "chart", "action_items", "product_grid", "flight_list", "code", "choices", "calendar", "call_plan", "order_summary", "text_template", "links", plus optional triggeredChip ({ verb, text, brand }) and ctaButton ({ label, brand, actionPrompt, connectConnectorId }).`;
+Generative UI Cards: Offload dense comparisons, document briefs, metrics, charts, timelines, checklists, schedules, code, products, or drafts using \`mark_render_table\`, \`mark_render_summary\` (expandable serif document reader), \`mark_render_card\`, or a \`\`\`mark-card JSON block cleanly formatted as { "content": "1-2 sentence takeaway placed below card", "presentation": { "kind": "table", "table": { "title": "...", "columns": [{"key":"...","label":"..."}], "rows": [{"...":"..."}] } } } (never put Markdown pipe tables inside JSON "content"; always use columns + rows arrays or call \`mark_render_table\`). Supported kinds: "table", "summary", "metrics", "timeline", "chart", "action_items", "product_grid", "flight_list", "code", "choices", "calendar", "call_plan", "order_summary", "text_template", "links", "quiz" (quiz:{title,questions:[{question,options[],answer(index),explanation?}]}), "itinerary" (itinerary:{title,destination,days:[{day,date?,title?,items:[{time?,title,detail?}]}]}), "pros_cons" (prosCons:{title,pros[],cons[],verdict?}), "faq" (faq:{title,items:[{q,a}]}), "kanban" (kanban:{title,columns:[{id,title,cards:[{title,tag?}]}]}), "steps" (steps:{title,steps:[{title,detail?,minutes?}]}), "countdown" (countdown:{title,targetAt(ISO),note?}), "poll" (poll:{question,options:[{label,votes?}]}), "rating" (rating:{question,max?}), "form" (form:{title,fields:[{name,label,type?,options?,placeholder?,required?}],submitLabel?}), "places" (places:{title,places:[{name,detail?,url?,rating?}]}), "playlist" (playlist:{title,tracks:[{title,artist?,duration?,url?}]}), "video" (video:{title,url}), "diff" (diff:{title,lines:[{type:add|del|ctx,text}]}), "quote" (quote:{text,author?,source?}), "outline" (outline:{title,nodes:[{title,children?}]}), plus optional triggeredChip ({ verb, text, brand }) and ctaButton ({ label, brand, actionPrompt, connectConnectorId }). Question asking: when a request is missing specs that would change the answer (dates, budget, audience, format, constraints), do NOT guess — reply with a one-line content plus a "choices" card holding 2-3 short questions (each 2-4 options); the user answers inline and you continue with their picks. Use choices for any either/or decision the user should make.`;
 
 interface AgentTurnOptions {
   conversationId: string;
@@ -1341,6 +1341,42 @@ function normalizePresentationPayload(
     links: 'links',
     images: 'images',
     website_hero: 'website_hero',
+    quiz: 'quiz',
+    itinerary: 'itinerary',
+    travel_plan: 'itinerary',
+    travel: 'itinerary',
+    trip: 'itinerary',
+    pros_cons: 'pros_cons',
+    pros_and_cons: 'pros_cons',
+    faq: 'faq',
+    faqs: 'faq',
+    kanban: 'kanban',
+    board: 'kanban',
+    steps: 'steps',
+    guide: 'steps',
+    countdown: 'countdown',
+    timer: 'countdown',
+    poll: 'poll',
+    vote: 'poll',
+    rating: 'rating',
+    feedback: 'rating',
+    form: 'form',
+    input_form: 'form',
+    places: 'places',
+    locations: 'places',
+    places_list: 'places',
+    playlist: 'playlist',
+    music: 'playlist',
+    tracks: 'playlist',
+    video: 'video',
+    youtube: 'video',
+    diff: 'diff',
+    code_diff: 'diff',
+    quote: 'quote',
+    pull_quote: 'quote',
+    outline: 'outline',
+    mindmap: 'outline',
+    tree: 'outline',
     text: 'text',
   };
   const kind = kindAlias[rawKind] || (pres.table ? 'table' : pres.markdown ? 'summary' : pres.source ? 'code' : undefined);

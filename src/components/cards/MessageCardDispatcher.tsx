@@ -14,6 +14,24 @@ import {
   WebsiteHeroCard,
 } from './PageAndDraftCards';
 import {
+  CountdownCard,
+  DiffCard,
+  FaqCard,
+  FormCard,
+  ItineraryCard,
+  KanbanCard,
+  OutlineCard,
+  PlacesCard,
+  PlaylistCard,
+  PollCard,
+  ProsConsCard,
+  QuizCard,
+  QuoteCard,
+  RatingCard,
+  StepsCard,
+  VideoCard,
+} from './GenAiCards';
+import {
   ActionItemsCard,
   CallPlanCard,
   ChoicesCard,
@@ -21,6 +39,22 @@ import {
   DeclinedCard,
   OrderSummaryCard,
 } from './ActionAndOrderCards';
+
+class CardErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: Error) {
+    console.error('[card-render] suppressed malformed card:', error.message);
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
 
 interface MessageCardDispatcherProps {
   message: ChatMessage;
@@ -200,6 +234,54 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
         );
       }
       break;
+    case 'quiz':
+      if (p.quiz) cardNode = <QuizCard title={p.title} questions={p.quiz.questions} />;
+      break;
+    case 'itinerary':
+      if (p.itinerary) cardNode = <ItineraryCard title={p.title} destination={p.itinerary.destination} days={p.itinerary.days} />;
+      break;
+    case 'pros_cons':
+      if (p.prosCons) cardNode = <ProsConsCard title={p.title} pros={p.prosCons.pros} cons={p.prosCons.cons} verdict={p.prosCons.verdict} />;
+      break;
+    case 'faq':
+      if (p.faq) cardNode = <FaqCard title={p.title} items={p.faq.items} />;
+      break;
+    case 'kanban':
+      if (p.kanban) cardNode = <KanbanCard title={p.title} columns={p.kanban.columns} />;
+      break;
+    case 'steps':
+      if (p.steps) cardNode = <StepsCard title={p.title} steps={p.steps.steps} />;
+      break;
+    case 'countdown':
+      if (p.countdown) cardNode = <CountdownCard title={p.title} targetAt={p.countdown.targetAt} note={p.countdown.note} />;
+      break;
+    case 'poll':
+      if (p.poll) cardNode = <PollCard question={p.poll.question} options={p.poll.options} />;
+      break;
+    case 'rating':
+      if (p.rating) cardNode = <RatingCard question={p.rating.question} max={p.rating.max} />;
+      break;
+    case 'form':
+      if (p.form) cardNode = <FormCard title={p.title} fields={p.form.fields} submitLabel={p.form.submitLabel} onSend={onSendMessage} />;
+      break;
+    case 'places':
+      if (p.places) cardNode = <PlacesCard title={p.title} places={p.places.places} />;
+      break;
+    case 'playlist':
+      if (p.playlist) cardNode = <PlaylistCard title={p.title} tracks={p.playlist.tracks} />;
+      break;
+    case 'video':
+      if (p.video) cardNode = <VideoCard title={p.title} url={p.video.url} />;
+      break;
+    case 'diff':
+      if (p.diff) cardNode = <DiffCard title={p.title} lines={p.diff.lines} />;
+      break;
+    case 'quote':
+      if (p.quote) cardNode = <QuoteCard text={p.quote.text} author={p.quote.author} source={p.quote.source} />;
+      break;
+    case 'outline':
+      if (p.outline) cardNode = <OutlineCard title={p.title} nodes={p.outline.nodes} />;
+      break;
     case 'connect_connector':
       if (p.connector) {
         cardNode = <ConnectConnectorCard connector={p.connector} onConnect={onConnectConnector} />;
@@ -217,7 +299,7 @@ export const MessageCardDispatcher: React.FC<MessageCardDispatcherProps> = ({
   return (
     <div className="flex flex-col items-start">
       {scheduledOrnament}
-      {cardNode}
+      <CardErrorBoundary key={message.id}>{cardNode}</CardErrorBoundary>
     </div>
   );
 };

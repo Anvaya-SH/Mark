@@ -908,7 +908,14 @@ def _try_run_fast_direct_stream(
         '{"content":"1-2 sentence takeaway","presentation":...} supporting kinds: '
         '"table", "summary" (title, origin, docType, markdown), "metrics" (title, metrics:[{label,value,delta,trend}]), '
         '"timeline" (title, timeline:[{time,title,detail,status}]), "chart" (title, chart:{kind,unit,points:[{label,value}]}), '
-        '"action_items", "code", "choices", "text_template".'
+        '"action_items", "code", "choices", "text_template", "quiz" (quiz:{questions:[{question,options,answer}]}), '
+        '"itinerary" (itinerary:{destination,days:[{day,items:[{time,title}]}]}), "pros_cons" (prosCons:{pros,cons,verdict}), '
+        '"faq" (faq:{items:[{q,a}]}), "kanban" (kanban:{columns:[{id,title,cards:[{title}]}]}), "steps" (steps:{steps:[{title,detail,minutes}]}), '
+        '"countdown" (countdown:{targetAt}), "poll" (poll:{question,options:[{label,votes}]}), "rating" (rating:{question,max}), '
+        '"form" (form:{fields:[{name,label,type,options,required}]}), "places" (places:{places:[{name,detail,url,rating}]}), '
+        '"playlist" (playlist:{tracks:[{title,artist,duration,url}]}), "video" (video:{url}), "diff" (diff:{lines:[{type,text}]}), '
+        '"quote" (quote:{text,author}), "outline" (outline:{nodes:[{title,children}]}). '
+        'Question asking: if specs that change the answer are missing (dates/budget/audience), do not guess — content one line + a "choices" card with 2-3 questions, 2-4 options each; the user answers inline.'
     )
     messages.append({"role": "system", "content": (compact_sys + gen_ui_hint)[:3400]})
     for item in history[-6:]:
